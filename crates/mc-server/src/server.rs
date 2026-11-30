@@ -292,6 +292,8 @@ impl Server {
             self.broadcast(time);
         }
         self.world.tick_time();
+        let positions: Vec<_> = self.players.iter().map(|p| p.pos).collect();
+        self.world.tick_chunks(&positions, self.view_radius);
         self.world.poll_compressed();
         for player in &mut self.players {
             player.send_chunks(&mut self.world);

@@ -2,10 +2,11 @@
 //! the raw data the simulation does not model yet (entities, tile entities,
 //! scheduled ticks), which is carried through load/save unchanged.
 
-use mc_core::chunk::ChunkSection;
+use mc_core::chunk::{BlockLookup, ChunkSection};
 use mc_core::nbt::NbtCompound;
 
 use crate::block::BlockRegistry;
+use crate::light::LightType;
 
 /// Sections per column.
 pub const SECTIONS: usize = 16;
@@ -28,11 +29,24 @@ pub struct Chunk {
     pub x: i32,
     /// Chunk z.
     pub z: i32,
-    sections: Box<[Option<Box<ChunkSection>>; SECTIONS]>,
+    pub(crate) sections: Box<[Option<Box<ChunkSection>>; SECTIONS]>,
     biomes: Box<[u8; 256]>,
-    height_map: Box<[i32; 256]>,
+    pub(crate) height_map: Box<[i32; 256]>,
     precipitation_height: Box<[i32; 256]>,
-    height_map_minimum: i32,
+    pub(crate) height_map_minimum: i32,
+    /// `updateSkylightColumns` (index `x + z * 16`): columns whose height
+    /// changed and whose neighbours' sky light needs rechecking.
+    pub(crate) update_skylight_columns: Box<[bool; 256]>,
+    /// `isGapLightingUpdated`: some column above is flagged.
+    pub(crate) gap_lighting_updated: bool,
+    /// `queuedLightChecks`: progress of the gradual relight (0..4096;
+    /// starts finished).
+    pub(crate) queued_light_checks: i32,
+    /// `field_150815_m`: ticked at least once by the world.
+    pub ticked: bool,
+    /// Bumped on every block or light change (not saved); lets caches of
+    /// derived data (the network payload) notice changes.
+    revision: u64,
     /// `isTerrainPopulated`.
     pub terrain_populated: bool,
     /// `isLightPopulated`.
@@ -58,6 +72,13 @@ impl Chunk {
             height_map: Box::new([0; 256]),
             precipitation_height: Box::new([-999; 256]),
             height_map_minimum: 0,
+            update_skylight_columns: Box::new([false; 256]),
+            gap_lighting_updated: false,
+            // Only the Nether generator resets it, so overworld chunks never
+            // run the gradual relight.
+            queued_light_checks: 4096,
+            ticked: false,
+            revision: 0,
             terrain_populated: false,
             light_populated: false,
             inhabited_time: 0,
@@ -66,15 +87,85 @@ impl Chunk {
         }
     }
 
+    /// Change counter (see the field); never persisted.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Records a block or light change: `isModified` and a new revision.
+    pub(crate) fn touch(&mut self) {
+        self.modified = true;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// `isGapLightingUpdated`.
+    #[must_use]
+    pub fn gap_lighting_updated(&self) -> bool {
+        self.gap_lighting_updated
+    }
+
+    /// `queuedLightChecks`.
+    #[must_use]
+    pub fn queued_light_checks(&self) -> i32 {
+        self.queued_light_checks
+    }
+
+    /// `resetRelightChecks()`: restarts the gradual relight
+    /// ([`crate::Lighting::enqueue_relight_checks`]).
+    pub fn reset_relight_checks(&mut self) {
+        self.queued_light_checks = 0;
+    }
+
+    /// `updateSkylightColumns` (index `x + z * 16`).
+    #[must_use]
+    pub fn update_skylight_columns(&self) -> &[bool; 256] {
+        &self.update_skylight_columns
+    }
+
+    /// `func_150802_k`: the chunk has been ticked, populated and lit, so
+    /// vanilla would send it to players.
+    #[must_use]
+    pub fn is_ready_to_send(&self) -> bool {
+        self.ticked && self.terrain_populated && self.light_populated
+    }
+
     /// `getBlockStorageArray()`.
     #[must_use]
     pub fn sections(&self) -> &[Option<Box<ChunkSection>>; SECTIONS] {
         &self.sections
     }
 
-    /// Mutable sections.
+    /// Mutable sections (counts as a change).
     pub fn sections_mut(&mut self) -> &mut [Option<Box<ChunkSection>>; SECTIONS] {
+        self.revision = self.revision.wrapping_add(1);
         &mut self.sections
+    }
+
+    /// Writes a block straight into its section, creating the section when
+    /// needed (`ExtendedBlockStorage.func_150818_a` + `setExtBlockMetadata`),
+    /// without touching height map or light. Generators use this before
+    /// `generate_skylight_map`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_block_raw(
+        &mut self,
+        lookup: &dyn BlockLookup,
+        has_sky: bool,
+        x: usize,
+        y: i32,
+        z: usize,
+        id: u16,
+        metadata: u8,
+    ) {
+        let Ok(yu) = usize::try_from(y) else { return };
+        let Some(slot) = self.sections.get_mut(yu >> 4) else {
+            return;
+        };
+        let section =
+            slot.get_or_insert_with(|| Box::new(ChunkSection::new((yu as i32 >> 4) << 4, has_sky)));
+        section.set_block_id(x, yu & 15, z, id, lookup);
+        section.set_metadata(x, yu & 15, z, metadata);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Replaces all sections (`setStorageArrays`).
@@ -181,7 +272,7 @@ impl Chunk {
                 }
             }
         }
-        self.modified = true;
+        self.touch();
     }
 
     /// `generateSkylightMap()`: the height map plus the vertical sky-light
@@ -221,7 +312,110 @@ impl Chunk {
                 }
             }
         }
-        self.modified = true;
+        self.touch();
+    }
+
+    /// `canBlockSeeTheSky(x, y, z)`: at or above the height-map entry.
+    #[must_use]
+    pub fn can_see_sky(&self, x: usize, y: i32, z: usize) -> bool {
+        y >= self.height_map[(z << 4) | x]
+    }
+
+    /// `getSavedLightValue(type, x, y, z)` for `y` in `0..256`. A missing
+    /// section reads as the type's default where the sky is visible and 0
+    /// elsewhere (even without sky, as in vanilla).
+    #[must_use]
+    pub fn saved_light(&self, ty: LightType, has_sky: bool, x: usize, y: i32, z: usize) -> i32 {
+        let Ok(yu) = usize::try_from(y) else { return 0 };
+        match self.sections.get(yu >> 4) {
+            Some(Some(s)) => match ty {
+                LightType::Sky if !has_sky => 0,
+                LightType::Sky => i32::from(s.sky_light(x, yu & 15, z).unwrap_or(0)),
+                LightType::Block => i32::from(s.block_light(x, yu & 15, z)),
+            },
+            _ => {
+                if self.can_see_sky(x, y, z) {
+                    ty.default_value()
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    /// `setLightValue(type, x, y, z, value)` for `y` in `0..256`. A missing
+    /// section is created and the whole sky-light map regenerated first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_light(
+        &mut self,
+        blocks: &BlockRegistry,
+        has_sky: bool,
+        ty: LightType,
+        x: usize,
+        y: i32,
+        z: usize,
+        value: i32,
+    ) {
+        let Ok(yu) = usize::try_from(y) else { return };
+        let i = yu >> 4;
+        if i >= SECTIONS {
+            return;
+        }
+        if self.sections[i].is_none() {
+            self.sections[i] = Some(Box::new(ChunkSection::new((i as i32) << 4, has_sky)));
+            self.generate_skylight_map(blocks, has_sky);
+        }
+        self.touch();
+        if let Some(s) = self.sections[i].as_deref_mut() {
+            let v = (value & 15) as u8;
+            match ty {
+                LightType::Sky => {
+                    if has_sky {
+                        s.set_sky_light(x, yu & 15, z, v);
+                    }
+                }
+                LightType::Block => s.set_block_light(x, yu & 15, z, v),
+            }
+        }
+    }
+
+    /// `getBlockLightValue(x, y, z, skylightSubtracted)`: the brighter of
+    /// block light and sky light minus `subtracted`.
+    #[must_use]
+    pub fn block_light_value(
+        &self,
+        has_sky: bool,
+        x: usize,
+        y: i32,
+        z: usize,
+        subtracted: i32,
+    ) -> i32 {
+        let Ok(yu) = usize::try_from(y) else { return 0 };
+        match self.sections.get(yu >> 4) {
+            Some(Some(s)) => {
+                let sky = if has_sky {
+                    i32::from(s.sky_light(x, yu & 15, z).unwrap_or(0))
+                } else {
+                    0
+                };
+                (sky - subtracted).max(i32::from(s.block_light(x, yu & 15, z)))
+            }
+            _ => {
+                let full = LightType::Sky.default_value();
+                if has_sky && subtracted < full {
+                    full - subtracted
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    /// `propagateSkylightOcclusion(x, z)`: flags the column for the gap
+    /// recheck on the next chunk tick.
+    pub fn propagate_skylight_occlusion(&mut self, x: usize, z: usize) {
+        self.update_skylight_columns[x + z * 16] = true;
+        self.gap_lighting_updated = true;
     }
 
     /// `getPrecipitationHeight(x, z)`: first y above a block that blocks

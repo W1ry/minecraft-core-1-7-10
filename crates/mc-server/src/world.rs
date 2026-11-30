@@ -7,15 +7,21 @@
 //! Each loaded chunk caches its zlib-compressed `S21` payload as [`Bytes`],
 //! compressed on the `rayon` pool; a chunk that is still loading or
 //! compressing simply stays in a player's send queue (vanilla skips chunks
-//! that are not ready the same way). A dirty chunk drops its cached payload
-//! and is recompressed on next demand.
+//! that are not ready the same way). A chunk whose blocks or light changed
+//! since its payload was snapshotted drops the payload and is recompressed
+//! on next demand.
+//!
+//! Each tick the chunks around players are ticked for lighting
+//! (`setActivePlayerChunksAndCheckLight` + `Chunk.func_150804_b`).
 
 use std::sync::{Arc, mpsc};
 
 use bytes::Bytes;
+use mc_core::JavaRandom;
+use mc_core::math::floor_double;
 use mc_protocol::chunk::{BIOMES_LEN, SECTIONS, SectionView, compress, extract_chunk};
 use mc_protocol::packets::play::clientbound::ChunkData;
-use mc_world::{BlockRegistry, Chunk};
+use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, Lighting};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::error;
 
@@ -34,6 +40,21 @@ struct Column {
     compressing: bool,
     /// Bumped on every change; results for older generations are discarded.
     generation: u64,
+    /// `chunk.revision()` the current payload generation was taken from.
+    revision: u64,
+}
+
+/// The loaded columns as the lighting engine sees them.
+struct Columns<'a>(&'a mut FxHashMap<ChunkPos, Column>);
+
+impl ChunkMap for Columns<'_> {
+    fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
+        self.0.get(&(x, z)).map(|c| &c.chunk)
+    }
+
+    fn chunk_mut(&mut self, x: i32, z: i32) -> Option<&mut Chunk> {
+        self.0.get_mut(&(x, z)).map(|c| &mut c.chunk)
+    }
 }
 
 /// A ready `S21` payload (primary mask + compressed bytes).
@@ -77,6 +98,10 @@ pub struct World {
     /// Source of payload generations, unique across reloads of a position.
     next_generation: u64,
     has_sky: bool,
+    /// `lightUpdateBlockList`.
+    light_queue: LightQueue,
+    /// `World.rand` (unseeded in vanilla).
+    rand: JavaRandom,
     /// `getTotalWorldTime()`.
     pub total_time: i64,
     /// `getWorldTime()` (time of day).
@@ -133,6 +158,8 @@ impl World {
             done_rx,
             next_generation: 0,
             has_sky: true,
+            light_queue: LightQueue::default(),
+            rand: JavaRandom::new_unseeded(),
             total_time: 0,
             world_time: 0,
             do_daylight_cycle: true,
@@ -180,6 +207,47 @@ impl World {
         Some(-1)
     }
 
+    /// `WorldServer.func_147456_g`, lighting part: the active chunks are
+    /// those within `radius` chunks of a player (`activeChunkSet`); one
+    /// random block near a random player is re-lit (`playerCheckLight`),
+    /// then each loaded active chunk runs its relight checks and
+    /// `func_150804_b(false)`.
+    pub fn tick_chunks(&mut self, players: &[(f64, f64, f64)], radius: i32) {
+        let mut active: FxHashSet<ChunkPos> = FxHashSet::default();
+        for &(x, _, z) in players {
+            let (cx, cz) = (floor_double(x / 16.0), floor_double(z / 16.0));
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    active.insert((cx + dx, cz + dz));
+                }
+            }
+        }
+        let mut columns = Columns(&mut self.columns);
+        let mut light = Lighting::new(
+            &mut columns,
+            &self.blocks,
+            self.has_sky,
+            &mut self.light_queue,
+        );
+        if !players.is_empty() {
+            let len = i32::try_from(players.len()).unwrap_or(i32::MAX);
+            let (px, py, pz) = players[self.rand.next_int_bounded(len) as usize];
+            let x = floor_double(px) + self.rand.next_int_bounded(11) - 5;
+            let y = floor_double(py) + self.rand.next_int_bounded(11) - 5;
+            let z = floor_double(pz) + self.rand.next_int_bounded(11) - 5;
+            light.update_all_light_types(x, y, z);
+        }
+        for (cx, cz) in active {
+            if light.chunks.chunk(cx, cz).is_none() {
+                // Vanilla would load it; chunks around players are loaded
+                // by the player manager anyway.
+                continue;
+            }
+            light.enqueue_relight_checks(cx, cz);
+            light.tick_chunk(cx, cz);
+        }
+    }
+
     /// Loads `pos` (asynchronously) and schedules compression if needed.
     /// Returns the payload once it is ready.
     pub fn payload(&mut self, pos: ChunkPos) -> Option<&ChunkPayload> {
@@ -190,6 +258,14 @@ impl World {
             }
             return None;
         };
+        if column.chunk.revision() != column.revision {
+            // Blocks or light changed since the payload was snapshotted.
+            column.revision = column.chunk.revision();
+            column.cached = None;
+            column.compressing = false;
+            self.next_generation += 1;
+            column.generation = self.next_generation;
+        }
         if column.cached.is_none() && !column.compressing {
             column.compressing = true;
             let views: [Option<SectionView<'_>>; SECTIONS] = std::array::from_fn(|i| {
@@ -230,6 +306,7 @@ impl World {
             }
             self.next_generation += 1;
             let generation = self.next_generation;
+            let revision = l.chunk.revision();
             self.columns.insert(
                 l.pos,
                 Column {
@@ -237,6 +314,7 @@ impl World {
                     cached: None,
                     compressing: false,
                     generation,
+                    revision,
                 },
             );
         }

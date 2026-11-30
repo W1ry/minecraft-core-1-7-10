@@ -1,0 +1,182 @@
+//! Lighting parity against vanilla 1.7.10: replays the script recorded by
+//! `tools/golden-java/McWorldLightGolden.java` on a 5x5 grid of chunks and
+//! compares every chunk's height map, light arrays and lighting flags with
+//! the hashes the vanilla `World`/`Chunk` code produced.
+
+#[rustfmt::skip]
+mod vectors;
+
+use std::collections::HashMap;
+
+use mc_world::block::lookup::RegistryLookup;
+use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, LightType, Lighting};
+
+#[derive(Default)]
+struct Chunks(HashMap<(i32, i32), Chunk>);
+
+impl ChunkMap for Chunks {
+    fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
+        self.0.get(&(x, z))
+    }
+    fn chunk_mut(&mut self, x: i32, z: i32) -> Option<&mut Chunk> {
+        self.0.get_mut(&(x, z))
+    }
+}
+
+struct Fnv(u64);
+
+impl Fnv {
+    fn byte(&mut self, b: u8) {
+        self.0 ^= u64::from(b);
+        self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+    }
+    fn int(&mut self, v: i32) {
+        for b in v.to_be_bytes() {
+            self.byte(b);
+        }
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        for &x in b {
+            self.byte(x);
+        }
+    }
+}
+
+/// Mirrors `chunkHash` in the generator.
+fn chunk_hash(c: &Chunk) -> u64 {
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    for &v in c.height_map() {
+        h.int(v);
+    }
+    h.int(c.height_map_minimum());
+    for s in c.sections() {
+        match s {
+            None => h.byte(0),
+            Some(s) => {
+                h.byte(1);
+                h.bytes(s.block_light_array().as_bytes());
+                h.bytes(s.sky_light_array().expect("overworld section").as_bytes());
+            }
+        }
+    }
+    h.byte(u8::from(c.terrain_populated));
+    h.byte(u8::from(c.light_populated));
+    h.byte(u8::from(c.gap_lighting_updated()));
+    h.byte(u8::from(c.ticked));
+    h.int(c.queued_light_checks());
+    for &b in c.update_skylight_columns() {
+        h.byte(u8::from(b));
+    }
+    h.0
+}
+
+#[test]
+fn lighting_matches_vanilla() {
+    let blocks = BlockRegistry::vanilla();
+    let lookup = RegistryLookup(&blocks);
+    let mut chunks = Chunks::default();
+    for cx in -2..=2 {
+        for cz in -2..=2 {
+            chunks.0.insert((cx, cz), Chunk::new(cx, cz));
+        }
+    }
+    let mut queue = LightQueue::default();
+    let mut snapshots = 0;
+
+    for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
+        let mut light = Lighting::new(&mut chunks, &blocks, true, &mut queue);
+        match name {
+            "fill" => {
+                for x in a[0]..=a[3] {
+                    for y in a[1]..=a[4] {
+                        for z in a[2]..=a[5] {
+                            light
+                                .chunks
+                                .0
+                                .get_mut(&(x >> 4, z >> 4))
+                                .unwrap()
+                                .set_block_raw(
+                                    &lookup,
+                                    true,
+                                    (x & 15) as usize,
+                                    y,
+                                    (z & 15) as usize,
+                                    a[6] as u16,
+                                    a[7] as u8,
+                                );
+                        }
+                    }
+                }
+            }
+            "gen_sky" => light
+                .chunks
+                .0
+                .get_mut(&(a[0], a[1]))
+                .unwrap()
+                .generate_skylight_map(&blocks, true),
+            "update_all" => assert_eq!(
+                light.update_all_light_types(a[0], a[1], a[2]),
+                a[3] == 1,
+                "step {step}: {name} {a:?}"
+            ),
+            "update_sky" | "update_block" => {
+                let ty = if name == "update_sky" {
+                    LightType::Sky
+                } else {
+                    LightType::Block
+                };
+                assert_eq!(
+                    light.update_light_by_type(ty, a[0], a[1], a[2]),
+                    a[3] == 1,
+                    "step {step}: {name} {a:?}"
+                );
+            }
+            "populate" => light.populate_light(a[0], a[1]),
+            "relight" => light.relight_block(a[0], a[1], a[2] as usize, a[3], a[4] as usize),
+            "occlude" => light
+                .chunks
+                .0
+                .get_mut(&(a[0], a[1]))
+                .unwrap()
+                .propagate_skylight_occlusion(a[2] as usize, a[3] as usize),
+            "tick" => light.tick_chunk(a[0], a[1]),
+            "enqueue" => {
+                for _ in 0..a[2] {
+                    light.enqueue_relight_checks(a[0], a[1]);
+                }
+            }
+            "reset_relight" => light
+                .chunks
+                .0
+                .get_mut(&(a[0], a[1]))
+                .unwrap()
+                .reset_relight_checks(),
+            "set_populated" => {
+                light
+                    .chunks
+                    .0
+                    .get_mut(&(a[0], a[1]))
+                    .unwrap()
+                    .terrain_populated = true;
+            }
+            "snapshot" => {
+                let expected = &vectors::SNAPSHOTS[a[0] as usize];
+                let mut i = 0;
+                for cx in -2..=2 {
+                    for cz in -2..=2 {
+                        let got = chunk_hash(&light.chunks.0[&(cx, cz)]);
+                        assert_eq!(
+                            got, expected[i],
+                            "snapshot {} (step {step}): chunk ({cx}, {cz}) differs from vanilla",
+                            a[0]
+                        );
+                        i += 1;
+                    }
+                }
+                snapshots += 1;
+            }
+            other => panic!("unknown op {other}"),
+        }
+    }
+    assert_eq!(snapshots, vectors::SNAPSHOTS.len());
+}

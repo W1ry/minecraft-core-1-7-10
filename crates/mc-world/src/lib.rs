@@ -9,7 +9,9 @@
 
 pub mod block;
 pub mod chunk;
+pub mod light;
 pub mod worldgen;
 
 pub use block::{BlockFastProps, BlockRegistry};
 pub use chunk::Chunk;
+pub use light::{ChunkMap, LightQueue, LightType, Lighting};
