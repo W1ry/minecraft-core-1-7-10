@@ -389,11 +389,20 @@ impl Server {
     /// `playerLoggedIn` (no statistics, scoreboard, inventory sync or entity
     /// tracking yet).
     fn join(&mut self, session: NewPlayerSession) {
-        // createPlayerForUser: a second login with the same id kicks the first.
-        for p in &mut self.players {
-            if p.profile.id == session.profile.id {
-                p.kick("You logged in from another location");
-            }
+        // createPlayerForUser: a second login with the same id kicks the
+        // first. The old session is saved and removed right away so the new
+        // one reads its latest state and a late disconnect cannot overwrite
+        // the new session's saves.
+        while let Some(i) = self
+            .players
+            .iter()
+            .position(|p| p.profile.id.is_some() && p.profile.id == session.profile.id)
+        {
+            self.players[i].kick("You logged in from another location");
+            self.leave(
+                i,
+                &ChatComponent::text("You logged in from another location"),
+            );
         }
         // allowUserToConnect runs on the tick thread in vanilla; logins
         // admitted concurrently by the network tasks are re-checked here.

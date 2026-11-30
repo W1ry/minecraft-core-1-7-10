@@ -89,8 +89,13 @@ impl SaveHandler {
     }
 
     /// `loadWorldInfo`: `level.dat`, falling back to `level.dat_old`.
-    #[must_use]
-    pub fn load_world_info(&self) -> Option<WorldInfo> {
+    ///
+    /// `Ok(None)` means neither file exists (a new world). If files exist
+    /// but none can be read, this returns the last error instead of `None`:
+    /// vanilla would create a new world and rotate the damaged files away,
+    /// losing the backup.
+    pub fn load_world_info(&self) -> Result<Option<WorldInfo>, SaveError> {
+        let mut last_error = None;
         for name in ["level.dat", "level.dat_old"] {
             let path = self.world_dir.join(name);
             if !path.exists() {
@@ -101,11 +106,17 @@ impl SaveHandler {
                 .and_then(nbt::read_compressed)
                 .and_then(|root| WorldInfo::from_nbt(root.get_compound("Data")?));
             match result {
-                Ok(info) => return Some(info),
-                Err(e) => warn!("Failed to read {}: {e}", path.display()),
+                Ok(info) => return Ok(Some(info)),
+                Err(e) => {
+                    warn!("Failed to read {}: {e}", path.display());
+                    last_error = Some(e);
+                }
             }
         }
-        None
+        match last_error {
+            Some(e) => Err(e.into()),
+            None => Ok(None),
+        }
     }
 
     /// `AnvilSaveHandler.saveWorldInfoWithPlayer`: checks the session lock,
@@ -208,7 +219,7 @@ mod tests {
     fn level_dat_rotation_and_fallback() {
         let u = universe();
         let h = SaveHandler::open(&u, "world").unwrap();
-        assert!(h.load_world_info().is_none());
+        assert!(h.load_world_info().unwrap().is_none());
         let mut info = WorldInfo::new("world", 1, 0, true, false, "flat", "");
         h.save_world_info(&mut info).unwrap();
         info.total_time = 99;
@@ -216,14 +227,15 @@ mod tests {
         let dir = u.join("world");
         assert!(dir.join("level.dat").exists() && dir.join("level.dat_old").exists());
         assert!(!dir.join("level.dat_new").exists());
-        assert_eq!(h.load_world_info().unwrap().total_time, 99);
-        assert_eq!(
-            h.load_world_info().unwrap().save_version,
-            ANVIL_SAVE_VERSION
-        );
+        let loaded = h.load_world_info().unwrap().unwrap();
+        assert_eq!(loaded.total_time, 99);
+        assert_eq!(loaded.save_version, ANVIL_SAVE_VERSION);
         // A corrupt level.dat falls back to level.dat_old.
         fs::write(dir.join("level.dat"), b"garbage").unwrap();
-        assert_eq!(h.load_world_info().unwrap().total_time, 0);
+        assert_eq!(h.load_world_info().unwrap().unwrap().total_time, 0);
+        // Both damaged: an error, not a fresh world.
+        fs::write(dir.join("level.dat_old"), b"garbage").unwrap();
+        assert!(h.load_world_info().is_err());
     }
 
     #[test]

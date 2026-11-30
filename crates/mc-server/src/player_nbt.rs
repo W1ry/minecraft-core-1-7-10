@@ -45,14 +45,25 @@ impl Player {
                 )
             })
             .filter(|p| p.0.is_finite() && p.1.is_finite() && p.2.is_finite());
+        // Only the overworld exists in Phase A: a player saved in the Nether
+        // or the End starts at the overworld spawn instead of at those
+        // coordinates.
+        let pos = pos.filter(|_| nbt.get_int("Dimension") == 0);
         let rot = nbt.get_list("Rotation", tag_id::FLOAT);
         let rotation = (rot.get_float_at(0), rot.get_float_at(1));
+        let rotation = if rotation.0.is_finite() && rotation.1.is_finite() {
+            rotation
+        } else {
+            (0.0, 0.0)
+        };
         self.on_ground = nbt.get_bool("OnGround");
 
         // EntityLivingBase: HealF, else the legacy short Health.
         self.health = if nbt.has_key_of_type("HealF", tag_id::ANY_NUMERIC) {
             nbt.get_float("HealF")
-        } else if nbt.has_key_of_type("Health", tag_id::ANY_NUMERIC) {
+        } else if nbt.tag_id("Health") == tag_id::FLOAT {
+            nbt.get_float("Health")
+        } else if nbt.tag_id("Health") == tag_id::SHORT {
             f32::from(nbt.get_short("Health"))
         } else {
             self.health

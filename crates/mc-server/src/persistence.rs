@@ -10,21 +10,23 @@ use std::thread::JoinHandle;
 use mc_core::nbt::NbtCompound;
 use mc_storage::{SaveHandler, WorldInfo};
 use rustc_hash::FxHashMap;
-use tracing::warn;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 enum Job {
-    Player(Uuid, Box<NbtCompound>),
+    Player(Uuid, u64, Box<NbtCompound>),
     Level(Box<WorldInfo>),
 }
 
-type Pending = Arc<Mutex<FxHashMap<Uuid, NbtCompound>>>;
+/// Queued player data with the sequence number of its save job.
+type Pending = Arc<Mutex<FxHashMap<Uuid, (u64, NbtCompound)>>>;
 
 /// Background save worker.
 pub struct SaveWorker {
     handler: Arc<SaveHandler>,
     tx: Option<mpsc::Sender<Job>>,
     pending: Pending,
+    next_seq: std::sync::atomic::AtomicU64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -48,7 +50,7 @@ impl SaveWorker {
             .spawn(move || {
                 for job in rx {
                     match job {
-                        Job::Player(id, data) => {
+                        Job::Player(id, seq, data) => {
                             if let Err(e) = worker_handler.write_player_data(id, &data) {
                                 warn!("Failed to save player data for {id}: {e}");
                             }
@@ -56,7 +58,7 @@ impl SaveWorker {
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner);
                             // Only drop the cache entry if no newer save was queued.
-                            if p.get(&id) == Some(&data) {
+                            if p.get(&id).is_some_and(|(queued, _)| *queued == seq) {
                                 p.remove(&id);
                             }
                         }
@@ -72,18 +74,27 @@ impl SaveWorker {
             handler,
             tx: Some(tx),
             pending,
+            next_seq: std::sync::atomic::AtomicU64::new(0),
             thread: Some(thread),
         })
     }
 
     /// Queues `writePlayerData`.
     pub fn save_player(&self, id: Uuid, data: NbtCompound) {
+        let seq = self
+            .next_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, data.clone());
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Job::Player(id, Box::new(data)));
+            .insert(id, (seq, data.clone()));
+        self.send(Job::Player(id, seq, Box::new(data)));
+    }
+
+    fn send(&self, job: Job) {
+        let delivered = self.tx.as_ref().is_some_and(|tx| tx.send(job).is_ok());
+        if !delivered {
+            error!("The save worker is not running; this save is lost");
         }
     }
 
@@ -95,22 +106,22 @@ impl SaveWorker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&id)
-            .cloned();
+            .map(|(_, data)| data.clone());
         queued.or_else(|| self.handler.read_player_data(id))
     }
 
     /// Queues `saveWorldInfo`.
     pub fn save_level(&self, info: WorldInfo) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Job::Level(Box::new(info)));
-        }
+        self.send(Job::Level(Box::new(info)));
     }
 
     /// Writes everything still queued and stops the worker.
     pub fn flush(&mut self) {
         self.tx = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            error!("The save worker panicked; queued saves may be lost");
         }
     }
 }
@@ -132,6 +143,8 @@ mod tests {
         let mut worker = SaveWorker::start(Arc::clone(&handler)).unwrap();
         let id = Uuid::from_u128(1);
         let mut c = NbtCompound::new();
+        // NaN never equals itself; entries must still be released.
+        c.set_float("HealF", f32::NAN);
         for level in 0..50 {
             c.set_int("XpLevel", level);
             worker.save_player(id, c.clone());

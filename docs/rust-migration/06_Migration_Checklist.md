@@ -143,7 +143,24 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
       - Decompression is capped at 128 MiB per chunk.
       - Short nibble arrays from corrupt saves are rejected.
 - [ ] Implement `AnvilChunkLoader` DTOs (`ChunkBlob`) + async background write queue + pending-chunk read-through cache
-- [ ] Implement `SaveHandler` (`session.lock`, `level.dat` atomic rotation, `playerdata/<uuid>.dat`, `MapData`)
+- [x] Implement `SaveHandler` (`session.lock`, `level.dat` atomic rotation, `playerdata/<uuid>.dat`) and the `WorldInfo` DTO
+  - *Notes (B3 step 2):*
+    - **Golden vectors.** `WorldInfo` read/write matches vanilla `new WorldInfo(nbt).getNBTTagCompound()` for 4 inputs:
+      - an empty compound;
+      - legacy `DEFAULT` without a version, which becomes `default_1_1`;
+      - a full compound with custom game rules and a `Player` tag;
+      - `LARGEBIOMES`.
+    - **Server wiring.**
+      - Player data is loaded on join and saved on leave, every 900 ticks and on shutdown, together with `level.dat` (time, spawn, `doDaylightCycle`).
+      - A new world is recorded as `flat`, because Phase A only generates superflat terrain.
+      - Disk writes go through a background `File IO Thread`. Queued saves are visible to reads, so a quick re-login sees the newest state; entries are tracked by sequence number, so NaN values cannot pin them.
+    - **Player NBT.** Saving keeps every key this server does not simulate yet (inventory, attributes, effects, bed spawn, ender chest). New players get the full vanilla key set. 3 end-to-end tests cover relog, restart, preservation of unmodelled data and duplicate login.
+    - **Deliberate deviations** (from the Antigravity review):
+      - A second login saves and removes the old session before reading the file. Vanilla reads first, so the new session can see stale data and the old session's later save can overwrite it.
+      - Unreadable `level.dat` *and* `level.dat_old` abort startup. Vanilla silently creates a new world and rotates the damaged files away.
+      - A player saved in the Nether or End starts at the overworld spawn, because only the overworld exists yet.
+      - A non-finite saved rotation becomes `0`.
+- [ ] Implement `MapStorage` / `MapData` (`data/idcounts.dat`, `data/map_<id>.dat`)
 - [ ] Implement `UserList*` (`ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json`), `PlayerProfileCache` (`usercache.json`), and `StatisticsFile`
 - [ ] Pass all `mc-storage` golden tests (and test loading an existing 1.7.10 save directory)
 

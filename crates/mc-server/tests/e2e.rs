@@ -589,3 +589,38 @@ async fn unmodelled_player_data_is_preserved() {
     assert!(data.contains_key("EnderItems") && data.contains_key("abilities"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_login_takes_over_with_fresh_state() {
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-dup-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut first = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut first).await;
+    let walked = walk_east(&mut first, &spawn, 12).await;
+    // Let the server apply the moves before the second login arrives.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut second = Client::login(addr, "Steve").await;
+    let resumed = spawn_of(&mut second).await;
+    assert_eq!(
+        (resumed.x, resumed.z),
+        (walked.0, walked.2),
+        "state handed over without waiting for autosave"
+    );
+    loop {
+        if let PlayClientbound::Disconnect(d) = first.recv_play().await {
+            assert_eq!(
+                d.reason,
+                ChatComponent::text("You logged in from another location")
+            );
+            break;
+        }
+    }
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

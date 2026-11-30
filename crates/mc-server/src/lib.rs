@@ -107,7 +107,13 @@ pub fn parse_seed(text: &str) -> i64 {
 fn open_world(universe: &std::path::Path, props: &ServerProperties) -> io::Result<server::Storage> {
     let handler = mc_storage::SaveHandler::open(universe, &props.level_name)
         .map_err(|e| io::Error::other(e.to_string()))?;
-    let info = match handler.load_world_info() {
+    let loaded = handler.load_world_info().map_err(|e| {
+        io::Error::other(format!(
+            "level.dat and level.dat_old in {} are unreadable ({e}); refusing to overwrite them",
+            handler.world_dir().display()
+        ))
+    })?;
+    let info = match loaded {
         Some(info) => {
             info!("Loading world \"{}\"", props.level_name);
             info
