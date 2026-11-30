@@ -327,8 +327,9 @@ impl MapChunkBulk {
         sky_light: bool,
         chunks: impl IntoIterator<Item = (i32, i32, &'a ExtractedChunk)>,
     ) -> Result<Self, ProtocolError> {
-        let mut data = Vec::new();
-        let mut metas = Vec::new();
+        let chunks: Vec<_> = chunks.into_iter().collect();
+        let mut data = Vec::with_capacity(chunks.iter().map(|(_, _, e)| e.data.len()).sum());
+        let mut metas = Vec::with_capacity(chunks.len());
         for (x, z, e) in chunks {
             data.extend_from_slice(&e.data);
             metas.push(BulkChunkMeta {
@@ -346,7 +347,18 @@ impl MapChunkBulk {
     }
 
     /// Inflates and splits the payload per chunk exactly as the vanilla client does.
+    ///
+    /// The client sizes its buffer as `196864 * count`; packets with more
+    /// than [`MAX_BULK_CHUNKS`] chunks (never sent by vanilla servers) are
+    /// rejected so a hostile count cannot force a multi-gigabyte allocation.
     pub fn inflate(&self) -> Result<Vec<Vec<u8>>, ProtocolError> {
+        if self.chunks.len() > MAX_BULK_CHUNKS {
+            return Err(ProtocolError::LengthOverflow {
+                what: "chunk bulk",
+                len: self.chunks.len(),
+                max: MAX_BULK_CHUNKS,
+            });
+        }
         let all = chunk::inflate(&self.compressed, MAX_CHUNK_PAYLOAD * self.chunks.len())?;
         let mut offset = 0;
         let mut out = Vec::with_capacity(self.chunks.len());
@@ -390,7 +402,10 @@ impl PacketBody for MapChunkBulk {
     }
 
     fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
-        w.put_i16(self.chunks.len() as i16);
+        w.put_i16(crate::buffer::short_len(
+            "chunk bulk count",
+            self.chunks.len(),
+        )?);
         w.put_i32(self.compressed.len() as i32);
         w.put_u8(u8::from(self.sky_light));
         w.put_slice(&self.compressed);

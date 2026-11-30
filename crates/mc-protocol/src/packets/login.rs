@@ -17,8 +17,7 @@ pub struct LoginStart {
 }
 
 impl PacketBody for LoginStart {
-    const PRIORITY: bool = true;
-
+    // Vanilla does not override hasPriority(): queued for the tick loop.
     fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
         Ok(Self {
             name: r.read_string(16)?,
@@ -40,8 +39,7 @@ pub struct EncryptionResponse {
 }
 
 impl PacketBody for EncryptionResponse {
-    const PRIORITY: bool = true;
-
+    // Vanilla does not override hasPriority(): queued for the tick loop.
     fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
         Ok(Self {
             shared_secret: r.read_blob()?,
@@ -50,9 +48,8 @@ impl PacketBody for EncryptionResponse {
     }
 
     fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
-        w.put_blob(&self.shared_secret);
-        w.put_blob(&self.verify_token);
-        Ok(())
+        w.put_blob(&self.shared_secret)?;
+        w.put_blob(&self.verify_token)
     }
 }
 
@@ -89,8 +86,7 @@ pub struct EncryptionRequest {
 }
 
 impl PacketBody for EncryptionRequest {
-    const PRIORITY: bool = true;
-
+    // Vanilla does not override hasPriority(): queued for the tick loop.
     fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
         Ok(Self {
             server_id: r.read_string(20)?,
@@ -101,9 +97,8 @@ impl PacketBody for EncryptionRequest {
 
     fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
         w.put_string(&self.server_id)?;
-        w.put_blob(&self.public_key);
-        w.put_blob(&self.verify_token);
-        Ok(())
+        w.put_blob(&self.public_key)?;
+        w.put_blob(&self.verify_token)
     }
 }
 

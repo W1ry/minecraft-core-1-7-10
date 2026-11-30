@@ -103,6 +103,18 @@ pub enum ProtocolError {
         value: i32,
     },
 
+    /// A length does not fit its wire prefix. Vanilla would silently
+    /// truncate it (`writeShort((short) len)`) and desynchronise the peer.
+    #[error("{what} length {len} does not fit its length prefix (max {max})")]
+    LengthOverflow {
+        /// What was being written.
+        what: &'static str,
+        /// Actual length.
+        len: usize,
+        /// Largest encodable length.
+        max: usize,
+    },
+
     /// A custom payload exceeded the vanilla constructor limit.
     #[error("Payload may not be larger than {limit}")]
     PayloadTooLarge {

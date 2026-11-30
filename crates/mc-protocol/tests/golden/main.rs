@@ -649,3 +649,28 @@ fn aes_stream_matches_java_cipher() {
         assert_eq!(hex(&buf), AES_STREAM, "split {split}");
     }
 }
+
+/// `hasPriority()` as overridden by the vanilla packet classes.
+#[test]
+fn priority_flags_match_vanilla() {
+    let prioritised = [
+        "handshake",
+        "server_query",
+        "ping",
+        "server_info",
+        "pong",
+        "login_disconnect",
+        "login_success",
+        "c00_keep_alive",
+        "s00_keep_alive",
+        "s40_disconnect",
+    ];
+    for case in PACKETS {
+        let priority = if case.clientbound {
+            mc_protocol::PacketSet::has_priority(&expected_clientbound(case.name))
+        } else {
+            mc_protocol::PacketSet::has_priority(&expected_serverbound(case.name))
+        };
+        assert_eq!(priority, prioritised.contains(&case.name), "{}", case.name);
+    }
+}

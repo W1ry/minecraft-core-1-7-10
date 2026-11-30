@@ -94,10 +94,10 @@ For every milestone or non-trivial module, execute this strict pipeline:
 1. **Implement:** Delegate code generation to the `rust-implementer` subagent.
 2. **Verify:** Delegate golden tests, `cargo test`, and `cargo clippy` to the `test-runner` subagent.
 3. **Internal Audit:** Delegate 1-to-1 Java parity review to the `parity-auditor` subagent.
-4. **External Cross-Review (Gemini CLI):** Before marking any milestone `[x]` in `docs/rust-migration/06_Migration_Checklist.md`, run an automated review via the `gemini` CLI (using subscription auth; ensure `GEMINI_API_KEY` is unset):
+4. **External Cross-Review (Antigravity CLI):** Before marking any milestone `[x]` in `docs/rust-migration/06_Migration_Checklist.md`, run an automated, read-only review via the `antigravity` CLI in print mode:
    ```bash
-   git diff > .tmp_review.diff
-   gemini -p "Review .tmp_review.diff against docs/rust-migration/ for Minecraft 1.7.10 (protocol 5) 1-to-1 parity, wire-format bugs, panics on untrusted input, and Rust performance issues. List only concrete CRITICAL and WARNING issues with file:line."
+   git diff <milestone-base>..HEAD -- . ':!**/tests/golden/vectors.rs' > .tmp_review.diff
+   antigravity --mode plan --print-timeout 900s -p "Review .tmp_review.diff against docs/rust-migration/ for Minecraft 1.7.10 (protocol 5) 1-to-1 parity, wire-format bugs, panics on untrusted input, and Rust performance issues. Do not modify files. List only concrete CRITICAL and WARNING issues with file:line."
    rm .tmp_review.diff
    ```
-   Fix every CRITICAL issue before checking the item off. If `gemini` is not installed, skip this step and say so in the milestone report. `.tmp_review.diff` is git-ignored.
+   Verify each reported issue against the code and the Java sources before acting on it, and fix every confirmed CRITICAL issue before checking the item off. If `antigravity` is not installed, skip this step and say so in the milestone report. `.tmp_review.diff` is git-ignored; generated golden vector files are excluded from the diff.

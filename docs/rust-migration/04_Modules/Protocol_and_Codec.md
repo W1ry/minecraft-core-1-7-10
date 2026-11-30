@@ -61,8 +61,9 @@ flowchart LR
 Checked in `NetworkManager.channelRead0` (`NetworkManager.java:107`). Priority packets bypass `receivedPacketsQueue` and execute immediately on arrival:
 - `C00Handshake` (transition state immediately on Netty thread so subsequent packets decode in `STATUS`/`LOGIN`!)
 - `C00PacketServerQuery`, `C01PacketPing`
-- `C00PacketLoginStart`, `C01PacketEncryptionResponse`
-- `S00PacketDisconnect` / `S40PacketDisconnect` / `S01PacketEncryptionRequest` / `S02PacketLoginSuccess` (client-side)
+- `C00PacketKeepAlive` (play)
+- `S00PacketDisconnect` (login) / `S40PacketDisconnect` / `S00PacketKeepAlive` / `S02PacketLoginSuccess` (client-side)
+- **Not** priority (vanilla does not override `hasPriority()`): `C00PacketLoginStart`, `C01PacketEncryptionResponse`, `S01PacketEncryptionRequest` — they are queued and handled by `NetHandlerLoginServer` on the tick.
 
 > [!warning] Rust Migration Note
 > Notice **why** `C00Handshake` has `hasPriority() == true`: if `C00Handshake` were queued for the 20 TPS tick loop while `C00PacketLoginStart` arrived in the same TCP `read()`, the decoder would still be in `HANDSHAKING` state and reject `C00PacketLoginStart`! In Rust, the **network IO task itself** must run the `HANDSHAKING -> STATUS / LOGIN` state transition synchronously inside the read loop before decoding the next frame in the buffer!

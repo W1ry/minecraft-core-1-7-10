@@ -144,6 +144,15 @@ pub fn java_utf8_decode(src: &[u8]) -> String {
     out
 }
 
+/// A length for a `short` prefix, or [`ProtocolError::LengthOverflow`].
+pub(crate) fn short_len(what: &'static str, len: usize) -> Result<i16, ProtocolError> {
+    i16::try_from(len).map_err(|_| ProtocolError::LengthOverflow {
+        what,
+        len,
+        max: i16::MAX as usize,
+    })
+}
+
 /// Read cursor over one received frame.
 #[derive(Debug, Clone)]
 pub struct PacketReader {
@@ -322,11 +331,14 @@ pub trait PacketWrite {
 
     /// `Packet.writeBlob`: `writeShort(len)` + bytes.
     ///
-    /// Like vanilla, the length is truncated to 16 bits; callers only pass
-    /// RSA-sized blobs.
-    fn put_blob(&mut self, blob: &[u8]);
+    /// Blobs longer than 32767 bytes are rejected instead of truncating the
+    /// length like vanilla.
+    fn put_blob(&mut self, blob: &[u8]) -> Result<(), ProtocolError>;
 
     /// `writeNBTTagCompoundToBuffer`: `-1` for `None`, else `short` length + GZIP NBT.
+    ///
+    /// Compressed tags longer than 32767 bytes are rejected instead of
+    /// truncating the length like vanilla.
     fn put_nbt(&mut self, nbt: Option<&NbtCompound>) -> Result<(), ProtocolError>;
 
     /// `writeFloat` with raw bits.
@@ -358,9 +370,10 @@ impl PacketWrite for BytesMut {
         Ok(())
     }
 
-    fn put_blob(&mut self, blob: &[u8]) {
-        self.put_i16(blob.len() as i16);
+    fn put_blob(&mut self, blob: &[u8]) -> Result<(), ProtocolError> {
+        self.put_i16(short_len("blob", blob.len())?);
         self.put_slice(blob);
+        Ok(())
     }
 
     fn put_nbt(&mut self, nbt: Option<&NbtCompound>) -> Result<(), ProtocolError> {
@@ -368,7 +381,7 @@ impl PacketWrite for BytesMut {
             None => self.put_i16(-1),
             Some(compound) => {
                 let raw = nbt::compress(compound)?;
-                self.put_i16(raw.len() as i16);
+                self.put_i16(short_len("network NBT", raw.len())?);
                 self.put_slice(&raw);
             }
         }
