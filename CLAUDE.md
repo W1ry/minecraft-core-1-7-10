@@ -61,6 +61,25 @@ Convert the root `Cargo.toml` into a Cargo workspace with these 7 crates, but **
   8. `mc-world` incrementally (`Bootstrap` + blocks/items -> inventories -> `GenLayer`/worldgen -> entities/AI -> full world tick/lighting)
   9. Full `mc-server` (`WorldServer`, `PlayerManager` spiral/batching, `ItemInWorldManager`, full `NetHandlerPlayServer`, 64 commands)
 
+### Current Status & Gameplay Order (agreed with the user)
+Done:
+- Phase A, verified with a real client.
+- Storage: region files, `level.dat`, `playerdata`, lists.
+- Lighting.
+- Block and item registries and the player inventory.
+- Creative breaking and placing of plain blocks.
+
+Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
+
+Take the remaining work in this order, highest visible gameplay value first. Each one is split into checklist-sized steps:
+1. **Player visibility** — `EntityTracker`, `DataWatcher` codec, spawn/move/look/equipment packets (`S04`, `S0C`, `S0D..S1C` as needed).
+2. **Core block behaviours** — `dyn BlockBehavior` for torches, slabs, stairs, doors, liquids, falling blocks, plants and similar blocks, lifting `edit::Unsupported` refusals one block class at a time.
+3. **Survival** — digging with hardness and tools, `S25` break progress, `EntityItem` drops and pickup, health/damage/food, death and respawn, experience.
+4. **Crafting & containers** — `CraftingManager`, `FurnaceRecipes`, `C0E`/`C0D`/`C0F` window handling, tile-entity containers (chest, furnace, workbench).
+5. **World generation** — biomes, `GenLayer`, `ChunkProviderGenerate`, caves, ores, structures, population; then Nether/End and portals.
+6. **Mobs** — AI tasks, pathfinding, `SpawnerAnimals`.
+7. Remaining world simulation, items, enchantments, potions, redstone, commands, `mc-mod-api`, and the remaining storage files.
+
 ---
 
 ## 3. Strict Anti-Stub & Session Workflow Rules
