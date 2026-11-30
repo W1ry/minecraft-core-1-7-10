@@ -161,7 +161,21 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
       - A player saved in the Nether or End starts at the overworld spawn, because only the overworld exists yet.
       - A non-finite saved rotation becomes `0`.
 - [ ] Implement `MapStorage` / `MapData` (`data/idcounts.dat`, `data/map_<id>.dat`)
-- [ ] Implement `UserList*` (`ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json`), `PlayerProfileCache` (`usercache.json`), and `StatisticsFile`
+- [x] Implement `UserList*` (`ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json`) and `PlayerProfileCache` (`usercache.json`)
+  - *Notes (B3 step 3):*
+    - **Golden vectors.** The files vanilla writes (Gson pretty printing, HTML-safe escapes, `yyyy-MM-dd HH:mm:ss Z` dates, `forever`) and `usercache.json` (compact JSON, most recent first) are reproduced byte-for-byte, and vanilla files read back to the same entries.
+    - **Server wiring.**
+      - Login admission follows `allowUserToConnect`: ban (with expiry date), whitelist (operators bypass it), IP ban, player limit.
+      - Missing lists are created at startup, and a list file that is not a JSON array aborts startup, as vanilla's Gson does.
+      - The profile cache drives the `multiplayer.player.joined.renamed` message.
+    - **Dates.** Written in UTC; any `+HHMM` offset is accepted when reading. Implemented in `mc-core::java_date` with `Calendar.add(MONTH)` clamping, with fields bounded against overflow.
+    - **Deliberate deviations:**
+      - An expired player ban admits the player. Vanilla hits a `NullPointerException` ("Internal server error") because `isBanned` ignores expiry while `getEntry` deletes the entry.
+      - `usercache.json` is saved on shutdown. 1.7.10 only writes it after a name lookup, which needs commands.
+      - A rename updates both cache maps; vanilla keeps the stale name in its by-id map.
+      - IP keys are the socket IP text, which fixes vanilla's IPv6 truncation at the first `:`.
+    - **Not yet:** editing lists in-game (`/op`, `/ban`, `/whitelist` arrive with the commands in B6). Edit the JSON files and restart.
+- [ ] Implement `StatisticsFile` (`stats/<uuid>.json`) and `PreYggdrasilConverter` (legacy `*.txt` lists)
 - [ ] Pass all `mc-storage` golden tests (and test loading an existing 1.7.10 save directory)
 
 ### Stage B4: `mc-mod-api` (`[[04_Modules/Server_Runtime_and_Modding]]`)

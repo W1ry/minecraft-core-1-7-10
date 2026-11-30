@@ -116,6 +116,16 @@ pub fn parse_zoned(text: &str) -> Option<i64> {
     if d.next().is_some() || t.next().is_some() {
         return None;
     }
+    // Lenient rollover is kept, but the fields are bounded so the date
+    // arithmetic below cannot overflow (Java would wrap instead).
+    const LIMIT: i64 = 1_000_000_000;
+    if year.abs() > 100_000_000
+        || [month, day, hour, minute, second]
+            .iter()
+            .any(|v| v.abs() > LIMIT)
+    {
+        return None;
+    }
     let zone = zone.trim();
     let (sign, digits) = match zone.as_bytes().first()? {
         b'+' => (1, &zone[1..]),
@@ -130,7 +140,7 @@ pub fn parse_zoned(text: &str) -> Option<i64> {
     // SimpleDateFormat is lenient: out-of-range fields roll over.
     let days = days_from_civil(year, 1, 1) + month_offset(year, month)? + day - 1;
     let secs = days * 86_400 + hour * 3600 + minute * 60 + second - offset_minutes * 60;
-    Some(secs * 1000)
+    secs.checked_mul(1000)
 }
 
 /// Days from January 1st to the first of `month` (lenient for any month
@@ -169,6 +179,16 @@ mod tests {
         assert_eq!(parse_zoned("2014-06-25 15:00:00 +0300"), Some(t));
         assert_eq!(parse_zoned("2014-06-25 07:30:00 -0430"), Some(t));
         assert_eq!(parse_zoned("forever"), None);
+        assert_eq!(parse_zoned("999999999999999999-01-01 00:00:00 +0000"), None);
+        assert_eq!(
+            parse_zoned("2014-01-01 00:00:9223372036854775807 +0000"),
+            None
+        );
+        assert!(
+            parse_zoned("99999999-999999999-999999999 999999999:999999999:999999999 -9999")
+                .is_some(),
+            "extremes within the bound do not overflow"
+        );
         assert_eq!(parse_zoned("2014-06-25 12:00:00 UTC"), None);
         assert_eq!(
             parse_zoned("2014-13-01 00:00:00 +0000"),
