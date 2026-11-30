@@ -880,3 +880,165 @@ async fn creative_inventory_is_synced_and_saved() {
     assert_eq!(data.get_int("SelectedItemSlot"), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Waits until `c` received the chunk column `pos` (answering keep-alives).
+async fn wait_for_chunk(c: &mut Client, pos: (i32, i32)) {
+    loop {
+        match c.recv_play().await {
+            PlayClientbound::ChunkData(d) if (d.x, d.z) == pos => return,
+            PlayClientbound::MapChunkBulk(b)
+                if b.chunks.iter().any(|col| (col.x, col.z) == pos) =>
+            {
+                return;
+            }
+            PlayClientbound::KeepAlive(k) => c.play(serverbound::KeepAlive { key: k.key }).await,
+            _ => {}
+        }
+    }
+}
+
+/// Next `S23` for `pos`, skipping everything else.
+async fn block_change_at(
+    c: &mut Client,
+    pos: (i32, i32, i32),
+) -> mc_protocol::packets::play::clientbound::BlockChange {
+    loop {
+        match c.recv_play().await {
+            PlayClientbound::BlockChange(b) if (b.x, i32::from(b.y), b.z) == pos => return b,
+            PlayClientbound::KeepAlive(k) => c.play(serverbound::KeepAlive { key: k.key }).await,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn creative_players_place_and_break_blocks() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-blocks-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
+
+    // A grass block next to Steve that Alex is not standing on.
+    let (fx, fz) = (feet.0.floor() as i32, feet.2.floor() as i32);
+    let ground = [(2, 0), (-2, 0), (0, 2), (0, -2)]
+        .iter()
+        .map(|(dx, dz)| (fx + dx, 3, fz + dz))
+        .find(|&(x, _, z)| {
+            (f64::from(x) + 0.5 - alex_feet.0).abs() > 1.5
+                || (f64::from(z) + 0.5 - alex_feet.2).abs() > 1.5
+        })
+        .unwrap();
+    let above = (ground.0, 4, ground.2);
+    wait_for_chunk(&mut alex, (above.0 >> 4, above.2 >> 4)).await;
+
+    let stack = |id: i16| ItemStackWire {
+        item_id: id,
+        count: 64,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stack(1)),
+        })
+        .await;
+    let place = |id| serverbound::PlayerBlockPlacement {
+        x: ground.0,
+        y: ground.1 as u8,
+        z: ground.2,
+        direction: 1,
+        stack: Some(stack(id)),
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    };
+    steve.play(place(1)).await;
+
+    // Steve: the clicked block and the placed one are re-sent at once.
+    let clicked = block_change_at(&mut steve, ground).await;
+    assert_eq!((clicked.block_id, clicked.metadata), (2, 0), "grass");
+    let placed = block_change_at(&mut steve, above).await;
+    assert_eq!(placed.block_id, 1, "stone placed");
+    // Alex gets the flagged change on the next tick.
+    let seen = block_change_at(&mut alex, above).await;
+    assert_eq!(seen.block_id, 1);
+
+    // A torch needs placement behaviour that is not ported: refused, and
+    // the target is re-sent as air.
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 37,
+            stack: Some(stack(50)),
+        })
+        .await;
+    steve.play(serverbound::HeldItemChange { slot: 1 }).await;
+    let torch_spot = (above.0, 5, above.2);
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: above.0,
+            y: 4,
+            z: above.2,
+            direction: 1,
+            stack: Some(stack(50)),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, torch_spot).await.block_id, 0);
+
+    // Creative break: Alex sees the 2001 effect and the change.
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 0,
+            x: above.0,
+            y: 4,
+            z: above.2,
+            face: 1,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, above).await.block_id, 0);
+    loop {
+        match alex.recv_play().await {
+            PlayClientbound::Effect(e) => {
+                assert_eq!(
+                    (e.effect_id, e.x, i32::from(e.y), e.z),
+                    (2001, above.0, 4, above.2)
+                );
+                assert_eq!(e.data, 1, "stone, metadata 0");
+                break;
+            }
+            PlayClientbound::KeepAlive(k) => alex.play(serverbound::KeepAlive { key: k.key }).await,
+            _ => {}
+        }
+    }
+    assert_eq!(block_change_at(&mut alex, above).await.block_id, 0);
+
+    // Out of reach: ignored (no resync for digging).
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 0,
+            x: ground.0 + 30,
+            y: 3,
+            z: ground.2,
+            face: 1,
+        })
+        .await;
+    drop((steve, alex));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

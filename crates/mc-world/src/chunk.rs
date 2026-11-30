@@ -32,7 +32,7 @@ pub struct Chunk {
     pub(crate) sections: Box<[Option<Box<ChunkSection>>; SECTIONS]>,
     biomes: Box<[u8; 256]>,
     pub(crate) height_map: Box<[i32; 256]>,
-    precipitation_height: Box<[i32; 256]>,
+    pub(crate) precipitation_height: Box<[i32; 256]>,
     pub(crate) height_map_minimum: i32,
     /// `updateSkylightColumns` (index `x + z * 16`): columns whose height
     /// changed and whose neighbours' sky light needs rechecking.

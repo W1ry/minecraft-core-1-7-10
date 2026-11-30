@@ -98,6 +98,7 @@ public class McWorldItems {
                 + ", has_subtypes: " + item.getHasSubtypes()
                 + ", damageable: " + item.isDamageable()
                 + ", share_tag: " + item.getShareTag()
+                + ", max_use_duration: " + item.getMaxItemUseDuration(new net.minecraft.item.ItemStack(item))
                 + ", block: " + block
                 + ", armor_type: " + armor
                 + ", container_item: " + containerId

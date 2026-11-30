@@ -34,6 +34,9 @@ pub struct VanillaItem {
     pub damageable: bool,
     /// `getShareTag()`: the stack's tag is sent to clients.
     pub share_tag: bool,
+    /// `getMaxItemUseDuration(stack)` for a plain stack (32 for food,
+    /// 72000 for bows and swords, 0 for most items).
+    pub max_use_duration: i32,
     /// For an `ItemBlock`, the block it places.
     pub block: Option<u16>,
     /// For an `ItemArmor`, `armorType` (0 = helmet .. 3 = boots).

@@ -13,6 +13,10 @@
 //!
 //! Each tick the chunks around players are ticked for lighting
 //! (`setActivePlayerChunksAndCheckLight` + `Chunk.func_150804_b`).
+//!
+//! Block edits go through [`World::view`]; changed positions are collected
+//! per chunk (`PlayerInstance.flagChunkForUpdate`) and turned into
+//! `S23`/`S22`/`S21` packets once per tick by [`World::take_block_updates`].
 
 use std::sync::{Arc, mpsc};
 
@@ -20,7 +24,7 @@ use bytes::Bytes;
 use mc_core::JavaRandom;
 use mc_core::math::floor_double;
 use mc_protocol::chunk::{BIOMES_LEN, SECTIONS, SectionView, compress, extract_chunk};
-use mc_protocol::packets::play::clientbound::ChunkData;
+use mc_protocol::packets::play::clientbound::{BlockChange, ChunkData, MultiBlockChange};
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, Lighting};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::error;
@@ -32,7 +36,7 @@ pub type ChunkPos = (i32, i32);
 
 /// A loaded chunk and its cached network payload.
 #[derive(Debug)]
-struct Column {
+pub struct Column {
     chunk: Chunk,
     /// Compressed full-chunk payload, valid while not dirty.
     cached: Option<ChunkPayload>,
@@ -44,10 +48,25 @@ struct Column {
     revision: u64,
 }
 
-/// The loaded columns as the lighting engine sees them.
-struct Columns<'a>(&'a mut FxHashMap<ChunkPos, Column>);
+/// The loaded columns; as a [`ChunkMap`] they are the world the lighting
+/// engine and block edits work on.
+#[derive(Debug, Default)]
+pub struct Columns(FxHashMap<ChunkPos, Column>);
 
-impl ChunkMap for Columns<'_> {
+impl std::ops::Deref for Columns {
+    type Target = FxHashMap<ChunkPos, Column>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Columns {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl ChunkMap for Columns {
     fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
         self.0.get(&(x, z)).map(|c| &c.chunk)
     }
@@ -55,6 +74,25 @@ impl ChunkMap for Columns<'_> {
     fn chunk_mut(&mut self, x: i32, z: i32) -> Option<&mut Chunk> {
         self.0.get_mut(&(x, z)).map(|c| &mut c.chunk)
     }
+}
+
+/// `PlayerInstance` update state: up to 64 changed positions
+/// (`x << 12 | z << 8 | y`) and the sections they touch.
+#[derive(Debug, Default)]
+struct PendingUpdate {
+    tiles: Vec<u16>,
+    sections: u16,
+}
+
+/// The packet `PlayerInstance.sendChunkUpdate` sends for one chunk.
+#[derive(Debug, Clone)]
+pub enum BlockUpdate {
+    /// One block: `S23`.
+    Single(BlockChange),
+    /// 2..=63 blocks: `S22`.
+    Multi(MultiBlockChange),
+    /// 64 or more: the touched sections as a non-continuous `S21`.
+    Sections(ChunkData),
 }
 
 /// A ready `S21` payload (primary mask + compressed bytes).
@@ -91,7 +129,10 @@ struct Compressed {
 pub struct World {
     blocks: Arc<BlockRegistry>,
     io: ChunkIo,
-    columns: FxHashMap<ChunkPos, Column>,
+    columns: Columns,
+    /// Chunks with block changes this tick, in flagging order
+    /// (`chunkWatcherWithPlayers`).
+    pending_updates: Vec<(ChunkPos, PendingUpdate)>,
     loading: FxHashSet<ChunkPos>,
     done_tx: mpsc::Sender<Compressed>,
     done_rx: mpsc::Receiver<Compressed>,
@@ -154,7 +195,8 @@ impl World {
         Self {
             blocks,
             io,
-            columns: FxHashMap::default(),
+            columns: Columns::default(),
+            pending_updates: Vec::new(),
             loading: FxHashSet::default(),
             done_tx,
             done_rx,
@@ -226,9 +268,8 @@ impl World {
                 }
             }
         }
-        let mut columns = Columns(&mut self.columns);
         let mut light = Lighting::new(
-            &mut columns,
+            &mut self.columns,
             &self.blocks,
             self.has_sky,
             &mut self.light_queue,
@@ -251,6 +292,145 @@ impl World {
             light.tick_chunk(cx, cz);
         }
         self.active = active;
+    }
+
+    /// The loaded world for reads and block edits (lighting included).
+    pub fn view(&mut self) -> Lighting<'_, Columns> {
+        Lighting::new(
+            &mut self.columns,
+            &self.blocks,
+            self.has_sky,
+            &mut self.light_queue,
+        )
+    }
+
+    /// `World.markBlockForUpdate` -> `PlayerManager.markBlockForUpdate` ->
+    /// `PlayerInstance.flagChunkForUpdate`.
+    ///
+    /// Vanilla only flags chunks that are ticked, populated and lit
+    /// (`func_150802_k`); chunks here are sent before that (population is
+    /// not ported), so every loaded chunk is flagged.
+    pub fn mark_block_for_update(&mut self, x: i32, y: i32, z: i32) {
+        if !(0..256).contains(&y) {
+            return;
+        }
+        let pos = (x >> 4, z >> 4);
+        let index = match self.pending_updates.iter().position(|(p, _)| *p == pos) {
+            Some(i) => i,
+            None => {
+                self.pending_updates.push((pos, PendingUpdate::default()));
+                self.pending_updates.len() - 1
+            }
+        };
+        let update = &mut self.pending_updates[index].1;
+        update.sections |= 1 << (y >> 4);
+        if update.tiles.len() < 64 {
+            let tile = ((x & 15) << 12 | (z & 15) << 8 | y) as u16;
+            if !update.tiles.contains(&tile) {
+                update.tiles.push(tile);
+            }
+        }
+    }
+
+    /// The registered block id and metadata at a position, as `S23` sends
+    /// them (`getBlock`/`getBlockMetadata`; air outside the world).
+    #[must_use]
+    pub fn block_change(&mut self, x: i32, y: i32, z: i32) -> BlockChange {
+        let view = self.view();
+        let id = view.block_id(x, y, z);
+        let id = if view.blocks.def_exact(id).is_some() {
+            id
+        } else {
+            0
+        };
+        BlockChange {
+            x,
+            y: y as u8,
+            z,
+            block_id: i32::from(id),
+            metadata: view.block_metadata(x, y, z),
+        }
+    }
+
+    /// `PlayerManager.updatePlayerInstances`: the packet per flagged chunk,
+    /// built from the current world state.
+    pub fn take_block_updates(&mut self) -> Vec<(ChunkPos, BlockUpdate)> {
+        let pending = std::mem::take(&mut self.pending_updates);
+        let mut out = Vec::with_capacity(pending.len());
+        for (pos, update) in pending {
+            let Some(column) = self.columns.get(&pos) else {
+                continue;
+            };
+            let chunk = &column.chunk;
+            let state = |tile: u16| {
+                let (x, z, y) = (
+                    usize::from(tile >> 12 & 15),
+                    usize::from(tile >> 8 & 15),
+                    i32::from(tile & 255),
+                );
+                let id = chunk.block_id(x, y, z);
+                let id = if self.blocks.def_exact(id).is_some() {
+                    id
+                } else {
+                    0
+                };
+                (id, chunk.metadata(x, y, z))
+            };
+            let packet = match update.tiles.len() {
+                0 => continue,
+                1 => {
+                    let tile = update.tiles[0];
+                    let (id, metadata) = state(tile);
+                    BlockUpdate::Single(BlockChange {
+                        x: pos.0 * 16 + i32::from(tile >> 12 & 15),
+                        y: (tile & 255) as u8,
+                        z: pos.1 * 16 + i32::from(tile >> 8 & 15),
+                        block_id: i32::from(id),
+                        metadata,
+                    })
+                }
+                64 => {
+                    // S21PacketChunkData(chunk, false, sections): every
+                    // existing flagged section, empty or not, no biomes.
+                    let has_sky = self.has_sky;
+                    let views: [Option<SectionView<'_>>; SECTIONS] = std::array::from_fn(|i| {
+                        chunk.sections()[i]
+                            .as_deref()
+                            .filter(|_| update.sections & (1 << i) != 0)
+                            .map(|s| section_view(s, has_sky))
+                    });
+                    let extracted = extract_chunk(&views, has_sky, None);
+                    match compress(&extracted.data) {
+                        Ok(compressed) => BlockUpdate::Sections(ChunkData {
+                            x: pos.0,
+                            z: pos.1,
+                            ground_up_continuous: false,
+                            primary_bit_mask: extracted.primary_bit_mask,
+                            add_bit_mask: extracted.add_bit_mask,
+                            compressed,
+                        }),
+                        Err(e) => {
+                            error!("failed to compress chunk {pos:?} update: {e}");
+                            continue;
+                        }
+                    }
+                }
+                _ => BlockUpdate::Multi(MultiBlockChange {
+                    chunk_x: pos.0,
+                    chunk_z: pos.1,
+                    records: update
+                        .tiles
+                        .iter()
+                        .map(|&tile| {
+                            let (id, metadata) = state(tile);
+                            (tile, (id & 4095) << 4 | u16::from(metadata & 15))
+                        })
+                        .collect(),
+                }),
+            };
+            out.push((pos, packet));
+        }
+        out
     }
 
     /// Loads `pos` (asynchronously) and schedules compression if needed.

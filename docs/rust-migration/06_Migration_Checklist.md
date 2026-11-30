@@ -120,8 +120,9 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [x] Apply the `isDamageable() || getShareTag()` tag filter when building `ItemStackWire` from world items (`ItemStack::to_wire` with the extracted item registry)
 - [ ] Implement the `DataWatcher` wire codec
 - [x] Implement Play `C07..C14`, `C16` and `S02` — done in Stage A2
+- [x] Implement `S22MultiBlockChange`, `S23BlockChange`, `S28Effect` and `S29SoundEffect` (byte-exact golden cases, including the sound pitch clamp and coordinate truncation)
 - [x] Implement `S2FSetSlot` and `S30WindowItems` (byte-exact golden cases in `McProtocolGolden`, including a negative stack size)
-- [ ] Implement remaining Play `S04`, `S06..S07`, `S09..S20`, `S22..S25`, `S27..S2E`, `S31..S37`, `S3A..S3E` packets (all 99 wire packets complete)
+- [ ] Implement remaining Play `S04`, `S06..S07`, `S09..S20`, `S24..S25`, `S27`, `S2A..S2E`, `S31..S37`, `S3A..S3E` packets (all 99 wire packets complete)
 - [ ] Pass all `mc-protocol` golden tests from [[05_Testing_and_Verification]]
 
 ### Stage B3: `mc-storage` (`[[04_Modules/Storage_and_Anvil]]`)
@@ -232,6 +233,17 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
     - **Vanilla quirk kept:** `queuedLightChecks` starts at 4096 and only the Nether generator resets it, so overworld chunks never run the gradual relight.
     - **Deviations:** vanilla `getBlock` loads a missing chunk synchronously. Here an unloaded chunk reads as air in three places: `func_150809_p`'s east/south neighbours, `enqueueRelightChecks` neighbours, and the active chunk set. The engine otherwise only runs where vanilla's own existence checks passed.
     - **Not yet used:** chunks are still sent without waiting for `func_150802_k` (ticked + populated + lit), because population (`ChunkProviderServer.populate`) is not ported. `func_150809_p` therefore only runs once population exists. The ambient cave sound in `func_147467_a` is part of the World simulation item.
+- [x] Port block edits: `World.setBlock` / `Chunk.setBlockIDWithMetadata` (precipitation reset, section creation, `generateSkylightMap` above the height map, `relightBlock`, `propagateSkylightOcclusion`, unmasked metadata comparison, then `updateAllLightTypes`) and `ItemBlock.onItemUse` (snow/vine/tall grass/dead bush targeting, y=255 rule, `canPlaceEntityOnSide` with other players' boxes, `getMetadata` of `ItemBlock`/`ItemCloth`/`ItemMultiTexture`/`ItemColored`/`ItemLeaves`) in `mc-world::edit`
+  - *Notes:*
+    - **Golden:** `McWorldLightGolden` now also runs `World.setBlock` on the real `World` (towers, metadata over 15, new sections above the height map, glowstone, removals, out-of-range y). The snapshot hashes now cover block ids and metadata as well. All 9 snapshots match.
+    - **No block behaviours yet.** An edit is refused (`edit::Unsupported`) when it would run any non-default Java callback:
+      - on the placed block: placement checks, `onBlockPlaced`, `onBlockAdded`, `onBlockPlacedBy`, `onPostBlockPlaced`;
+      - also refused: tile entities and comparator output;
+      - on the replaced or harvested block: `onBlockPreDestroy`, `breakBlock`, `onBlockHarvested`, `onBlockDestroyedByPlayer`;
+      - on any neighbour: `onNeighborBlockChange`, or the neighbour's chunk is not loaded.
+
+      The callers then re-send the block, so the world never reaches a state vanilla could not.
+- [ ] Port block behaviours behind `edit::Unsupported` (torches, slabs, stairs, doors, liquids, falling blocks, plants, redstone, tile-entity blocks, `onBlockActivated`) and lift the refusals one block class at a time
 - [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), `NextTickListEntry`, `3` random ticks/section, `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
 - [ ] Pass `GenLayer` and `Bootstrap` golden tests
 
@@ -246,6 +258,20 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
       - `markPlayerActive` has no effect yet: there is no idle kick.
       - Equipment is not broadcast (`S04`), because other players are not tracked yet.
     - **Tests:** an e2e test covers creative placement echo, rejected stacks, C09, relog and the saved file.
+- [x] Handle `C07PlayerDigging`, `C08PlayerBlockPlacement` and `C0BEntityAction` (sneaking) for building
+  - *What is ported:*
+    - **Breaking:** creative breaking via `onBlockClicked` -> `extinguishFire` (`S28` 1004) / `tryHarvestBlock`. The sword rule applies, others get the `S28` 2001 effect, and the breaker gets `S23`.
+    - **Placing:** `ItemBlock` placement in every game mode. Creative restores the stack; otherwise the stack shrinks and an emptied slot is cleared. The place sound (`S29`) goes to players within 16 blocks.
+    - **Checks:** the 6-block dig reach and 8-block place reach (`hasMoved`), `max-build-height` (rounded to 16, clamped 64..256) with the red `build.tooHigh` message, and spawn protection (`DedicatedServer.isBlockProtected`: no ops, op, or size <= 0 disables it).
+    - **Vanilla resyncs:** both `S23` after a placement attempt, the `S23` after digging status 1/2, and the quantity-only inventory sync with the `S2F` when the client's stack differs. Q/ctrl-Q drop removes items from the selected slot.
+    - **Block updates:** `PlayerInstance` batching once per tick sends `S23` for one change, `S22` for 2..63, and a non-continuous `S21` of the touched sections for 64. They go only to players that already have the chunk.
+  - *Deviations:*
+    - Survival and adventure digging (hardness, tools, break progress `S25`, drops) are not ported: the block stays and the client gets the vanilla `S23` on finish/cancel. Adventure exemption only looks at the material (tool rules are not ported).
+    - Items with their own `onItemUse` / `onItemRightClick`, and blocks with `onBlockActivated` (unless sneaking with an item), do nothing.
+    - Dropped items vanish, because `EntityItem` is not ported.
+    - Statistics (`objectUseStats`, `dropStat`) are not counted.
+    - Updates go to every loaded chunk, not only `func_150802_k` chunks, matching how chunks are sent before population exists.
+  - *Tests:* `mc-world::edit` unit tests, and an e2e test with two clients covering place, refused torch, break with the effect, and the batched update for the other player.
 - [ ] Implement full `NetHandlerPlayServer` (all 24 `C*` packets, stance/speed/fly/reach anti-cheat, transaction resync, `MC|*` handlers) & `RConConsoleSource`
 - [ ] Implement `CommandHandler`, `PlayerSelector` (`@p/@a/@r`), and all vanilla server commands
 - [ ] Run full E2E integration test with an unmodified **Minecraft 1.7.10** client (`protocol = 5`) across gameplay, persistence, and mod hook smoke tests!

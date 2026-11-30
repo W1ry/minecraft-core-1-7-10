@@ -449,6 +449,53 @@ fn expected_clientbound(name: &str) -> Clientbound {
             .into(),
         ),
         "s09_held_item" => play(s::HeldItemChange { slot: 3 }.into()),
+        "s22_multi_block" => play(
+            s::MultiBlockChange {
+                chunk_x: -3,
+                chunk_z: 7,
+                records: vec![
+                    (1 << 12 | 3 << 8 | 66, 35 << 4 | 14),
+                    (15 << 12 | 79, 1 << 4),
+                    (5 << 12 | 5 << 8 | 200, 0),
+                ],
+            }
+            .into(),
+        ),
+        "s23_block_change" => play(
+            s::BlockChange {
+                x: -1_234_567,
+                y: 200,
+                z: 89,
+                block_id: 35,
+                metadata: 14,
+            }
+            .into(),
+        ),
+        "s28_effect" => play(
+            s::Effect {
+                effect_id: 2001,
+                x: -5,
+                y: 300_i32 as u8,
+                z: 7,
+                data: 1 + (3 << 12),
+                broadcast: false,
+            }
+            .into(),
+        ),
+        "s29_sound" => play(
+            s::SoundEffect::new(
+                "dig.stone",
+                f64::from(-10.0_f32 + 0.5),
+                f64::from(64.0_f32 + 0.5),
+                3.5,
+                1.0,
+                0.8 * 0.8,
+            )
+            .into(),
+        ),
+        "s29_sound_clamped" => {
+            play(s::SoundEffect::new("random.pop", 1e10, -0.1, 0.0, 0.2, 9.0).into())
+        }
         "s2f_set_slot_empty" => play(
             s::SetSlot {
                 window_id: -1,

@@ -120,6 +120,11 @@ public class McWorldLightGolden {
         op(sky ? "update_sky" : "update_block", x, y, z, r ? 1 : 0);
     }
 
+    static void setBlock(int x, int y, int z, int id, int meta) {
+        boolean r = world.setBlock(x, y, z, Block.getBlockById(id), meta, 3);
+        op("set_block", x, y, z, id, meta, r ? 1 : 0);
+    }
+
     static void populate(int cx, int cz) {
         op("populate", cx, cz);
         chunk(cx, cz).func_150809_p();
@@ -170,6 +175,8 @@ public class McWorldLightGolden {
         for (int i = 0; i < 16; i++) {
             if (a[i] == null) { mix(0); continue; }
             mix(1);
+            mixBytes(a[i].getBlockLSBArray());
+            mixBytes(a[i].getMetadataArray().data);
             mixBytes(a[i].getBlocklightArray().data);
             mixBytes(a[i].getSkylightArray().data);
         }
@@ -295,6 +302,28 @@ public class McWorldLightGolden {
         enqueue(0, 0, 520);
         enqueue(-1, -1, 520);
         enqueue(1, 0, 100);
+        snapshot();
+
+        // World.setBlock with blocks whose callbacks are all defaults.
+        setBlock(3, 5, 3, 1, 0);
+        setBlock(3, 6, 3, 1, 0);
+        setBlock(3, 6, 3, 1, 0);
+        setBlock(3, 7, 3, 35, 20);
+        setBlock(3, 7, 3, 35, 4);
+        setBlock(4, 5, 3, 20, 0);
+        setBlock(20, 100, 20, 1, 0);
+        setBlock(21, 120, 20, 89, 0);
+        setBlock(22, 40, 22, 89, 0);
+        setBlock(21, 120, 20, 0, 0);
+        setBlock(3, 6, 3, 0, 0);
+        setBlock(3, 5, 3, 0, 0);
+        setBlock(30, 4, 30, 0, 0);
+        setBlock(-10, 0, -10, 0, 0);
+        setBlock(-10, 80, -10, 0, 0);
+        setBlock(-11, 80, -10, 0, 0);
+        setBlock(5, 300, 5, 1, 0);
+        setBlock(5, -1, 5, 1, 0);
+        setBlock(5, 200, 5, 0, 0);
         snapshot();
 
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) setPopulated(cx, cz);

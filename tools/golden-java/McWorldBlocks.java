@@ -44,7 +44,7 @@ public class McWorldBlocks {
         "onPostBlockPlaced", "canBlockStay", "harvestBlock", "getCollisionBoundingBoxFromPool",
         "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "onEntityCollidedWithBlock",
         "isProvidingWeakPower", "isProvidingStrongPower", "onBlockEventReceived", "onFallenUpon",
-        "onBlockHarvested", "onBlockPreDestroy", "fillWithRain", "getMobilityFlag", "tickRate",
+        "onBlockHarvested", "onBlockPreDestroy", "onBlockDestroyedByPlayer", "fillWithRain", "getMobilityFlag", "tickRate",
         "collisionRayTrace", "getBlockHardness", "getPlayerRelativeBlockHardness", "getExplosionResistance",
         "quantityDroppedWithBonus", "getItem", "getDamageValue", "createNewTileEntity",
     };

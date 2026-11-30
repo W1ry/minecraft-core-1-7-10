@@ -54,6 +54,8 @@ fn chunk_hash(c: &Chunk) -> u64 {
             None => h.byte(0),
             Some(s) => {
                 h.byte(1);
+                h.bytes(s.blocks_lsb());
+                h.bytes(s.metadata_array().as_bytes());
                 h.bytes(s.block_light_array().as_bytes());
                 h.bytes(s.sky_light_array().expect("overworld section").as_bytes());
             }
@@ -131,6 +133,11 @@ fn lighting_matches_vanilla() {
                     "step {step}: {name} {a:?}"
                 );
             }
+            "set_block" => assert_eq!(
+                light.set_block(a[0], a[1], a[2], a[3] as u16, a[4]),
+                a[5] == 1,
+                "step {step}: {name} {a:?}"
+            ),
             "populate" => light.populate_light(a[0], a[1]),
             "relight" => light.relight_block(a[0], a[1], a[2] as usize, a[3], a[4] as usize),
             "occlude" => light

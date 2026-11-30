@@ -344,6 +344,24 @@ public class McProtocolGolden {
         packet("s09_held_item", P, true, new S09PacketHeldItemChange(3));
         packet("s1f_experience", P, true, new S1FPacketSetExperience(0.5F, 1234, 17));
         packet("s08_pos_look", P, true, new S08PacketPlayerPosLook(0.5, 64.0 + (double) 1.62F, 0.5, 0.0F, 0.0F, false));
+        net.minecraft.world.chunk.Chunk s22chunk = new net.minecraft.world.chunk.Chunk((net.minecraft.world.World) null, -3, 7);
+        net.minecraft.world.chunk.storage.ExtendedBlockStorage s22sec = new net.minecraft.world.chunk.storage.ExtendedBlockStorage(64, true);
+        s22sec.setExtBlockID(1, 2, 3, Blocks.wool);
+        s22sec.setExtBlockMetadata(1, 2, 3, 14);
+        s22sec.setExtBlockID(15, 15, 0, Blocks.stone);
+        s22chunk.getBlockStorageArray()[4] = s22sec;
+        packet("s22_multi_block", P, true, new S22PacketMultiBlockChange(3,
+            new short[] {(short) (1 << 12 | 3 << 8 | 66), (short) (15 << 12 | 0 << 8 | 79), (short) (5 << 12 | 5 << 8 | 200)}, s22chunk));
+        S23PacketBlockChange s23 = new S23PacketBlockChange();
+        set(s23, "field_148887_a", -1234567);
+        set(s23, "field_148885_b", 200);
+        set(s23, "field_148886_c", 89);
+        set(s23, "field_148883_d", Blocks.wool);
+        set(s23, "field_148884_e", 14);
+        packet("s23_block_change", P, true, s23);
+        packet("s28_effect", P, true, new S28PacketEffect(2001, -5, 300, 7, 1 + (3 << 12), false));
+        packet("s29_sound", P, true, new S29PacketSoundEffect("dig.stone", (double) (-10.0F + 0.5F), (double) (64.0F + 0.5F), 3.5, 1.0F, 0.8F * 0.8F));
+        packet("s29_sound_clamped", P, true, new S29PacketSoundEffect("random.pop", 1e10, -0.1, 0.0, 0.2F, 9.0F));
         packet("s2f_set_slot_empty", P, true, new S2FPacketSetSlot(-1, -1, null));
         packet("s2f_set_slot", P, true, new S2FPacketSetSlot(0, 36, new ItemStack(Blocks.stone, 64, 0)));
         packet("s30_window_items", P, true, new S30PacketWindowItems(0, Arrays.asList(

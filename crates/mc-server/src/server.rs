@@ -20,6 +20,8 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::lists::ServerLists;
+
+mod interaction;
 use crate::persistence::SaveWorker;
 use crate::player::Player;
 use crate::properties::ServerProperties;
@@ -93,6 +95,13 @@ impl StatusProvider for SharedStatus {
             online: self.online.load(Ordering::Relaxed) as i32,
             max: self.max_players,
         }
+    }
+}
+
+impl SharedStatus {
+    /// The ban/op/whitelist lists (locked).
+    pub fn lists(&self) -> std::sync::MutexGuard<'_, ServerLists> {
+        self.lists.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -304,6 +313,8 @@ impl Server {
         positions.extend(self.players.iter().map(|p| p.pos));
         self.world.tick_chunks(&positions, self.view_radius);
         self.positions = positions;
+        // updatePlayerInstances: block changes flagged since the last tick.
+        self.send_block_updates();
         self.world.poll_compressed();
         // EntityPlayerMP.onUpdate: inventory changes, then chunks.
         for player in &mut self.players {
@@ -391,6 +402,12 @@ impl Server {
     }
 
     fn handle_packet(&mut self, index: usize, packet: PlayServerbound) {
+        match &packet {
+            PlayServerbound::PlayerDigging(p) => return self.handle_digging(index, p),
+            PlayServerbound::PlayerBlockPlacement(p) => return self.handle_placement(index, p),
+            PlayServerbound::EntityAction(p) => return self.handle_entity_action(index, p.action),
+            _ => {}
+        }
         let radius = self.view_radius;
         let player = &mut self.players[index];
         match packet {

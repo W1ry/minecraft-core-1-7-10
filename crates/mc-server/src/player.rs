@@ -115,6 +115,8 @@ pub struct Player {
     pub inventory: PlayerInventory,
     /// `inventoryContainer` as last sent to the client.
     pub(crate) window: PlayerWindow,
+    /// `isSneaking()` (from `C0BPacketEntityAction`).
+    pub(crate) sneaking: bool,
     /// `NetHandlerPlayServer.itemDropThreshold`: creative drop spam guard.
     pub(crate) item_drop_threshold: i32,
     /// The player file as last loaded or saved; keys this server does not
@@ -179,6 +181,7 @@ impl Player {
             inventory: PlayerInventory::default(),
             window: PlayerWindow::default(),
             item_drop_threshold: 0,
+            sneaking: false,
             saved: None,
             sent: SentStats {
                 health: -1.0e8,
@@ -195,6 +198,13 @@ impl Player {
             disconnected: None,
             kicked: false,
         }
+    }
+
+    /// `NetHandlerPlayServer.hasMoved`: the client confirmed the last
+    /// teleport.
+    #[must_use]
+    pub fn has_moved(&self) -> bool {
+        self.has_moved
     }
 
     /// Player name.

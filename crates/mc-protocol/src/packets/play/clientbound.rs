@@ -214,6 +214,189 @@ impl PacketBody for HeldItemChange {
     }
 }
 
+/// `S22PacketMultiBlockChange`: up to 63 changed blocks of one chunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiBlockChange {
+    /// Chunk x.
+    pub chunk_x: i32,
+    /// Chunk z.
+    pub chunk_z: i32,
+    /// Per block: position `x << 12 | z << 8 | y` and state
+    /// `(id & 4095) << 4 | meta & 15`.
+    pub records: Vec<(u16, u16)>,
+}
+
+impl PacketBody for MultiBlockChange {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let chunk_x = r.read_i32()?;
+        let chunk_z = r.read_i32()?;
+        let count = usize::from(r.read_i16()? as u16);
+        let len = r.read_i32()?;
+        let mut records = Vec::new();
+        if len > 0 {
+            let data = r.read_bytes_signed(len)?;
+            records = data
+                .chunks_exact(4)
+                .take(count)
+                .map(|c| {
+                    (
+                        u16::from_be_bytes([c[0], c[1]]),
+                        u16::from_be_bytes([c[2], c[3]]),
+                    )
+                })
+                .collect();
+        }
+        Ok(Self {
+            chunk_x,
+            chunk_z,
+            records,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.chunk_x);
+        w.put_i32(self.chunk_z);
+        w.put_i16(self.records.len() as i16);
+        w.put_i32((self.records.len() * 4) as i32);
+        for &(pos, state) in &self.records {
+            w.put_u16(pos);
+            w.put_u16(state);
+        }
+        Ok(())
+    }
+}
+
+/// `S23PacketBlockChange`: one block's id and metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockChange {
+    /// Block x.
+    pub x: i32,
+    /// Block y (`writeByte`, read back unsigned).
+    pub y: u8,
+    /// Block z.
+    pub z: i32,
+    /// Block id (VarInt).
+    pub block_id: i32,
+    /// Metadata (`writeByte`).
+    pub metadata: u8,
+}
+
+impl PacketBody for BlockChange {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            x: r.read_i32()?,
+            y: r.read_u8()?,
+            z: r.read_i32()?,
+            block_id: r.read_var_int()?,
+            metadata: r.read_u8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.x);
+        w.put_u8(self.y);
+        w.put_i32(self.z);
+        w.put_var_int(self.block_id);
+        w.put_u8(self.metadata);
+        Ok(())
+    }
+}
+
+/// `S28PacketEffect`: a client-side effect (sound and/or particles) by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Effect {
+    /// Effect id (`2001` block break, `1004` fire extinguished, ...).
+    pub effect_id: i32,
+    /// Block x.
+    pub x: i32,
+    /// Block y (`writeByte(y & 255)`).
+    pub y: u8,
+    /// Block z.
+    pub z: i32,
+    /// Effect data (`2001`: `blockId + (meta << 12)`).
+    pub data: i32,
+    /// Heard everywhere (`serverWide`).
+    pub broadcast: bool,
+}
+
+impl PacketBody for Effect {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            effect_id: r.read_i32()?,
+            x: r.read_i32()?,
+            y: r.read_u8()?,
+            z: r.read_i32()?,
+            data: r.read_i32()?,
+            broadcast: r.read_bool()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.effect_id);
+        w.put_i32(self.x);
+        w.put_u8(self.y);
+        w.put_i32(self.z);
+        w.put_i32(self.data);
+        w.put_u8(u8::from(self.broadcast));
+        Ok(())
+    }
+}
+
+/// `S29PacketSoundEffect`: a named sound at a position.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundEffect {
+    /// Sound name (`dig.stone`).
+    pub name: String,
+    /// `(int) (x * 8)`.
+    pub x: i32,
+    /// `(int) (y * 8)`.
+    pub y: i32,
+    /// `(int) (z * 8)`.
+    pub z: i32,
+    /// Volume.
+    pub volume: f32,
+    /// `(int) (pitch * 63)` clamped to `0..=255`.
+    pub pitch: u8,
+}
+
+impl SoundEffect {
+    /// `new S29PacketSoundEffect(name, x, y, z, volume, pitch)`.
+    #[must_use]
+    pub fn new(name: impl Into<String>, x: f64, y: f64, z: f64, volume: f32, pitch: f32) -> Self {
+        Self {
+            name: name.into(),
+            x: (x * 8.0) as i32,
+            y: (y * 8.0) as i32,
+            z: (z * 8.0) as i32,
+            volume,
+            pitch: ((pitch * 63.0) as i32).clamp(0, 255) as u8,
+        }
+    }
+}
+
+impl PacketBody for SoundEffect {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            name: r.read_string(256)?,
+            x: r.read_i32()?,
+            y: r.read_i32()?,
+            z: r.read_i32()?,
+            volume: r.read_f32()?,
+            pitch: r.read_u8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_string(&self.name)?;
+        w.put_i32(self.x);
+        w.put_i32(self.y);
+        w.put_i32(self.z);
+        w.put_f32(self.volume);
+        w.put_u8(self.pitch);
+        Ok(())
+    }
+}
+
 /// `S2FPacketSetSlot`: one slot of a window (`-1`/`-1` = the stack held by
 /// the cursor).
 #[derive(Debug, Clone, PartialEq)]
