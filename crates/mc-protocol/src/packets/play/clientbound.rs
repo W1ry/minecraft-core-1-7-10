@@ -168,6 +168,80 @@ impl PacketBody for SpawnPosition {
     }
 }
 
+/// `S06PacketUpdateHealth`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UpdateHealth {
+    /// Health (`0` = dead).
+    pub health: f32,
+    /// Food level (`writeShort`).
+    pub food: i16,
+    /// Food saturation.
+    pub saturation: f32,
+}
+
+impl PacketBody for UpdateHealth {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            health: r.read_f32()?,
+            food: r.read_i16()?,
+            saturation: r.read_f32()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_f32_bits(self.health);
+        w.put_i16(self.food);
+        w.put_f32_bits(self.saturation);
+        Ok(())
+    }
+}
+
+/// `S09PacketHeldItemChange`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldItemChange {
+    /// Selected hotbar slot (`writeByte`).
+    pub slot: i8,
+}
+
+impl PacketBody for HeldItemChange {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self { slot: r.read_i8()? })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i8(self.slot);
+        Ok(())
+    }
+}
+
+/// `S1FPacketSetExperience`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetExperience {
+    /// Progress through the current level (`0..1`).
+    pub bar: f32,
+    /// Level (written first of the two shorts).
+    pub level: i16,
+    /// Total experience.
+    pub total: i16,
+}
+
+impl PacketBody for SetExperience {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            bar: r.read_f32()?,
+            level: r.read_i16()?,
+            total: r.read_i16()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_f32_bits(self.bar);
+        w.put_i16(self.level);
+        w.put_i16(self.total);
+        Ok(())
+    }
+}
+
 /// `S08PacketPlayerPosLook`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerPosLook {

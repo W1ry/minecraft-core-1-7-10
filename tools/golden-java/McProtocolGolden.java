@@ -340,6 +340,9 @@ public class McProtocolGolden {
         packet("s03_time_zero_frozen", P, true, new S03PacketTimeUpdate(5L, 0L, false));
         packet("s03_time_running", P, true, new S03PacketTimeUpdate(24000L, 18000L, true));
         packet("s05_spawn", P, true, new S05PacketSpawnPosition(0, 64, 0));
+        packet("s06_health", P, true, new S06PacketUpdateHealth(20.0F, 20, 5.0F));
+        packet("s09_held_item", P, true, new S09PacketHeldItemChange(3));
+        packet("s1f_experience", P, true, new S1FPacketSetExperience(0.5F, 1234, 17));
         packet("s08_pos_look", P, true, new S08PacketPlayerPosLook(0.5, 64.0 + (double) 1.62F, 0.5, 0.0F, 0.0F, false));
         packet("s38_player_list", P, true, new S38PacketPlayerListItem("Notch", true, 42));
         S39PacketPlayerAbilities sab = new S39PacketPlayerAbilities();

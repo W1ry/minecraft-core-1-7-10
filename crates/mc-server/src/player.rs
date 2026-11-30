@@ -1,0 +1,454 @@
+//! `EntityPlayerMP` + the Phase A part of `NetHandlerPlayServer` and the
+//! per-player half of `PlayerManager` (watched chunks in spiral order).
+
+use mc_core::GameProfile;
+use mc_core::chat::ChatComponent;
+use mc_network::{InboundEvent, PlayConnection};
+use mc_protocol::packets::play::{PlayerAbilities, clientbound};
+use mc_protocol::types::GameType;
+use rustc_hash::FxHashSet;
+use tokio::sync::mpsc;
+use tracing::warn;
+
+use crate::world::{ChunkPos, FlatWorld};
+
+/// `S26PacketMapChunkBulk.func_149258_c()`: chunks sent per player per tick.
+pub const CHUNKS_PER_TICK: usize = 5;
+
+/// `xzDirectionsConst` in `PlayerManager`.
+const SPIRAL: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+
+/// `(int) pos >> 4`: Java truncates toward zero before shifting.
+fn chunk_coord(pos: f64) -> i32 {
+    (pos as i32) >> 4
+}
+
+/// `PlayerManager.overlaps`.
+fn overlaps(x: i32, z: i32, cx: i32, cz: i32, radius: i32) -> bool {
+    let dx = x - cx;
+    let dz = z - cz;
+    (-radius..=radius).contains(&dx) && (-radius..=radius).contains(&dz)
+}
+
+/// The members of `pending` in `filterChunkLoadQueue` order: the centre,
+/// then a square spiral (`+x`, `+z`, `-x`, `-z`, growing legs) and a final
+/// straight leg. Chunks outside the spiral are dropped, as in vanilla.
+fn spiral_order(cx: i32, cz: i32, radius: i32, pending: &FxHashSet<ChunkPos>) -> Vec<ChunkPos> {
+    let mut ordered = Vec::with_capacity(pending.len());
+    let mut push = |pos: ChunkPos| {
+        if pending.contains(&pos) {
+            ordered.push(pos);
+        }
+    };
+    push((cx, cz));
+    let (mut ox, mut oz, mut dir) = (0, 0, 0usize);
+    for leg in 1..=radius * 2 {
+        for _ in 0..2 {
+            let (dx, dz) = SPIRAL[dir % 4];
+            dir += 1;
+            for _ in 0..leg {
+                ox += dx;
+                oz += dz;
+                push((cx + ox, cz + oz));
+            }
+        }
+    }
+    let (dx, dz) = SPIRAL[dir % 4];
+    for _ in 0..radius * 2 {
+        ox += dx;
+        oz += dz;
+        push((cx + ox, cz + oz));
+    }
+    ordered
+}
+
+/// Keep-alive bookkeeping (`NetHandlerPlayServer`).
+#[derive(Debug, Default)]
+struct KeepAlive {
+    network_tick_count: i64,
+    last_sent_tick: i64,
+    last_sent_millis: i64,
+    key: i32,
+}
+
+/// Values last synchronised with the client (`EntityPlayerMP.onUpdateEntity`).
+#[derive(Debug)]
+struct SentStats {
+    health: f32,
+    food: i32,
+    was_hungry: bool,
+    experience_total: i32,
+}
+
+/// One connected player.
+#[derive(Debug)]
+pub struct Player {
+    /// Resolved profile.
+    pub profile: GameProfile,
+    /// Entity id (`Entity.nextEntityID`).
+    pub entity_id: i32,
+    /// Outbound handle.
+    pub connection: PlayConnection,
+    /// Inbound events.
+    pub inbound: mpsc::Receiver<InboundEvent>,
+    /// Feet position.
+    pub pos: (f64, f64, f64),
+    /// Yaw / pitch.
+    pub rotation: (f32, f32),
+    /// `onGround`.
+    pub on_ground: bool,
+    /// Game mode.
+    pub game_type: GameType,
+    /// Smoothed round-trip time in ms (`EntityPlayerMP.ping`).
+    pub ping: i32,
+    /// Health / food / XP shown to the client.
+    pub health: f32,
+    food: i32,
+    saturation: f32,
+    experience_total: i32,
+    experience_level: i32,
+    experience_bar: f32,
+    sent: SentStats,
+    /// `NetHandlerPlayServer.hasMoved`: false until the client confirms a teleport.
+    has_moved: bool,
+    last_pos: (f64, f64, f64),
+    /// `managedPosX/Z`: position chunks were last recomputed at.
+    managed_pos: (f64, f64),
+    /// `loadedChunks`: chunks still to send, in spiral order.
+    pub chunk_queue: Vec<ChunkPos>,
+    /// Chunks this player watches (`PlayerInstance.playersWatchingChunk`).
+    pub watching: FxHashSet<ChunkPos>,
+    keep_alive: KeepAlive,
+    /// The connection reported its end; remove the player this tick.
+    pub disconnected: Option<ChatComponent>,
+}
+
+/// Monotonic milliseconds (`System.nanoTime() / 1000000`).
+pub fn nano_millis() -> i64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    // Offset so keys look like vanilla's large millisecond values.
+    1_000_000 + start.elapsed().as_millis() as i64
+}
+
+impl Player {
+    /// A freshly logged-in player at `pos`.
+    pub fn new(
+        profile: GameProfile,
+        entity_id: i32,
+        connection: PlayConnection,
+        inbound: mpsc::Receiver<InboundEvent>,
+        pos: (f64, f64, f64),
+        game_type: GameType,
+    ) -> Self {
+        Self {
+            profile,
+            entity_id,
+            connection,
+            inbound,
+            pos,
+            rotation: (0.0, 0.0),
+            on_ground: false,
+            game_type,
+            ping: 0,
+            health: 20.0,
+            food: 20,
+            saturation: 5.0,
+            experience_total: 0,
+            experience_level: 0,
+            experience_bar: 0.0,
+            sent: SentStats {
+                health: -1.0e8,
+                food: -99_999_999,
+                was_hungry: true,
+                experience_total: -99_999_999,
+            },
+            has_moved: false,
+            last_pos: pos,
+            managed_pos: (pos.0, pos.2),
+            chunk_queue: Vec::new(),
+            watching: FxHashSet::default(),
+            keep_alive: KeepAlive::default(),
+            disconnected: None,
+        }
+    }
+
+    /// Player name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.profile.name
+    }
+
+    /// `PlayerCapabilities` for the game mode (`GameType.configurePlayerCapabilities`).
+    #[must_use]
+    pub fn abilities(&self) -> PlayerAbilities {
+        let creative = self.game_type == GameType::Creative;
+        PlayerAbilities {
+            invulnerable: creative,
+            flying: false,
+            allow_flying: creative,
+            creative_mode: creative,
+            fly_speed: 0.05,
+            walk_speed: 0.1,
+        }
+    }
+
+    /// `NetHandlerPlayServer.setPlayerLocation`: teleport and wait for the
+    /// client to confirm before accepting movement again.
+    pub fn set_location(&mut self, pos: (f64, f64, f64), rotation: (f32, f32)) {
+        self.has_moved = false;
+        self.last_pos = pos;
+        self.pos = pos;
+        self.rotation = rotation;
+        self.connection.send(clientbound::PlayerPosLook {
+            x: pos.0,
+            y: pos.1 + 1.620_000_004_768_371_6,
+            z: pos.2,
+            yaw: rotation.0,
+            pitch: rotation.1,
+            on_ground: false,
+        });
+    }
+
+    /// `kickPlayerFromServer(reason)`.
+    pub fn kick(&self, reason: &str) {
+        self.connection.disconnect(ChatComponent::text(reason));
+    }
+
+    /// `onNetworkTick` keep-alive: every 41st network tick.
+    pub fn network_tick(&mut self) {
+        let ka = &mut self.keep_alive;
+        ka.network_tick_count += 1;
+        if ka.network_tick_count - ka.last_sent_tick > 40 {
+            ka.last_sent_tick = ka.network_tick_count;
+            ka.last_sent_millis = nano_millis();
+            ka.key = ka.last_sent_millis as i32;
+            self.connection.send(clientbound::KeepAlive { key: ka.key });
+        }
+    }
+
+    /// `processKeepAlive`: `ping = (ping * 3 + rtt) / 4`.
+    pub fn on_keep_alive(&mut self, key: i32) {
+        if key == self.keep_alive.key {
+            let rtt = (nano_millis() - self.keep_alive.last_sent_millis) as i32;
+            self.ping = (self.ping * 3 + rtt) / 4;
+        }
+    }
+
+    /// `EntityPlayerMP.onUpdateEntity`: push changed health/food and XP.
+    fn sync_stats(&mut self) {
+        let hungry = self.saturation == 0.0;
+        if self.health != self.sent.health
+            || self.food != self.sent.food
+            || hungry != self.sent.was_hungry
+        {
+            self.connection.send(clientbound::UpdateHealth {
+                health: self.health,
+                food: self.food as i16,
+                saturation: self.saturation,
+            });
+            self.sent.health = self.health;
+            self.sent.food = self.food;
+            self.sent.was_hungry = hungry;
+        }
+        if self.experience_total != self.sent.experience_total {
+            self.sent.experience_total = self.experience_total;
+            self.connection.send(clientbound::SetExperience {
+                bar: self.experience_bar,
+                level: self.experience_level as i16,
+                total: self.experience_total as i16,
+            });
+        }
+    }
+
+    /// `processPlayer` for `C03`..`C06`, Phase A subset.
+    ///
+    /// Implements the teleport-confirmation gate (with the 20-tick `S08`
+    /// resend), the `-999` stance sentinel, the stance and world-border
+    /// kicks, rotation, ground state, stat sync and chunk tracking. Collision
+    /// based checks (`moved wrongly`, `moved too quickly`, flying) need entity
+    /// physics and arrive with `mc-world` in Phase B.
+    pub fn handle_move(
+        &mut self,
+        world: &mut FlatWorld,
+        view_radius: i32,
+        position: Option<(f64, f64, f64, f64)>,
+        look: Option<(f32, f32)>,
+        on_ground: bool,
+    ) {
+        // Packets without a position carry x = y = z = 0.
+        let (px, py, pz) = position.map_or((0.0, 0.0, 0.0), |(x, y, _, z)| (x, y, z));
+        if !self.has_moved {
+            let dy = py - self.last_pos.1;
+            if px == self.last_pos.0 && dy * dy < 0.01 && pz == self.last_pos.2 {
+                self.has_moved = true;
+            }
+        }
+        if !self.has_moved {
+            if self.keep_alive.network_tick_count % 20 == 0 {
+                self.set_location(self.last_pos, self.rotation);
+            }
+            return;
+        }
+
+        self.last_pos = self.pos;
+        let mut target = self.pos;
+        let mut rotation = self.rotation;
+        let mut moving = position;
+        if let Some((_, y, stance, _)) = moving
+            && y == -999.0
+            && stance == -999.0
+        {
+            moving = None;
+        }
+        if let Some((x, y, stance, z)) = moving {
+            target = (x, y, z);
+            let stance_diff = stance - y;
+            if !(0.1..=1.65).contains(&stance_diff) {
+                self.kick("Illegal stance");
+                warn!("{} had an illegal stance: {stance_diff}", self.name());
+                return;
+            }
+            if x.abs() > 3.2e7 || z.abs() > 3.2e7 {
+                self.kick("Illegal position");
+                return;
+            }
+        }
+        if let Some(look) = look {
+            rotation = look;
+        }
+        self.sync_stats();
+        self.pos = target;
+        self.rotation = rotation;
+        self.on_ground = on_ground;
+        self.update_watched_chunks(world, view_radius);
+    }
+
+    /// `PlayerManager.addPlayer`: watch every chunk in the view square.
+    pub fn start_watching(&mut self, view_radius: i32) {
+        let cx = chunk_coord(self.pos.0);
+        let cz = chunk_coord(self.pos.2);
+        self.managed_pos = (self.pos.0, self.pos.2);
+        for x in cx - view_radius..=cx + view_radius {
+            for z in cz - view_radius..=cz + view_radius {
+                self.watch((x, z));
+            }
+        }
+        self.filter_chunk_queue(view_radius);
+    }
+
+    fn watch(&mut self, pos: ChunkPos) {
+        if self.watching.insert(pos) {
+            self.chunk_queue.push(pos);
+        }
+    }
+
+    fn unwatch(&mut self, pos: ChunkPos) {
+        if self.watching.remove(&pos) {
+            // PlayerInstance.removePlayer: tell the client to drop the chunk.
+            if let Ok(unload) = clientbound::ChunkData::unload(pos.0, pos.1) {
+                self.connection.send(unload);
+            }
+            self.chunk_queue.retain(|&c| c != pos);
+        }
+    }
+
+    /// `PlayerManager.updateMountedMovingPlayer`: recompute watched chunks
+    /// after moving at least 8 blocks.
+    fn update_watched_chunks(&mut self, _world: &mut FlatWorld, radius: i32) {
+        let dx = self.managed_pos.0 - self.pos.0;
+        let dz = self.managed_pos.1 - self.pos.2;
+        if dx * dx + dz * dz < 64.0 {
+            return;
+        }
+        let cx = chunk_coord(self.pos.0);
+        let cz = chunk_coord(self.pos.2);
+        let old_x = chunk_coord(self.managed_pos.0);
+        let old_z = chunk_coord(self.managed_pos.1);
+        let (mx, mz) = (cx - old_x, cz - old_z);
+        if mx != 0 || mz != 0 {
+            for x in cx - radius..=cx + radius {
+                for z in cz - radius..=cz + radius {
+                    if !overlaps(x, z, old_x, old_z, radius) {
+                        self.watch((x, z));
+                    }
+                    if !overlaps(x - mx, z - mz, cx, cz, radius) {
+                        self.unwatch((x - mx, z - mz));
+                    }
+                }
+            }
+            self.filter_chunk_queue(radius);
+            self.managed_pos = (self.pos.0, self.pos.2);
+        }
+    }
+
+    /// `PlayerManager.filterChunkLoadQueue`: reorder the queue as a square
+    /// spiral outward from the player's chunk.
+    fn filter_chunk_queue(&mut self, radius: i32) {
+        let pending: FxHashSet<ChunkPos> = self.chunk_queue.iter().copied().collect();
+        self.chunk_queue = spiral_order(
+            chunk_coord(self.pos.0),
+            chunk_coord(self.pos.2),
+            radius,
+            &pending,
+        );
+    }
+
+    /// `EntityPlayerMP.onUpdate` chunk sending: up to five ready chunks per
+    /// tick, in queue order; chunks still compressing stay queued.
+    pub fn send_chunks(&mut self, world: &mut FlatWorld) {
+        let mut sent = 0;
+        let mut i = 0;
+        while i < self.chunk_queue.len() && sent < CHUNKS_PER_TICK {
+            let pos = self.chunk_queue[i];
+            if let Some(payload) = world.payload(pos) {
+                self.connection.send(payload.packet(pos));
+                self.chunk_queue.remove(i);
+                sent += 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_coord_truncates_like_java() {
+        assert_eq!(chunk_coord(-0.5), 0, "(int)-0.5 == 0");
+        assert_eq!(chunk_coord(-16.5), -1);
+        assert_eq!(chunk_coord(31.9), 1);
+    }
+
+    #[test]
+    fn spiral_covers_square_from_center() {
+        let radius = 3;
+        let mut pending = FxHashSet::default();
+        for x in 10 - radius..=10 + radius {
+            for z in -radius..=radius {
+                pending.insert((x, z));
+            }
+        }
+        let ordered = spiral_order(10, 0, radius, &pending);
+        assert_eq!(
+            ordered.len(),
+            pending.len(),
+            "every watched chunk is queued once"
+        );
+        assert_eq!(
+            &ordered[..6],
+            &[(10, 0), (11, 0), (11, 1), (10, 1), (9, 1), (9, 0)]
+        );
+        let distinct: FxHashSet<_> = ordered.iter().collect();
+        assert_eq!(distinct.len(), ordered.len());
+        // Rings are emitted outward: Chebyshev distance never decreases by more than one ring.
+        let ring = |p: &ChunkPos| (p.0 - 10).abs().max(p.1.abs());
+        assert!(ordered.windows(2).all(|w| ring(&w[1]) + 1 >= ring(&w[0])));
+        assert!(overlaps(2, -2, 0, 0, 2) && !overlaps(3, 0, 0, 0, 2));
+    }
+}

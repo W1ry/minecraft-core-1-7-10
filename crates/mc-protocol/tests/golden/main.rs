@@ -440,6 +440,23 @@ fn expected_clientbound(name: &str) -> Clientbound {
         "s03_time_zero_frozen" => play(s::TimeUpdate::new(5, 0, false).into()),
         "s03_time_running" => play(s::TimeUpdate::new(24000, 18000, true).into()),
         "s05_spawn" => play(s::SpawnPosition { x: 0, y: 64, z: 0 }.into()),
+        "s06_health" => play(
+            s::UpdateHealth {
+                health: 20.0,
+                food: 20,
+                saturation: 5.0,
+            }
+            .into(),
+        ),
+        "s09_held_item" => play(s::HeldItemChange { slot: 3 }.into()),
+        "s1f_experience" => play(
+            s::SetExperience {
+                bar: 0.5,
+                level: 17,
+                total: 1234,
+            }
+            .into(),
+        ),
         "s08_pos_look" => play(
             s::PlayerPosLook {
                 x: 0.5,

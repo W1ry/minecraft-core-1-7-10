@@ -1,0 +1,587 @@
+//! `MinecraftServer` + `ServerConfigurationManager` (Phase A): the 20 TPS
+//! loop, player join/leave, packet dispatch and status refresh.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use mc_core::chat::{ChatComponent, ChatFormatting, ChatStyle, ClickAction, TranslationArg};
+use mc_core::java_fmt::double_to_string;
+use mc_core::{GameProfile, JavaRandom};
+use mc_network::{AdmissionGuard, InboundEvent, LegacyStatus, NewPlayerSession, StatusProvider};
+use mc_protocol::packets::play::{PlayServerbound, clientbound};
+use mc_protocol::status_response::{
+    PlayerCountData, SamplePlayer, ServerStatusResponse, VersionInfo,
+};
+use mc_protocol::types::{Difficulty, GameType};
+use tokio::sync::mpsc;
+use tracing::{info, warn};
+
+use crate::player::Player;
+use crate::properties::ServerProperties;
+use crate::world::FlatWorld;
+
+/// Tick period.
+pub const TICK_MILLIS: u64 = 50;
+/// `NetworkManager.processReceivedPackets` drains at most 1001 packets per tick.
+const MAX_PACKETS_PER_TICK: usize = 1001;
+/// Status refresh period (`5_000_000_000 ns`).
+const STATUS_REFRESH: Duration = Duration::from_secs(5);
+
+/// Server-list data shared with the network tasks; also the admission
+/// guard (only the player limit in Phase A: bans and the whitelist need
+/// `mc-storage`).
+#[derive(Debug)]
+pub struct SharedStatus {
+    response: Mutex<ServerStatusResponse>,
+    motd: String,
+    max_players: i32,
+    online: AtomicUsize,
+}
+
+impl SharedStatus {
+    /// Status for `motd` and `max_players`, with an optional favicon.
+    #[must_use]
+    pub fn new(motd: String, max_players: i32, favicon: Option<String>) -> Self {
+        Self {
+            response: Mutex::new(ServerStatusResponse {
+                description: Some(ChatComponent::text(motd.clone())),
+                players: None,
+                version: Some(VersionInfo {
+                    name: mc_core::MINECRAFT_VERSION.into(),
+                    protocol: mc_core::PROTOCOL_VERSION,
+                }),
+                favicon,
+            }),
+            motd,
+            max_players,
+            online: AtomicUsize::new(0),
+        }
+    }
+
+    fn set_players(&self, data: PlayerCountData) {
+        self.response
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .players = Some(data);
+    }
+}
+
+impl StatusProvider for SharedStatus {
+    fn status_response(&self) -> ServerStatusResponse {
+        self.response
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn legacy_status(&self) -> LegacyStatus {
+        LegacyStatus {
+            motd: self.motd.clone(),
+            online: self.online.load(Ordering::Relaxed) as i32,
+            max: self.max_players,
+        }
+    }
+}
+
+impl AdmissionGuard for SharedStatus {
+    fn allow_user_to_connect(
+        &self,
+        _address: SocketAddr,
+        _profile: &GameProfile,
+    ) -> Option<String> {
+        let online = self.online.load(Ordering::Relaxed);
+        (online >= usize::try_from(self.max_players).unwrap_or(0))
+            .then(|| "The server is full!".to_owned())
+    }
+}
+
+/// Mutable server state, owned by the tick thread.
+pub struct Server {
+    props: ServerProperties,
+    view_radius: i32,
+    game_type: GameType,
+    difficulty: Difficulty,
+    world: FlatWorld,
+    players: Vec<Player>,
+    new_players: mpsc::Receiver<NewPlayerSession>,
+    status: Arc<SharedStatus>,
+    next_entity_id: i32,
+    tick_counter: u64,
+    player_ping_index: usize,
+    last_status_refresh: Option<Instant>,
+    rand: JavaRandom,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("players", &self.players.len())
+            .field("tick_counter", &self.tick_counter)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Yellow `multiplayer.player.joined/left` message with the clickable name.
+fn player_message(key: &str, name: &str) -> ChatComponent {
+    let formatted = ChatComponent::text(name).with_style(
+        ChatStyle::default().with_click_event(ClickAction::SuggestCommand, format!("/msg {name} ")),
+    );
+    ChatComponent::translation(key, vec![TranslationArg::Component(formatted)])
+        .with_color(ChatFormatting::Yellow)
+}
+
+impl Server {
+    /// Builds the server state.
+    pub fn new(
+        props: ServerProperties,
+        new_players: mpsc::Receiver<NewPlayerSession>,
+        status: Arc<SharedStatus>,
+    ) -> Self {
+        Self {
+            view_radius: props.view_distance.clamp(3, 20),
+            game_type: GameType::from_id(props.gamemode),
+            difficulty: Difficulty::from_id(props.difficulty.clamp(0, 3))
+                .unwrap_or(Difficulty::Easy),
+            props,
+            world: FlatWorld::new(),
+            players: Vec::new(),
+            new_players,
+            status,
+            next_entity_id: 0,
+            tick_counter: 0,
+            player_ping_index: 0,
+            last_status_refresh: None,
+            rand: JavaRandom::new_unseeded(),
+        }
+    }
+
+    /// `initialWorldChunkLoad`: generate and compress the spawn area up
+    /// front so the first players get their chunks immediately.
+    pub fn prepare_spawn_area(&mut self) {
+        info!("Preparing start region for level 0");
+        let (sx, _, sz) = self.world.spawn;
+        let (cx, cz) = (sx >> 4, sz >> 4);
+        let r = self.view_radius + 1;
+        for x in cx - r..=cx + r {
+            for z in cz - r..=cz + r {
+                let _ = self.world.payload((x, z));
+            }
+        }
+        let total = self.world.loaded_columns();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            self.world.poll_compressed();
+            let ready = (cx - r..=cx + r)
+                .flat_map(|x| (cz - r..=cz + r).map(move |z| (x, z)))
+                .filter(|&p| self.world.payload(p).is_some())
+                .count();
+            if ready == total || Instant::now() > deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Players currently online.
+    #[must_use]
+    pub fn player_count(&self) -> usize {
+        self.players.len()
+    }
+
+    fn broadcast(&self, packet: impl Into<mc_protocol::packets::play::PlayClientbound> + Clone) {
+        for p in &self.players {
+            p.connection.send(packet.clone());
+        }
+    }
+
+    fn broadcast_chat(&self, message: ChatComponent) {
+        self.broadcast(clientbound::Chat { message });
+    }
+
+    /// `MinecraftServer.tick`.
+    pub fn tick(&mut self) {
+        self.tick_counter += 1;
+        // updateTimeLightAndEntities: time packets, world tick, entities.
+        if self.tick_counter % 20 == 0 {
+            let time = clientbound::TimeUpdate::new(
+                self.world.total_time,
+                self.world.world_time,
+                self.world.do_daylight_cycle,
+            );
+            self.broadcast(time);
+        }
+        self.world.tick_time();
+        self.world.poll_compressed();
+        for player in &mut self.players {
+            player.send_chunks(&mut self.world);
+        }
+        // NetworkSystem.networkTick: logins, queued packets, keep-alives.
+        self.network_tick();
+        // ServerConfigurationManager.onTick: rolling ping broadcast.
+        self.player_ping_index += 1;
+        if self.player_ping_index > 600 {
+            self.player_ping_index = 0;
+        }
+        if let Some(p) = self.players.get(self.player_ping_index) {
+            let packet = clientbound::PlayerListItem {
+                name: p.name().to_owned(),
+                online: true,
+                ping: p.ping as i16,
+            };
+            self.broadcast(packet);
+        }
+        self.refresh_status();
+    }
+
+    fn network_tick(&mut self) {
+        while let Ok(session) = self.new_players.try_recv() {
+            self.join(session);
+        }
+        let mut i = 0;
+        while i < self.players.len() {
+            for _ in 0..MAX_PACKETS_PER_TICK {
+                let event = match self.players[i].inbound.try_recv() {
+                    Ok(e) => e,
+                    Err(mpsc::error::TryRecvError::Empty) => break,
+                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                        InboundEvent::Disconnected(ChatComponent::text("Disconnected"))
+                    }
+                };
+                match event {
+                    InboundEvent::Packet(packet) => self.handle_packet(i, packet),
+                    InboundEvent::Disconnected(reason) => {
+                        self.players[i].disconnected = Some(reason);
+                        break;
+                    }
+                }
+            }
+            if let Some(reason) = self.players[i].disconnected.take() {
+                self.leave(i, &reason);
+                continue;
+            }
+            self.players[i].network_tick();
+            i += 1;
+        }
+    }
+
+    fn handle_packet(&mut self, index: usize, packet: PlayServerbound) {
+        let radius = self.view_radius;
+        let player = &mut self.players[index];
+        match packet {
+            PlayServerbound::KeepAlive(k) => player.on_keep_alive(k.key),
+            PlayServerbound::Player(p) => {
+                player.handle_move(&mut self.world, radius, None, None, p.on_ground)
+            }
+            PlayServerbound::PlayerPosition(p) => player.handle_move(
+                &mut self.world,
+                radius,
+                Some((p.x, p.y, p.stance, p.z)),
+                None,
+                p.on_ground,
+            ),
+            PlayServerbound::PlayerLook(p) => {
+                player.handle_move(
+                    &mut self.world,
+                    radius,
+                    None,
+                    Some((p.yaw, p.pitch)),
+                    p.on_ground,
+                );
+            }
+            PlayServerbound::PlayerPosLook(p) => player.handle_move(
+                &mut self.world,
+                radius,
+                Some((p.x, p.y, p.stance, p.z)),
+                Some((p.yaw, p.pitch)),
+                p.on_ground,
+            ),
+            // The remaining play handlers (chat, digging, placement,
+            // inventory, settings, plugin channels, ...) are Stage B9 items
+            // and need mc-world/mc-storage; Phase A accepts and drops them.
+            _ => {}
+        }
+    }
+
+    /// `EntityPlayerMP` construction + `initializeConnectionToPlayer` +
+    /// `playerLoggedIn` (Phase A subset: no saved player data, statistics,
+    /// scoreboard, inventory or entity tracking yet).
+    fn join(&mut self, session: NewPlayerSession) {
+        // createPlayerForUser: a second login with the same id kicks the first.
+        for p in &self.players {
+            if p.profile.id == session.profile.id {
+                p.kick("You logged in from another location");
+            }
+        }
+
+        // EntityPlayerMP constructor: spawn fuzz outside adventure mode.
+        let (sx, mut sy, sz) = self.world.spawn;
+        let (mut x, mut z) = (sx, sz);
+        if self.game_type != GameType::Adventure {
+            let fuzz = (self.props.spawn_protection - 6).max(5);
+            let mut entity_rand = JavaRandom::new_unseeded();
+            x += entity_rand.next_int_bounded(fuzz * 2) - fuzz;
+            z += entity_rand.next_int_bounded(fuzz * 2) - fuzz;
+            sy = self.world.top_solid_block(x, z);
+        }
+        let pos = (f64::from(x) + 0.5, f64::from(sy), f64::from(z) + 0.5);
+
+        let entity_id = self.next_entity_id;
+        self.next_entity_id += 1;
+        let mut player = Player::new(
+            session.profile,
+            entity_id,
+            session.connection,
+            session.inbound,
+            pos,
+            self.game_type,
+        );
+        info!(
+            "{}[/{}] logged in with entity id {} at ({}, {}, {})",
+            player.name(),
+            session.remote_addr,
+            entity_id,
+            double_to_string(pos.0),
+            double_to_string(pos.1),
+            double_to_string(pos.2)
+        );
+
+        let c = &player.connection;
+        c.send(clientbound::JoinGame {
+            entity_id,
+            game_type: self.game_type,
+            hardcore: self.props.hardcore,
+            dimension: 0,
+            difficulty: self.difficulty,
+            max_players: self.props.max_players as u8,
+            // The Phase A world is always superflat.
+            level_type: "flat".into(),
+        });
+        c.send(clientbound::CustomPayload {
+            channel: "MC|Brand".into(),
+            data: bytes::Bytes::from_static(b"vanilla"),
+        });
+        let (sx, sy, sz) = self.world.spawn;
+        c.send(clientbound::SpawnPosition {
+            x: sx,
+            y: sy,
+            z: sz,
+        });
+        c.send(player.abilities());
+        c.send(clientbound::HeldItemChange { slot: 0 });
+        self.last_status_refresh = None;
+
+        // sendChatMsg runs before playerLoggedIn adds the newcomer to the list,
+        // so only the players already online see the join message.
+        self.broadcast_chat(player_message("multiplayer.player.joined", player.name()));
+        // playerLoggedIn: announce, add, start watching chunks, list everyone.
+        self.broadcast(clientbound::PlayerListItem {
+            name: player.name().to_owned(),
+            online: true,
+            ping: 1000,
+        });
+        player.start_watching(self.view_radius);
+        self.players.push(player);
+        self.status
+            .online
+            .store(self.players.len(), Ordering::Relaxed);
+        let newcomer = self.players.len() - 1;
+        for i in 0..self.players.len() {
+            let entry = clientbound::PlayerListItem {
+                name: self.players[i].name().to_owned(),
+                online: true,
+                ping: self.players[i].ping as i16,
+            };
+            self.players[newcomer].connection.send(entry);
+        }
+        let player = &mut self.players[newcomer];
+        player.set_location(pos, (0.0, 0.0));
+        player.connection.send(clientbound::TimeUpdate::new(
+            self.world.total_time,
+            self.world.world_time,
+            self.world.do_daylight_cycle,
+        ));
+    }
+
+    /// `NetHandlerPlayServer.onDisconnect` + `playerLoggedOut`.
+    fn leave(&mut self, index: usize, reason: &ChatComponent) {
+        let player = self.players.remove(index);
+        let text = reason
+            .unformatted_text(&mc_core::chat::UntranslatedKeys)
+            .unwrap_or_else(|_| format!("{reason:?}"));
+        info!("{} lost connection: {text}", player.name());
+        self.last_status_refresh = None;
+        self.status
+            .online
+            .store(self.players.len(), Ordering::Relaxed);
+        self.broadcast_chat(player_message("multiplayer.player.left", player.name()));
+        self.broadcast(clientbound::PlayerListItem {
+            name: player.name().to_owned(),
+            online: false,
+            ping: 9999,
+        });
+    }
+
+    /// Every 5 s (or right after a join/leave): player counts and a random
+    /// sample of up to 12 online players.
+    fn refresh_status(&mut self) {
+        let now = Instant::now();
+        if self
+            .last_status_refresh
+            .is_some_and(|t| now.duration_since(t) < STATUS_REFRESH)
+        {
+            return;
+        }
+        self.last_status_refresh = Some(now);
+        let count = self.players.len() as i32;
+        let n = count.min(12);
+        // MathHelper.getRandomIntegerInRange(random, 0, count - n).
+        let start = if count - n <= 0 {
+            0
+        } else {
+            self.rand.next_int_bounded(count - n + 1)
+        };
+        let mut sample: Vec<SamplePlayer> = (start..start + n)
+            .map(|i| {
+                let p = &self.players[i as usize].profile;
+                SamplePlayer {
+                    id: p.id,
+                    name: p.name.clone(),
+                }
+            })
+            .collect();
+        // Collections.shuffle.
+        for i in (1..sample.len()).rev() {
+            let j = self.rand.next_int_bounded(i as i32 + 1) as usize;
+            sample.swap(i, j);
+        }
+        self.status.set_players(PlayerCountData {
+            max: self.props.max_players,
+            online: count,
+            sample,
+        });
+    }
+
+    /// `stopServer`: kick everyone with "Server closed" and hand back the
+    /// connections so the caller can wait for the kick to be flushed.
+    pub fn stop(&mut self) -> Vec<mc_network::PlayConnection> {
+        self.players
+            .drain(..)
+            .map(|p| {
+                p.kick("Server closed");
+                p.connection
+            })
+            .collect()
+    }
+}
+
+/// `MinecraftServer.run` pacing state.
+#[derive(Debug)]
+pub struct TickClock {
+    last: Instant,
+    accumulated: u64,
+    last_warning: Option<Instant>,
+}
+
+impl Default for TickClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TickClock {
+    /// Starts the clock now.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            last: Instant::now(),
+            accumulated: 0,
+            last_warning: None,
+        }
+    }
+
+    /// Advances to `now` and returns how many ticks to run, then the
+    /// sleep before the next iteration.
+    ///
+    /// Vanilla quirk kept: the 2000 ms catch-up clamp only applies when the
+    /// "Can't keep up!" warning fires, which is at most once per 15 s
+    /// (measured from the previous iteration's timestamp).
+    pub fn advance(&mut self, now: Instant) -> (u32, Duration) {
+        let mut delta = now.saturating_duration_since(self.last).as_millis() as u64;
+        let prev = self.last;
+        if delta > 2000
+            && self
+                .last_warning
+                .is_none_or(|w| prev.saturating_duration_since(w) >= Duration::from_secs(15))
+        {
+            warn!(
+                "Can't keep up! Did the system time change, or is the server overloaded? Running {delta}ms behind, skipping {} tick(s)",
+                delta / TICK_MILLIS
+            );
+            delta = 2000;
+            self.last_warning = Some(prev);
+        }
+        self.accumulated += delta;
+        self.last = now;
+        let mut ticks = 0;
+        while self.accumulated > TICK_MILLIS {
+            self.accumulated -= TICK_MILLIS;
+            ticks += 1;
+        }
+        let sleep = TICK_MILLIS.saturating_sub(self.accumulated).max(1);
+        (ticks, Duration::from_millis(sleep))
+    }
+}
+
+/// Runs the tick loop on the current thread until `running` turns false,
+/// then kicks everyone and returns their connections.
+pub fn run_loop(server: &mut Server, running: &AtomicBool) -> Vec<mc_network::PlayConnection> {
+    let mut clock = TickClock::new();
+    while running.load(Ordering::Acquire) {
+        let (ticks, sleep) = clock.advance(Instant::now());
+        for _ in 0..ticks {
+            server.tick();
+        }
+        thread::sleep(sleep);
+    }
+    server.stop()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_clock_paces_and_clamps() {
+        let start = Instant::now();
+        let mut clock = TickClock {
+            last: start,
+            accumulated: 0,
+            last_warning: None,
+        };
+        // 50 ms is not enough: strict `> 50`.
+        assert_eq!(clock.advance(start + Duration::from_millis(50)).0, 0);
+        assert_eq!(clock.advance(start + Duration::from_millis(51)).0, 1);
+        // A 10 s stall is clamped to 2000 ms -> 40 ticks (accumulator 1 + 2000).
+        let (ticks, _) = clock.advance(start + Duration::from_millis(10_051));
+        assert_eq!(ticks, 40);
+        // A second stall within 15 s is *not* clamped (vanilla quirk).
+        let (ticks, _) = clock.advance(start + Duration::from_millis(13_051));
+        assert_eq!(ticks, 60);
+    }
+
+    #[test]
+    fn admission_enforces_player_limit() {
+        let status = SharedStatus::new("motd".into(), 1, None);
+        let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let p = GameProfile::offline("A");
+        assert_eq!(status.allow_user_to_connect(addr, &p), None);
+        status.online.store(1, Ordering::Relaxed);
+        assert_eq!(
+            status.allow_user_to_connect(addr, &p).as_deref(),
+            Some("The server is full!")
+        );
+    }
+}
