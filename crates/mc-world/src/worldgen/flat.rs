@@ -100,7 +100,7 @@ impl FlatGeneratorInfo {
         let mut count = 1;
         if parts.len() == 2 {
             count = parts[0].parse::<i32>().ok()?;
-            if min_y + count >= 256 {
+            if min_y.saturating_add(count) >= 256 {
                 count = 256 - min_y;
             }
             count = count.max(0);
@@ -340,6 +340,11 @@ mod tests {
         assert_eq!(
             FlatGeneratorInfo::parse("2;axb;1", &blocks),
             FlatGeneratorInfo::default_preset()
+        );
+        let huge = FlatGeneratorInfo::parse("2;1,2147483647x1;1", &blocks);
+        assert_eq!(
+            huge.layers[1].count, 255,
+            "no overflow, clamped to the world height"
         );
         let capped = FlatGeneratorInfo::parse("2;300x1;1", &blocks);
         assert_eq!(capped.layers[0].count, 256);

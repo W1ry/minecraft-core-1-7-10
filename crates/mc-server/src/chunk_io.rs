@@ -11,7 +11,6 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use mc_core::nbt::NbtCompound;
 use mc_storage::{ChunkBlob, RegionFileCache, SaveHandler};
 use mc_world::block::lookup::RegistryLookup;
 use mc_world::chunk::ChunkExtras;
@@ -78,11 +77,14 @@ pub struct Loaded {
     pub pos: ChunkPos,
     /// The chunk.
     pub chunk: Chunk,
-    /// It did not exist on disk (or could not be read) and was generated.
+    /// It did not exist on disk and was generated.
     pub generated: bool,
+    /// The record on disk could not be read; a generated chunk stands in
+    /// for it but must not overwrite it unless gameplay changes the chunk.
+    pub replaced_unreadable: bool,
 }
 
-type Pending = Arc<Mutex<FxHashMap<ChunkPos, (u64, Arc<NbtCompound>)>>>;
+type Pending = Arc<Mutex<FxHashMap<ChunkPos, (u64, Arc<ChunkBlob>)>>>;
 
 /// The chunk I/O worker.
 pub struct ChunkIo {
@@ -142,14 +144,16 @@ impl ChunkIo {
         }
     }
 
-    /// `saveChunk`: queues the record (replacing an older queued one).
-    pub fn save(&mut self, pos: ChunkPos, record: NbtCompound) {
+    /// `saveChunk`: queues a snapshot (replacing an older queued one). The
+    /// NBT is built and compressed on the worker.
+    pub fn save(&mut self, pos: ChunkPos, record: ChunkBlob) {
         self.next_seq += 1;
         let seq = self.next_seq;
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(pos, (seq, Arc::new(record)));
+
         if let Some(tx) = &self.tx
             && tx.send(Job::Save(pos, seq)).is_err()
         {
@@ -195,51 +199,65 @@ fn worker(
                     .unwrap_or_else(PoisonError::into_inner)
                     .get(&pos)
                     .map(|(_, r)| Arc::clone(r));
+                let mut unreadable = false;
                 let record = match queued {
-                    Some(r) => Ok(Some((*r).clone())),
-                    None => regions.read_chunk_nbt(&source.world_dir, pos.0, pos.1),
+                    // A save still queued is the newest state: use it directly.
+                    Some(blob) => Err(blob),
+                    None => Ok(regions.read_chunk_nbt(&source.world_dir, pos.0, pos.1)),
                 };
                 let loaded = match record {
-                    Ok(Some(nbt)) => {
-                        match ChunkBlob::from_nbt(&nbt, pos.0, pos.1, source.has_sky, &lookup) {
-                            Ok(l) => {
-                                if let Some((x, z)) = l.relocated_from {
-                                    error!(
-                                        "Chunk file at {},{} is in the wrong location; relocating. (Expected {}, {}, got {x}, {z})",
-                                        pos.0, pos.1, pos.0, pos.1
-                                    );
+                    Err(blob) => Some(blob_to_chunk((*blob).clone(), &source.blocks)),
+                    Ok(record) => match record {
+                        Ok(Some(nbt)) => {
+                            match ChunkBlob::from_nbt(&nbt, pos.0, pos.1, source.has_sky, &lookup) {
+                                Ok(l) => {
+                                    if let Some((x, z)) = l.relocated_from {
+                                        error!(
+                                            "Chunk file at {},{} is in the wrong location; relocating. (Expected {}, {}, got {x}, {z})",
+                                            pos.0, pos.1, pos.0, pos.1
+                                        );
+                                    }
+                                    Some(blob_to_chunk(l.blob, &source.blocks))
                                 }
-                                Some(blob_to_chunk(l.blob, &source.blocks))
-                            }
-                            Err(e) => {
-                                error!("{e}");
-                                None
+                                Err(e) => {
+                                    error!("{e}");
+                                    unreadable = true;
+                                    None
+                                }
                             }
                         }
-                    }
-                    Ok(None) => None,
-                    Err(e) => {
-                        error!("Couldn't load chunk {pos:?}: {e}");
-                        None
-                    }
+                        Ok(None) => None,
+                        Err(e) => {
+                            error!("Couldn't load chunk {pos:?}: {e}");
+                            unreadable = true;
+                            None
+                        }
+                    },
                 };
                 let (chunk, generated) = match loaded {
                     Some(c) => (c, false),
-                    None => (
-                        source.generator.provide_chunk(
+                    None => {
+                        let mut c = source.generator.provide_chunk(
                             pos.0,
                             pos.1,
                             &source.blocks,
                             source.has_sky,
-                        ),
-                        true,
-                    ),
+                        );
+                        // Vanilla would save this generated chunk over the
+                        // unreadable record; keep the record unless gameplay
+                        // changes the chunk.
+                        if unreadable {
+                            c.modified = false;
+                        }
+                        (c, true)
+                    }
                 };
                 if done
                     .send(Loaded {
                         pos,
                         chunk,
                         generated,
+                        replaced_unreadable: unreadable,
                     })
                     .is_err()
                 {
@@ -247,14 +265,15 @@ fn worker(
                 }
             }
             Job::Save(pos, seq) => {
-                let record = pending
+                let blob = pending
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .get(&pos)
                     .filter(|(s, _)| *s == seq)
                     .map(|(_, r)| Arc::clone(r));
                 // A newer save for this chunk is queued behind this job.
-                let Some(record) = record else { continue };
+                let Some(blob) = blob else { continue };
+                let record = blob.to_nbt(source.has_sky);
                 if let Err(e) = source.save_handler.check_session_lock() {
                     warn!("Couldn't save chunk {pos:?}: {e}");
                 } else if let Err(e) =

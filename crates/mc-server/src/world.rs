@@ -74,6 +74,8 @@ pub struct World {
     loading: FxHashSet<ChunkPos>,
     done_tx: mpsc::Sender<Compressed>,
     done_rx: mpsc::Receiver<Compressed>,
+    /// Source of payload generations, unique across reloads of a position.
+    next_generation: u64,
     has_sky: bool,
     /// `getTotalWorldTime()`.
     pub total_time: i64,
@@ -129,6 +131,7 @@ impl World {
             loading: FxHashSet::default(),
             done_tx,
             done_rx,
+            next_generation: 0,
             has_sky: true,
             total_time: 0,
             world_time: 0,
@@ -225,13 +228,15 @@ impl World {
             if !self.loading.remove(&l.pos) {
                 continue;
             }
+            self.next_generation += 1;
+            let generation = self.next_generation;
             self.columns.insert(
                 l.pos,
                 Column {
                     chunk: l.chunk,
                     cached: None,
                     compressing: false,
-                    generation: 0,
+                    generation,
                 },
             );
         }
@@ -256,28 +261,33 @@ impl World {
         if let Some(column) = self.columns.get_mut(&pos) {
             column.cached = None;
             column.compressing = false;
-            column.generation += 1;
+            self.next_generation += 1;
+            column.generation = self.next_generation;
         }
     }
 
-    fn save_column(io: &mut ChunkIo, column: &mut Column, total_time: i64, has_sky: bool) {
-        let record = chunk_to_blob(&column.chunk, total_time).to_nbt(has_sky);
-        io.save((column.chunk.x, column.chunk.z), record);
+    /// Snapshots the chunk for the I/O worker (which builds the NBT).
+    fn save_column(io: &mut ChunkIo, column: &mut Column, total_time: i64) {
+        io.save(
+            (column.chunk.x, column.chunk.z),
+            chunk_to_blob(&column.chunk, total_time),
+        );
         column.chunk.modified = false;
     }
 
     /// `ChunkProviderServer.saveChunks(true)`: queues every modified chunk.
     pub fn save_chunks(&mut self) {
-        let (time, sky) = (self.total_time, self.has_sky);
+        let time = self.total_time;
         for column in self.columns.values_mut() {
             if column.chunk.modified {
-                Self::save_column(&mut self.io, column, time, sky);
+                Self::save_column(&mut self.io, column, time);
             }
         }
     }
 
-    /// `unloadQueuedChunks`: saves and unloads at most `limit` chunks
-    /// matching `unload`.
+    /// `unloadQueuedChunks`: unloads at most `limit` chunks matching
+    /// `unload`, saving the modified ones (vanilla rewrites every unloaded
+    /// chunk; an unmodified one would only refresh `LastUpdate`).
     pub fn unload_where(&mut self, limit: usize, mut unload: impl FnMut(ChunkPos) -> bool) {
         let victims: Vec<ChunkPos> = self
             .columns
@@ -286,10 +296,12 @@ impl World {
             .filter(|&p| unload(p))
             .take(limit)
             .collect();
-        let (time, sky) = (self.total_time, self.has_sky);
+        let time = self.total_time;
         for pos in victims {
-            if let Some(mut column) = self.columns.remove(&pos) {
-                Self::save_column(&mut self.io, &mut column, time, sky);
+            if let Some(mut column) = self.columns.remove(&pos)
+                && column.chunk.modified
+            {
+                Self::save_column(&mut self.io, &mut column, time);
             }
         }
     }
@@ -363,6 +375,35 @@ mod tests {
         assert_eq!((data[0], data[3 * 256 + 255], data[4 * 256]), (7, 2, 0));
         assert_eq!(world.top_solid_block(50, -20), Some(4));
         assert_eq!(world.top_solid_block(5000, 0), None, "not loaded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_record_is_not_overwritten() {
+        let dir = temp_dir();
+        let region_dir = dir.join("world").join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let path = region_dir.join("r.0.0.mca");
+        {
+            let mut region = mc_storage::RegionFile::open(&path).unwrap();
+            region
+                .write_raw_at(5, 5, b"definitely not zlib", 1)
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let mut world = world(&dir);
+        wait_ready(&mut world, (5, 5));
+        assert!(
+            !world.chunk((5, 5)).unwrap().modified,
+            "stand-in chunk is not saved"
+        );
+        world.unload_where(100, |_| true);
+        world.flush();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "the damaged record is kept"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

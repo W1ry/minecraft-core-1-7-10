@@ -143,7 +143,22 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
       - Record data is written before its header entry.
       - Decompression is capped at 128 MiB per chunk.
       - Short nibble arrays from corrupt saves are rejected.
-- [ ] Implement `AnvilChunkLoader` DTOs (`ChunkBlob`) + async background write queue + pending-chunk read-through cache
+- [x] Implement `AnvilChunkLoader` DTOs (`ChunkBlob`) + async background write queue + pending-chunk read-through cache
+  - *Notes:*
+    - **`ChunkBlob` codec** (`mc-storage::anvil`). Writes the vanilla `Level` layout:
+      - `V`, `xPos`, `zPos`, `LastUpdate`, `HeightMap`, `TerrainPopulated`, `LightPopulated`, `InhabitedTime`;
+      - `Sections` with `Y`, `Blocks`, `Add?`, `Data`, `BlockLight`, `SkyLight` (zeros without sky);
+      - `Biomes`.
+
+      Entities, tile entities and `TileTicks` are carried as raw NBT so vanilla data survives.
+    - **Read rules.** "missing level/block data, skipping" behave as in vanilla. A record in the wrong location is relocated properly (vanilla writes the fix into the wrong compound). Malformed sections (bad `Y`, wrong array sizes) are rejected instead of failing later.
+    - **I/O.** `NibbleArray`/`ChunkSection` moved to `mc-core::chunk`, since both `mc-world` and `mc-storage` need them. The server's `Chunk IO Thread`:
+      - loads from region files, using a queued save first if there is one;
+      - generates missing chunks;
+      - serializes and writes saves behind the tick thread, after checking the session lock.
+    - **Saving.** Chunks are saved on unload (modified only), every 900 ticks and at shutdown.
+    - **Deviation** (from the Antigravity review): a chunk whose record cannot be read is replaced in memory by a generated chunk, but that chunk is not written back unless gameplay changes it. Vanilla overwrites the damaged record on the next save.
+    - **Not covered:** no Java golden for `Level` NBT. The MCP sample world has no region files, and `writeChunkToNBT` needs a live `World`. The format is checked against `AnvilChunkLoader.java` and by round-trip tests.
 - [x] Implement `SaveHandler` (`session.lock`, `level.dat` atomic rotation, `playerdata/<uuid>.dat`) and the `WorldInfo` DTO
   - *Notes (B3 step 2):*
     - **Golden vectors.** `WorldInfo` read/write matches vanilla `new WorldInfo(nbt).getNBTTagCompound()` for 4 inputs:
@@ -203,7 +218,8 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [ ] Port `Item*`, `CraftingManager`, `FurnaceRecipes`, `Enchantment*`, `Potion*` / `PotionHelper`, and `28` `Container*` / `Slot*` inventories
 - [ ] Port `BiomeGen*` (`0..=39` + mutated `+128`), `21` `GenLayer*` layers, `NoiseGenerator*`, `ChunkProviderGenerate` / `Hell` / `End` / `Flat`, carvers, and `MapGenStructure*`
 - [ ] Port `Entity` / `EntityLivingBase` / `EntityPlayer`, `DataWatcher` fields, `EntityAITasks`, `PathNavigate`, `DamageSource`, `FoodStats`, `EntityTracker` rules
-- [ ] Port `World` / `Chunk` simulation (reading `BlockFastProps` in $O(1)$), BFS lighting (`updateLightByType`), `NextTickListEntry`, `3` random ticks/section, `SpawnerAnimals`, `Village*`, `Scoreboard`
+- [x] Port `Chunk` storage: sections, biomes, `generateHeightMap`, `generateSkylightMap` (vertical pass), `getPrecipitationHeight`, `getTopSolidOrLiquidBlock`; superflat `FlatGeneratorInfo` / `ChunkProviderFlat.provideChunk` including the vanilla `yBase` quirk; and `createSpawnPosition` for superflat (same spawn as vanilla for a given seed, with the 1000-step walk)
+- [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), BFS lighting (`updateLightByType`), `NextTickListEntry`, `3` random ticks/section, `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
 - [ ] Pass `GenLayer` and `Bootstrap` golden tests
 
 ### Stage B6: `mc-server` (Full — `[[04_Modules/Server_Runtime_and_Modding]]`)
