@@ -3,7 +3,7 @@
 | Generator | Output | Covers |
 |---|---|---|
 | `McCoreGolden.java` | `crates/mc-core/tests/golden/vectors.rs` | Random, math, NBT, chat, crypto |
-| `McProtocolGolden.java` | `crates/mc-protocol/tests/golden/vectors.rs` | VarInt, strings, frame splitter/prepender, packet bytes, decoder errors, chunk packets, legacy ping, AES stream |
+| `McProtocolGolden.java` | `crates/mc-protocol/tests/golden/vectors.rs` | VarInt, strings, frame splitter/prepender, packet bytes (incl. S2F/S30), decoder errors, chunk packets, legacy ping, AES stream |
 | `McStorageGolden.java` | `crates/mc-storage/tests/golden/vectors.rs` | `NibbleArray`, `ExtendedBlockStorage` reference counts, `RegionFile` sector allocator (byte-exact file), reading a vanilla-written chunk |
 | `McWorldLightGolden.java` | `crates/mc-world/tests/golden/vectors.rs` | lighting engine: a script of block edits and light operations run on a real `World` (5x5 in-memory chunks), with per-chunk hashes of height maps, light arrays and lighting flags |
 | `McWorldItems.java` | `crates/mc-world/src/item/vanilla.rs` (source data, not a test) | the registered item table: stack limit, durability, subtypes, tag sharing, placed block, armor type, container item, overridden behaviour hooks |
