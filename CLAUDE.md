@@ -120,3 +120,50 @@ For every milestone or non-trivial module, execute this strict pipeline:
    rm .tmp_review.diff
    ```
    Verify each reported issue against the code and the Java sources before acting on it, and fix every confirmed CRITICAL issue before checking the item off. If `antigravity` is not installed, skip this step and say so in the milestone report. `.tmp_review.diff` is git-ignored; generated golden vector files are excluded from the diff.
+
+   The CLI uses its default model from `~/.gemini/antigravity-cli/settings.json` (currently `Gemini 4 Hydrogen (Medium)`); pass `--model` only if the user asks for another. If the quota is exhausted (`RESOURCE_EXHAUSTED`), do a self-review focused on the same points, say so in the report, and re-run the review once the quota is back.
+
+---
+
+## 6. Verification Inventory
+
+### Automated (run by `cargo test --workspace`)
+- **Golden vectors from the real Java classes** (`tools/golden-java/`, commands in its `README.md`):
+  - `McCoreGolden` -> `mc-core/tests/golden`: Random, math, NBT, chat, crypto.
+  - `McProtocolGolden` -> `mc-protocol/tests/golden`: packet bytes, VarInt, framing, AES, legacy ping, chunk packets.
+  - `McStorageGolden` -> `mc-storage/tests/golden`: NibbleArray, sections, region files, a vanilla-written chunk, lists.
+  - `McWorldLightGolden` -> `mc-world/tests/golden`: lighting and `World.setBlock` replayed on a real vanilla `World`.
+  - `McWorldInventoryGolden` -> `mc-server/tests/inventory_golden`: inventory NBT, `ContainerPlayer` layout, S30/S2F.
+  - `McWorldBlocks` / `McWorldItems` generate the block and item tables (source data, not tests).
+- **Unit tests** in every crate.
+- **`mc-server/tests/e2e.rs`**: a real server and protocol-5 test clients. It covers:
+  - login and join order, chunks, walking, keep-alive;
+  - relog/restart persistence, unmodelled player data, duplicate login;
+  - bans/whitelist/ops;
+  - creative inventory;
+  - placing and breaking blocks with two players.
+- **`mc-network/tests/connection.rs`**: transport, encryption, status.
+- **`mc-server/tests/crate_dag.rs`**: fails on any forbidden crate dependency (dev-dependencies included).
+- `cargo clippy --workspace --all-targets -- -D warnings` after every unit. There is no CI; run both locally.
+
+### Manual check with an unmodified 1.7.10 client
+Start the server with `start-server.bat` (git-ignored, at the repo root). It builds the release binary and uses `server/` as the server directory; stop it with Ctrl+C so the world is saved. The saved `playerGameType` wins over `server.properties`, and there is no `/gamemode` yet: for creative tests set `gamemode=1` and log in with a new name (offline mode).
+
+Expected to work:
+1. Creative breaking (grass, dirt, stone, bedrock) is instant and permanent.
+2. Placing stone, dirt, planks, cobblestone, glass, coloured wool, leaves and glowstone with the right variant and place sound.
+3. Lighting: shade under a roof and in a pit, light around glowstone.
+4. A block at y=255 gives the red "Height limit for building is 256".
+5. Inventory items and the selected hotbar slot survive a relog.
+6. Builds survive a restart.
+7. A second client sees block changes and break particles.
+
+Expected limitations (not bugs at the current stage):
+- Torches, flowers, slabs, stairs, doors, chests, water and lava pop back after placing.
+- Edits next to sand, gravel or water are refused.
+- Players cannot see each other.
+- Items dropped with Q vanish.
+- Survival digging does not break blocks.
+- Right-clicking workbenches, doors and levers does nothing.
+
+When the user reports a problem, ask for what they did, what they saw, and the server window output (`ERROR`/`WARN` lines, or everything after a crash).
