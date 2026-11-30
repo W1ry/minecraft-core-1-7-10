@@ -6,7 +6,7 @@
 //! need (air, random ticking) come from a [`BlockLookup`] supplied by the
 //! world layer, so this crate never depends on block implementations.
 
-use crate::nibble::NibbleArray;
+use crate::nibble::{NibbleArray, SECTION_NIBBLE_BYTES};
 
 /// Bytes of block-id LSBs per section.
 pub const SECTION_BLOCKS: usize = 4096;
@@ -219,6 +219,8 @@ impl ChunkSection {
 
     /// Rebuilds a section from saved arrays (`AnvilChunkLoader.readChunkFromNBT`).
     /// Reference counts start at zero; call [`Self::recalculate_ref_counts`].
+    ///
+    /// Returns `None` if a nibble array is not 2048 bytes (corrupt save data).
     #[must_use]
     pub fn from_arrays(
         y_base: i32,
@@ -227,8 +229,16 @@ impl ChunkSection {
         metadata: NibbleArray,
         block_light: NibbleArray,
         sky_light: Option<NibbleArray>,
-    ) -> Self {
-        Self {
+    ) -> Option<Self> {
+        let ok = |n: &NibbleArray| n.as_bytes().len() == SECTION_NIBBLE_BYTES;
+        if !ok(&metadata)
+            || !ok(&block_light)
+            || !blocks_msb.as_ref().is_none_or(ok)
+            || !sky_light.as_ref().is_none_or(ok)
+        {
+            return None;
+        }
+        Some(Self {
             y_base,
             block_ref_count: 0,
             tick_ref_count: 0,
@@ -237,7 +247,7 @@ impl ChunkSection {
             metadata,
             block_light,
             sky_light,
-        }
+        })
     }
 
     /// `clearMSBArray()`.
@@ -273,6 +283,24 @@ mod tests {
         let mut copy = s.clone();
         copy.recalculate_ref_counts(&Lookup);
         assert_eq!(copy, s);
+    }
+
+    #[test]
+    fn from_arrays_rejects_short_nibbles() {
+        let short = NibbleArray::from_bytes(vec![0; 10], 4);
+        let lsb = Box::new([0; SECTION_BLOCKS]);
+        let bad =
+            ChunkSection::from_arrays(0, lsb.clone(), None, short, NibbleArray::section(), None);
+        assert!(bad.is_none());
+        let good = ChunkSection::from_arrays(
+            0,
+            lsb,
+            None,
+            NibbleArray::section(),
+            NibbleArray::section(),
+            None,
+        );
+        assert!(good.is_some());
     }
 
     #[test]

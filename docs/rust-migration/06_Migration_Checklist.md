@@ -123,8 +123,25 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [ ] Pass all `mc-protocol` golden tests from [[05_Testing_and_Verification]]
 
 ### Stage B3: `mc-storage` (`[[04_Modules/Storage_and_Anvil]]`)
-- [ ] Implement `NibbleArray` (4-bit even/odd nibble packing) and `ExtendedBlockStorage` (`y<<8 | z<<4 | x`)
-- [ ] Implement `RegionFile` (8 KiB header, first-fit 4 KiB sector allocator, `< 256` sector cap, zlib/gzip chunk IO) & `RegionFileCache` (256-file eviction cap)
+- [x] Implement `NibbleArray` (4-bit even/odd nibble packing) and `ExtendedBlockStorage` (`y<<8 | z<<4 | x`)
+- [x] Implement `RegionFile` (8 KiB header, first-fit 4 KiB sector allocator, `< 256` sector cap, zlib/gzip chunk IO) & `RegionFileCache` (256-file eviction cap)
+  - *Notes (B3 step 1):*
+    - **Golden vectors.** `tools/golden-java/McStorageGolden.java` checks:
+      - `NibbleArray` packing;
+      - `ExtendedBlockStorage` reference counts against the real block registry (unregistered ids count as air);
+      - the sector allocator: the final region file after 120 random writes is byte-identical to vanilla, timestamps aside;
+      - reading a chunk vanilla wrote through `DeflaterOutputStream`.
+    - **Section design.** `ChunkSection` takes block properties through the `BlockLookup` trait, so `mc-storage` stays independent of `mc-world`. The raw `ChunkSection::from_arrays` rebuild is in place; the `ChunkBlob` NBT mapping is the next item.
+    - **Corrections to the spec, from the code:**
+      - Vanilla does not pad the sector tail of a record.
+      - For a file length that is not a multiple of 4 KiB, vanilla writes the padding zeros at the *start* of the file, over the offset table.
+    - **Deliberate deviations** (no reachable case differs for a well-formed file):
+      - Unaligned files are padded at the end.
+      - A file holding only the offset table is completed instead of throwing.
+      - Corrupt or negative offset entries are treated as absent on write instead of freeing header sectors.
+      - Record data is written before its header entry.
+      - Decompression is capped at 128 MiB per chunk.
+      - Short nibble arrays from corrupt saves are rejected.
 - [ ] Implement `AnvilChunkLoader` DTOs (`ChunkBlob`) + async background write queue + pending-chunk read-through cache
 - [ ] Implement `SaveHandler` (`session.lock`, `level.dat` atomic rotation, `playerdata/<uuid>.dat`, `MapData`)
 - [ ] Implement `UserList*` (`ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json`), `PlayerProfileCache` (`usercache.json`), and `StatisticsFile`

@@ -24,8 +24,13 @@ pub const SECTOR_BYTES: usize = 4096;
 pub const REGION_SIDE: i32 = 32;
 /// Chunk records needing this many sectors or more are dropped by vanilla.
 pub const MAX_SECTORS_PER_CHUNK: usize = 256;
+/// Largest decompressed chunk record accepted when reading.
+pub const MAX_DECOMPRESSED_CHUNK: usize = 128 * 1024 * 1024;
 /// `RegionFileCache` closes everything once this many files are open.
 pub const MAX_OPEN_REGIONS: usize = 256;
+
+/// `RegionFile.emptySector`.
+static EMPTY_SECTOR: [u8; SECTOR_BYTES] = [0; SECTOR_BYTES];
 
 /// Result of a chunk write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +83,12 @@ impl RegionFile {
             file.seek(SeekFrom::Start(0))?;
             file.write_all(&[0; 2 * SECTOR_BYTES])?;
             len = len.max(2 * SECTOR_BYTES as u64);
+        } else if len < 2 * SECTOR_BYTES as u64 {
+            // Header cut short after the offset table (vanilla throws
+            // IndexOutOfBounds): keep the offsets, zero the timestamps.
+            file.seek(SeekFrom::End(0))?;
+            file.write_all(&vec![0; 2 * SECTOR_BYTES - len as usize])?;
+            len = 2 * SECTOR_BYTES as u64;
         }
         let rem = len % SECTOR_BYTES as u64;
         if rem != 0 {
@@ -150,6 +161,15 @@ impl RegionFile {
     /// vanilla returns `null`: out-of-range coordinates, an empty or
     /// implausible entry, or an unknown compression type.
     pub fn read_chunk(&mut self, x: i32, z: i32) -> io::Result<Option<Vec<u8>>> {
+        self.read_chunk_limited(x, z, MAX_DECOMPRESSED_CHUNK)
+    }
+
+    fn read_chunk_limited(
+        &mut self,
+        x: i32,
+        z: i32,
+        max_len: usize,
+    ) -> io::Result<Option<Vec<u8>>> {
         let Some(i) = entry(x, z) else {
             return Ok(None);
         };
@@ -184,11 +204,24 @@ impl RegionFile {
             }
         }
         let mut out = Vec::new();
+        // Bounded so a crafted record cannot inflate without limit (vanilla
+        // streams it unbounded).
+        let limit = max_len as u64 + 1;
         match head[4] {
-            1 => GzDecoder::new(&payload[..]).read_to_end(&mut out)?,
-            2 => ZlibDecoder::new(&payload[..]).read_to_end(&mut out)?,
+            1 => GzDecoder::new(&payload[..])
+                .take(limit)
+                .read_to_end(&mut out)?,
+            2 => ZlibDecoder::new(&payload[..])
+                .take(limit)
+                .read_to_end(&mut out)?,
             _ => return Ok(None),
         };
+        if out.len() > max_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("chunk ({x}, {z}) inflates beyond {max_len} bytes"),
+            ));
+        }
         Ok(Some(out))
     }
 
@@ -235,7 +268,14 @@ impl RegionFile {
             ));
         };
         let o = self.offsets[i];
-        let (old_start, old_count) = ((o >> 8) as usize, (o & 0xFF) as usize);
+        // An entry outside the data sectors (corrupt header) is treated as
+        // absent: nothing is freed and nothing is overwritten in place.
+        let (old_start, old_count) = match (usize::try_from(o >> 8), (o & 0xFF) as usize) {
+            (Ok(start), count) if start >= 2 && start + count <= self.sector_free.len() => {
+                (start, count)
+            }
+            _ => (0, 0),
+        };
         let needed = (payload.len() + 5) / SECTOR_BYTES + 1;
         if needed >= MAX_SECTORS_PER_CHUNK {
             return Ok(WriteOutcome::TooLarge);
@@ -245,21 +285,20 @@ impl RegionFile {
         } else {
             // Free the old run. Vanilla trusts the entry blindly; corrupt
             // entries pointing into the header or past the end are skipped.
-            for s in old_start..old_start + old_count {
-                if s >= 2 && s < self.sector_free.len() {
-                    self.sector_free[s] = true;
-                }
-            }
+            self.sector_free[old_start..old_start + old_count].fill(true);
             match self.first_fit(needed) {
                 Some(start) => {
-                    self.set_offset(i, ((start as i32) << 8) | needed as i32)?;
                     self.sector_free[start..start + needed].fill(false);
+                    // Data first, then the header entry that points at it.
                     self.write_record(start, payload)?;
+                    self.set_offset(i, ((start as i32) << 8) | needed as i32)?;
                 }
                 None => {
                     let start = self.sector_free.len();
                     self.file.seek(SeekFrom::End(0))?;
-                    self.file.write_all(&vec![0; needed * SECTOR_BYTES])?;
+                    for _ in 0..needed {
+                        self.file.write_all(&EMPTY_SECTOR)?;
+                    }
                     self.sector_free.extend(std::iter::repeat_n(false, needed));
                     self.write_record(start, payload)?;
                     self.set_offset(i, ((start as i32) << 8) | needed as i32)?;
@@ -493,6 +532,46 @@ mod tests {
         let mut r = RegionFile::open(&path).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().len() % SECTOR_BYTES as u64, 0);
         assert_eq!(r.read_chunk_nbt(27, 1).unwrap(), Some(compound));
+    }
+
+    #[test]
+    fn corrupt_headers_do_not_panic() {
+        // A file holding only the offset table.
+        let path = temp_path("r.0.0.mca");
+        let mut table = vec![0u8; SECTOR_BYTES];
+        table[..4].copy_from_slice(&(-256i32).to_be_bytes()); // negative start
+        table[4..8].copy_from_slice(&((1 << 8) | 1i32).to_be_bytes()); // the timestamp table
+        table[8..12].copy_from_slice(&((900 << 8) | 1i32).to_be_bytes()); // past EOF
+        fs::write(&path, &table).unwrap();
+        let mut r = RegionFile::open(&path).unwrap();
+        assert_eq!(r.sector_count(), 2);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 2 * SECTOR_BYTES as u64);
+        for x in 0..3 {
+            assert_eq!(r.read_chunk(x, 0).unwrap(), None);
+            r.write_raw_at(x, 0, &[1, 2, 3], 1).unwrap();
+        }
+        assert_eq!(
+            [r.offset(0, 0), r.offset(1, 0), r.offset(2, 0)],
+            [(2 << 8) | 1, (3 << 8) | 1, (4 << 8) | 1]
+        );
+        assert_eq!(r.timestamp(0, 0), 1, "timestamp table intact");
+    }
+
+    #[test]
+    fn decompression_is_bounded() {
+        let path = temp_path("r.0.0.mca");
+        let mut r = RegionFile::open(&path).unwrap();
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&vec![0u8; 2 << 20]).unwrap();
+        let bomb = enc.finish().unwrap();
+        r.write_raw_at(0, 0, &bomb, 0).unwrap();
+        assert!(r.read_chunk_limited(0, 0, 1 << 20).is_err());
+        assert_eq!(
+            r.read_chunk_limited(0, 0, 2 << 20)
+                .unwrap()
+                .map(|v| v.len()),
+            Some(2 << 20)
+        );
     }
 
     #[test]

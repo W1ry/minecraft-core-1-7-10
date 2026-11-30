@@ -110,7 +110,8 @@ fn section_matches_vanilla() {
         NibbleArray::section(),
         NibbleArray::section(),
         None,
-    );
+    )
+    .unwrap();
     t.recalculate_ref_counts(&VanillaBlocks);
     assert_eq!((t.block_ref_count(), t.tick_ref_count()), RAW_RECOUNT);
 }
