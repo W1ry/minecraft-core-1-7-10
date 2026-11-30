@@ -42,6 +42,10 @@ fn main() -> ExitCode {
         .init();
     let cli = Cli::parse();
 
+    if let Err(e) = std::fs::create_dir_all(&cli.universe) {
+        error!("Failed to create server directory {}: {e}", cli.universe.display());
+        return ExitCode::FAILURE;
+    }
     info!("Loading properties");
     let mut properties = match ServerProperties::load(cli.universe.join("server.properties")) {
         Ok(p) => p,
