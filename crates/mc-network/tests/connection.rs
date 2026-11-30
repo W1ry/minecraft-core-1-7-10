@@ -599,3 +599,38 @@ async fn read_timeout_and_garbage_close_silently() {
     c.handshake(5, ConnectionState::Play).await;
     c.expect_closed().await;
 }
+
+#[tokio::test]
+async fn kick_is_reported_even_when_inbound_is_full() {
+    let mut server = start(NetworkConfig {
+        inbound_capacity: 1,
+        ..offline()
+    })
+    .await;
+    let (mut c, mut session) = offline_login(&mut server, "Spammer").await;
+    for key in 0..5 {
+        c.send(Serverbound::Play(
+            play::serverbound::KeepAlive { key }.into(),
+        ))
+        .await;
+    }
+    // Let the reader fill the one-slot queue and block on the second packet.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let reason = ChatComponent::text("Kicked");
+    session.connection.disconnect(reason.clone());
+    c.recv().await;
+    c.expect_closed().await;
+
+    let mut events = Vec::new();
+    while let Some(e) = tokio::time::timeout(WAIT, session.inbound.recv())
+        .await
+        .unwrap()
+    {
+        events.push(e);
+    }
+    assert_eq!(events.last(), Some(&InboundEvent::Disconnected(reason)));
+    assert!(
+        events.len() <= 3,
+        "reader stopped reading after the kick: {events:?}"
+    );
+}

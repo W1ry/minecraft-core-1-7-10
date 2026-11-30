@@ -313,16 +313,22 @@ async fn handle_login_packet(
             if lg.state != LoginState::Key {
                 return Step::InternalError("Unexpected key packet".into());
             }
-            let token_ok = ctx
-                .key_pair
-                .decrypt(&resp.verify_token)
-                .is_ok_and(|token| token == lg.nonce);
-            if !token_ok {
-                return Step::InternalError("Invalid nonce!".into());
-            }
-            let secret = match ctx.key_pair.decrypt_shared_key(&resp.shared_secret) {
-                Ok(s) => s,
-                Err(e) => return Step::InternalError(format!("bad shared secret: {e}")),
+            // RSA private-key operations are CPU-bound: keep them off the
+            // async workers.
+            let key_pair = Arc::clone(&ctx.key_pair);
+            let nonce = lg.nonce;
+            let decrypted = tokio::task::spawn_blocking(move || {
+                let token_ok = key_pair
+                    .decrypt(&resp.verify_token)
+                    .is_ok_and(|token| token == nonce);
+                token_ok.then(|| key_pair.decrypt_shared_key(&resp.shared_secret))
+            })
+            .await;
+            let secret = match decrypted {
+                Ok(Some(Ok(secret))) => secret,
+                Ok(None) => return Step::InternalError("Invalid nonce!".into()),
+                Ok(Some(Err(e))) => return Step::InternalError(format!("bad shared secret: {e}")),
+                Err(e) => return Step::InternalError(format!("decryption task failed: {e}")),
             };
             lg.state = LoginState::Authenticating;
             t.enable_encryption(&secret);

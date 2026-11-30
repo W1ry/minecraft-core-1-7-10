@@ -100,6 +100,9 @@ pub(crate) fn spawn_play(
     }
 }
 
+/// Largest batch of queued packets encoded before a socket write.
+const MAX_COALESCED_BYTES: usize = 1024 * 1024;
+
 async fn write_loop(
     mut write: WriteSide,
     mut rx: mpsc::UnboundedReceiver<Outbound>,
@@ -134,7 +137,12 @@ async fn write_loop(
                     break;
                 }
             }
-            next = rx.try_recv().ok();
+            // Bound one write so a backlog is flushed in steps.
+            next = if write.pending() < MAX_COALESCED_BYTES {
+                rx.try_recv().ok()
+            } else {
+                None
+            };
         }
         if let Err(e) = write.flush().await {
             break kick.unwrap_or_else(|| e.reason());
@@ -162,9 +170,18 @@ async fn read_loop(
             }
             packet = read.read_packet() => match packet {
                 Ok(Serverbound::Play(p)) => {
-                    if tx.send(InboundEvent::Packet(p)).await.is_err() {
-                        // The server dropped the receiver; nobody is listening.
-                        return;
+                    // Backpressure: wait for room, but still honour a kick.
+                    tokio::select! {
+                        biased;
+                        reason = &mut closed => {
+                            break reason.unwrap_or_else(|_| ChatComponent::text("Disconnected"));
+                        }
+                        sent = tx.send(InboundEvent::Packet(p)) => {
+                            if sent.is_err() {
+                                // The server dropped the receiver; nobody is listening.
+                                return;
+                            }
+                        }
                     }
                 }
                 Ok(_) => unreachable!("PLAY-state decoding only yields PLAY packets"),

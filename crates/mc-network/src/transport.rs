@@ -40,6 +40,9 @@ pub(crate) struct WriteSide {
     buf: BytesMut,
     scratch: BytesMut,
     encryptor: Option<StreamEncryptor>,
+    /// A write that cannot complete within this long (peer not reading)
+    /// ends the connection like a read timeout.
+    timeout: Duration,
     /// State whose id table clientbound packets are encoded with.
     state: ConnectionState,
 }
@@ -69,6 +72,7 @@ impl Transport {
                 buf: BytesMut::with_capacity(READ_CHUNK),
                 scratch: BytesMut::with_capacity(READ_CHUNK),
                 encryptor: None,
+                timeout: read_timeout,
                 state: ConnectionState::Handshaking,
             },
             addr,
@@ -163,9 +167,16 @@ impl WriteSide {
         if let Some(e) = &mut self.encryptor {
             e.encrypt(&mut self.buf);
         }
-        let result = self.socket.write_all(&self.buf).await;
+        let result = tokio::time::timeout(self.timeout, self.socket.write_all(&self.buf)).await;
         self.buf.clear();
-        result.map_err(ConnectionError::from)
+        result
+            .map_err(|_| ConnectionError::Timeout)?
+            .map_err(ConnectionError::from)
+    }
+
+    /// Bytes queued but not yet flushed.
+    pub(crate) fn pending(&self) -> usize {
+        self.buf.len()
     }
 
     /// Writes raw bytes (legacy ping reply), bypassing framing.

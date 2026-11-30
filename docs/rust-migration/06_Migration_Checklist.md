@@ -54,10 +54,31 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
       - Client-side decoders (`S02LoginSuccess` UUID, status JSON) are strict where Gson/`UUID.fromString` are lenient.
 
 ### Stage A3: `mc-network` (`[[04_Modules/Network_Transport]]`)
-- [ ] Implement `NetworkSystem` Tokio TCP listener (`IP_TOS=24`, `30s` read timeout) and `PingResponseHandler` pre-frame hook
-- [ ] Implement per-connection async IO loop with immediate priority transition on `C00Handshake`
-- [ ] Implement `NetHandlerStatusServer` and `NetHandlerLoginServer` (600-tick login timeout, RSA/AES activation, offline MD5 UUID, async Mojang `hasJoined` verifier)
-- [ ] Implement `AdmissionGuard` trait & `PlaySessionHandle` handoff (`tx`/`rx` channels)
+- [x] Implement `NetworkSystem` Tokio TCP listener (`IP_TOS=24`, `30s` read timeout) and `PingResponseHandler` pre-frame hook
+- [x] Implement per-connection async IO loop with immediate priority transition on `C00Handshake`
+- [x] Implement `NetHandlerStatusServer` and `NetHandlerLoginServer` (600-tick login timeout, RSA/AES activation, offline MD5 UUID, async Mojang `hasJoined` verifier)
+- [x] Implement `AdmissionGuard` trait & `PlaySessionHandle` handoff (`tx`/`rx` channels)
+  - *Notes (Milestone 4):*
+    - **Pluggable server facts.** The server plugs in through the `StatusProvider`, `AdmissionGuard` and `SessionService` traits, so `mc-network` depends only on `mc-core` and `mc-protocol`.
+    - **Play handoff.** Logged-in players arrive as `NewPlayerSession`:
+      - an ordered `InboundEvent` receiver whose last event is always `Disconnected(reason)`, with the vanilla `disconnect.*` reasons;
+      - a cloneable `PlayConnection` handle, backed by a writer task that coalesces each tick's packets into one encrypted write.
+    - **Error paths follow vanilla.**
+      - Decode failures and failures in priority packets close the connection silently.
+      - Failures in `C00PacketLoginStart`/`C01PacketEncryptionResponse` send a PLAY-id `S40 "Internal server error"`.
+      - Version mismatch, auth failure, admission refusal and the login timeout send a login `S00` with the vanilla text.
+    - **`serverId` is `""`**, as in 1.7.10.
+    - **Mojang `hasJoined`.** Uses authlib's query encoding and keeps the login name. An empty body or an `error` response means an invalid session; transport or JSON failures mean "servers are down".
+    - **Tests.** 14 end-to-end tests run on real sockets:
+      - legacy ping, status, offline and online login (encrypted `S02` and PLAY traffic, `hasJoined` hash);
+      - wrong nonce, failed and unavailable auth, version mismatch, admission, login and read timeouts;
+      - kicks, including while the inbound queue is full.
+    - **Deliberate hardening** (from the Antigravity review):
+      - RSA decryption runs on `spawn_blocking`.
+      - A socket write stalled for the read timeout disconnects with `disconnect.timeout`.
+      - Inbound PLAY packets are bounded (`inbound_capacity`) instead of vanilla's unbounded queue.
+      - A kick is honoured while the reader waits on a full inbound queue.
+    - **Other changes.** `GameProfile`/`ProfileProperty` were added to `mc-core`, because `mc-storage` (`usercache.json`) needs them too.
 
 ### Stage A4: `mc-server` (MVP — Live Client Spawn & Walk)
 - [ ] Implement minimal `server.properties` loader, CLI flags, `SIGINT`/`SIGTERM` shutdown, and `MinecraftServer` 20 TPS tick loop
