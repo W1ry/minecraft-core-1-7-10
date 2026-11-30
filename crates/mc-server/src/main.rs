@@ -43,7 +43,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     if let Err(e) = std::fs::create_dir_all(&cli.universe) {
-        error!("Failed to create server directory {}: {e}", cli.universe.display());
+        error!(
+            "Failed to create server directory {}: {e}",
+            cli.universe.display()
+        );
         return ExitCode::FAILURE;
     }
     info!("Loading properties");

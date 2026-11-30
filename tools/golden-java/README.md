@@ -4,6 +4,7 @@
 |---|---|---|
 | `McCoreGolden.java` | `crates/mc-core/tests/golden/vectors.rs` | Random, math, NBT, chat, crypto |
 | `McProtocolGolden.java` | `crates/mc-protocol/tests/golden/vectors.rs` | VarInt, strings, frame splitter/prepender, packet bytes, decoder errors, chunk packets, legacy ping, AES stream |
+| `McStorageGolden.java` | `crates/mc-storage/tests/golden/vectors.rs` | `NibbleArray`, `ExtendedBlockStorage` reference counts, `RegionFile` sector allocator (byte-exact file), reading a vanilla-written chunk |
 
 `McCoreGolden.java` produces the expected values for the `mc-core` parity tests. It is compiled against the
 decompiled vanilla 1.7.10 sources, so every value comes from the original
@@ -36,6 +37,11 @@ cargo test -p mc-core --test golden
 javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McProtocolGolden.java
 java -cp "$OUT/classes;$OUT;$CP" McProtocolGolden crates/mc-protocol/tests/golden/vectors.rs
 cargo test -p mc-protocol --test golden
+
+# mc-storage
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McStorageGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McStorageGolden crates/mc-storage/tests/golden/vectors.rs
+cargo test -p mc-storage --test golden
 ```
 
 `javac` prints deprecation/unchecked notes for the vanilla sources; they are
