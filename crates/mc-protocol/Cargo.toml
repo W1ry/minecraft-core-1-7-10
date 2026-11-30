@@ -10,6 +10,12 @@ publish.workspace = true
 [dependencies]
 # Workspace dependencies are opted into here as each module starts using them
 # (see [workspace.dependencies] in the root Cargo.toml).
+mc-core.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true
