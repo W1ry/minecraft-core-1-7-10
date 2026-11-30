@@ -10,6 +10,7 @@
 pub mod chat;
 pub mod crypto;
 pub mod error;
+pub mod java_date;
 pub mod java_fmt;
 pub mod json;
 pub mod math;

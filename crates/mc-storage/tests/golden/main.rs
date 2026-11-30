@@ -8,9 +8,15 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mc_core::JavaRandom;
+use mc_core::java_date::parse_zoned;
 use mc_core::nbt;
 use mc_storage::region::{RegionFile, SECTOR_BYTES};
-use mc_storage::{BlockLookup, ChunkSection, NibbleArray, WorldInfo};
+use mc_storage::user_list::{BanDetails, ListProfile};
+use mc_storage::{
+    BlockLookup, ChunkSection, IpBan, NibbleArray, OpEntry, PlayerBan, ProfileCache, UserList,
+    WhitelistEntry, WorldInfo,
+};
+use uuid::Uuid;
 use vectors::*;
 
 fn fnv(bytes: &[u8]) -> u64 {
@@ -140,6 +146,92 @@ fn world_info_matches_vanilla() {
         let info = WorldInfo::from_nbt(&input).unwrap();
         assert_eq!(info.to_nbt_at(0), expected, "input {input:?}");
     }
+}
+
+fn notch() -> ListProfile {
+    ListProfile {
+        id: Uuid::parse_str("069a79f4-44e9-4726-a5be-fca90e38aaf5").unwrap(),
+        name: "Notch".into(),
+    }
+}
+
+#[test]
+fn user_lists_match_vanilla() {
+    let dir = temp_file("lists");
+    fs::create_dir_all(&dir).unwrap();
+    let saved = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+
+    let mut ops: UserList<OpEntry> = UserList::new(dir.join("ops.json"));
+    ops.add(OpEntry {
+        profile: notch(),
+        level: 4,
+    })
+    .unwrap();
+    assert_eq!(saved("ops.json"), OPS_JSON);
+
+    let mut wl: UserList<WhitelistEntry> = UserList::new(dir.join("whitelist.json"));
+    wl.add(WhitelistEntry { profile: notch() }).unwrap();
+    assert_eq!(saved("whitelist.json"), WHITELIST_JSON);
+
+    let mut bans: UserList<PlayerBan> = UserList::new(dir.join("banned-players.json"));
+    bans.add(PlayerBan {
+        profile: notch(),
+        ban: BanDetails::new(
+            parse_zoned("2014-06-25 12:00:00 +0000").unwrap(),
+            Some("Server".into()),
+            parse_zoned("2015-01-02 03:04:05 +0300"),
+            Some("Griefing <spawn> & more".into()),
+        ),
+    })
+    .unwrap();
+    assert_eq!(saved("banned-players.json"), BANNED_PLAYERS_JSON);
+
+    let mut ips: UserList<IpBan> = UserList::new(dir.join("banned-ips.json"));
+    ips.add(IpBan {
+        ip: "10.0.0.7".into(),
+        ban: BanDetails::new(
+            parse_zoned("2014-06-25 12:00:00 +0000").unwrap(),
+            None,
+            None,
+            None,
+        ),
+    })
+    .unwrap();
+    assert_eq!(saved("banned-ips.json"), BANNED_IPS_JSON);
+
+    let empty: UserList<OpEntry> = UserList::new(dir.join("empty.json"));
+    empty.save().unwrap();
+    assert_eq!(saved("empty.json"), EMPTY_LIST_JSON);
+
+    // Vanilla's files read back to the same entries.
+    let mut reread: UserList<PlayerBan> = UserList::new(dir.join("banned-players.json"));
+    fs::write(reread.path(), BANNED_PLAYERS_JSON).unwrap();
+    reread.load(0).unwrap();
+    assert_eq!(reread.entries().next(), bans.entries().next());
+}
+
+#[test]
+fn usercache_matches_vanilla() {
+    let path = temp_file("usercache.json");
+    let mut cache = ProfileCache::new(&path);
+    let month_before = |s: &str| mc_core::java_date::add_months(parse_zoned(s).unwrap(), -1);
+    cache.add(
+        Uuid::from_u128(1),
+        "Alpha",
+        month_before("2026-02-28 00:00:00 +0000"),
+    );
+    cache.add(
+        notch().id,
+        "Notch",
+        month_before("2026-03-01 10:00:00 +0000"),
+    );
+    cache.add(
+        Uuid::from_u128(2),
+        "Beta",
+        month_before("2026-03-02 10:00:00 +0000"),
+    );
+    cache.save().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), USERCACHE_JSON);
 }
 
 #[test]

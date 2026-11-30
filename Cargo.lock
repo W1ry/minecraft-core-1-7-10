@@ -832,8 +832,10 @@ name = "mc-storage"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "indexmap",
  "mc-core",
  "rustc-hash",
+ "serde_json",
  "thiserror",
  "tracing",
  "uuid",

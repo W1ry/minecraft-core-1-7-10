@@ -16,6 +16,53 @@ pub fn to_gson_string(value: &Value) -> String {
     out
 }
 
+/// Serializes `value` like `new GsonBuilder().setPrettyPrinting().create().toJson(tree)`:
+/// two-space indentation, `"key": value`, and `[]` / `{}` for empty containers.
+pub fn to_gson_pretty_string(value: &Value) -> String {
+    let mut out = String::new();
+    write_pretty(&mut out, value, 0);
+    out
+}
+
+fn newline_indent(out: &mut String, depth: usize) {
+    out.push('\n');
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+}
+
+fn write_pretty(out: &mut String, value: &Value, depth: usize) {
+    match value {
+        Value::Array(items) if !items.is_empty() => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                newline_indent(out, depth + 1);
+                write_pretty(out, item, depth + 1);
+            }
+            newline_indent(out, depth);
+            out.push(']');
+        }
+        Value::Object(map) if !map.is_empty() => {
+            out.push('{');
+            for (i, (key, item)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                newline_indent(out, depth + 1);
+                write_string(out, key);
+                out.push_str(": ");
+                write_pretty(out, item, depth + 1);
+            }
+            newline_indent(out, depth);
+            out.push('}');
+        }
+        other => write_value(out, other),
+    }
+}
+
 fn write_value(out: &mut String, value: &Value) {
     match value {
         Value::Null => out.push_str("null"),
@@ -78,6 +125,16 @@ pub fn write_string(out: &mut String, s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pretty_printing_layout() {
+        let v: Value = serde_json::from_str(r#"[{"uuid":"a","level":4,"x":[]},{}]"#).unwrap();
+        assert_eq!(
+            to_gson_pretty_string(&v),
+            "[\n  {\n    \"uuid\": \"a\",\n    \"level\": 4,\n    \"x\": []\n  },\n  {}\n]"
+        );
+        assert_eq!(to_gson_pretty_string(&Value::Array(Vec::new())), "[]");
+    }
     use serde_json::json;
 
     #[test]

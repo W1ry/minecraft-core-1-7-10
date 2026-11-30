@@ -8,6 +8,7 @@
 //! Specification: `docs/rust-migration/04_Modules/Server_Runtime_and_Modding.md`.
 
 pub mod favicon;
+pub mod lists;
 pub mod persistence;
 pub mod player;
 pub mod player_nbt;
@@ -137,8 +138,19 @@ fn open_world(universe: &std::path::Path, props: &ServerProperties) -> io::Resul
             info
         }
     };
+    let mut profile_cache =
+        mc_storage::ProfileCache::new(universe.join(mc_storage::profile_cache::USERCACHE_FILE));
+    if let Err(e) = profile_cache.load(mc_core::java_date::now_millis()) {
+        warn!("Failed to load usercache.json, starting empty: {e}");
+        profile_cache =
+            mc_storage::ProfileCache::new(universe.join(mc_storage::profile_cache::USERCACHE_FILE));
+    }
     let worker = persistence::SaveWorker::start(Arc::new(handler))?;
-    Ok(server::Storage { worker, info })
+    Ok(server::Storage {
+        worker,
+        info,
+        profile_cache,
+    })
 }
 
 /// Starts the network listener and the tick thread. Must be called inside
@@ -153,10 +165,12 @@ pub async fn start(config: ServerConfig) -> io::Result<ServerHandle> {
     let key_pair = ServerKeyPair::generate().map_err(|e| io::Error::other(e.to_string()))?;
 
     let favicon = favicon::load(&config.directory.join("server-icon.png"));
+    let lists = lists::ServerLists::load(&config.directory, props.white_list)?;
     let status = Arc::new(SharedStatus::new(
         props.motd.clone(),
         props.max_players,
         favicon,
+        lists,
     ));
     if !props.online_mode {
         warn!("**** SERVER IS RUNNING IN OFFLINE/INSECURE MODE!");

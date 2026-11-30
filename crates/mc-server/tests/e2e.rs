@@ -123,8 +123,15 @@ async fn start_server() -> ServerHandle {
 }
 
 async fn start_server_in(dir: std::path::PathBuf) -> ServerHandle {
+    start_server_with(dir, &[]).await
+}
+
+async fn start_server_with(dir: std::path::PathBuf, extra: &[(&str, &str)]) -> ServerHandle {
     std::fs::create_dir_all(&dir).unwrap();
     let mut pm = PropertyManager::load(dir.join("server.properties"));
+    for (k, v) in extra {
+        pm.set(k, *v);
+    }
     pm.set("online-mode", "false");
     pm.set("view-distance", "3");
     pm.set("gamemode", "1");
@@ -622,5 +629,129 @@ async fn second_login_takes_over_with_fresh_state() {
         }
     }
     server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Logs in and returns the login-state disconnect text, if refused.
+async fn try_login(addr: SocketAddr, name: &str) -> Result<Client, String> {
+    let mut c = Client::connect(addr).await;
+    c.send(Serverbound::Handshake(
+        Handshake {
+            protocol_version: 5,
+            server_address: "localhost".into(),
+            server_port: addr.port(),
+            next_state: 2,
+        }
+        .into(),
+    ))
+    .await;
+    c.state = ConnectionState::Login;
+    c.send(Serverbound::Login(
+        login::LoginStart { name: name.into() }.into(),
+    ))
+    .await;
+    match c.recv().await {
+        Clientbound::Login(LoginClientbound::LoginSuccess(_)) => {
+            c.state = ConnectionState::Play;
+            Ok(c)
+        }
+        Clientbound::Login(LoginClientbound::Disconnect(d)) => match d.reason.content {
+            mc_core::chat::ComponentContent::Text(t) => Err(t),
+            other => Err(format!("{other:?}")),
+        },
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bans_whitelist_ops_and_usercache() {
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-lists-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = |n: &str| {
+        mc_core::util::offline_player_uuid(n)
+            .hyphenated()
+            .to_string()
+    };
+    std::fs::write(
+        dir.join("banned-players.json"),
+        format!(
+            r#"[{{"uuid": "{}", "name": "Griefer", "created": "2014-06-25 12:00:00 +0000", "source": "Server", "expires": "forever", "reason": "Griefing"}}]"#,
+            id("Griefer")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("whitelist.json"),
+        format!(r#"[{{"uuid": "{}", "name": "Alex"}}]"#, id("Alex")),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("ops.json"),
+        format!(
+            r#"[{{"uuid": "{}", "name": "Admin", "level": 4}}]"#,
+            id("Admin")
+        ),
+    )
+    .unwrap();
+    // Steve was last seen under another name.
+    std::fs::write(
+        dir.join("usercache.json"),
+        format!(
+            r#"[{{"name":"OldSteve","uuid":"{}","expiresOn":"2099-01-01 00:00:00 +0000"}}]"#,
+            id("Steve")
+        ),
+    )
+    .unwrap();
+
+    let server = start_server_with(dir.clone(), &[("white-list", "true")]).await;
+    let addr = addr_of(&server);
+    assert!(
+        dir.join("banned-ips.json").is_file(),
+        "missing lists are created at startup"
+    );
+
+    assert_eq!(
+        try_login(addr, "Griefer").await.err().as_deref(),
+        Some("You are banned from this server!\nReason: Griefing")
+    );
+    assert_eq!(
+        try_login(addr, "Steve").await.err().as_deref(),
+        Some("You are not white-listed on this server!")
+    );
+    let mut alex = try_login(addr, "Alex").await.expect("whitelisted");
+    let mut admin = try_login(addr, "Admin")
+        .await
+        .expect("operators bypass the whitelist");
+    drop(admin.frame().await);
+    server.stop().await;
+
+    // Restart without the whitelist: Steve's rename is announced.
+    let server = start_server_with(dir.clone(), &[("white-list", "false")]).await;
+    let addr = addr_of(&server);
+    let mut alex2 = try_login(addr, "Alex").await.unwrap();
+    let _steve = try_login(addr, "Steve").await.unwrap();
+    loop {
+        if let PlayClientbound::Chat(c) = alex2.recv_play().await
+            && let mc_core::chat::ComponentContent::Translation { key, args } = &c.message.content
+            && key.starts_with("multiplayer.player.joined")
+        {
+            assert_eq!(key, "multiplayer.player.joined.renamed");
+            assert!(matches!(&args[1], TranslationArg::Text(t) if t == "OldSteve"));
+            break;
+        }
+    }
+    server.stop().await;
+    drop(alex.frame().await);
+
+    let cache = std::fs::read_to_string(dir.join("usercache.json")).unwrap();
+    assert!(
+        cache.starts_with(r#"[{"name":"Steve""#),
+        "most recent first: {cache}"
+    );
+    assert!(cache.contains("Alex") && cache.contains("Admin") && !cache.contains("OldSteve"));
     let _ = std::fs::remove_dir_all(&dir);
 }

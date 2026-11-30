@@ -98,6 +98,38 @@ pub fn offline_player_uuid(name: &str) -> Uuid {
     java_name_uuid_from_bytes(format!("OfflinePlayer:{name}").as_bytes())
 }
 
+/// `UUID.fromString(name)` (JDK 17+): five dash-separated hex groups of
+/// any width up to 36 characters in total, each group masked to its field
+/// size; `None` where Java throws `IllegalArgumentException`.
+#[must_use]
+pub fn java_uuid_from_string(name: &str) -> Option<Uuid> {
+    if name.len() > 36 {
+        return None;
+    }
+    let parts: Vec<&str> = name.split('-').collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    let mut fields = [0u64; 5];
+    for (field, part) in fields.iter_mut().zip(&parts) {
+        // Long.parseLong(s, 16): optional sign, at least one hex digit.
+        let (negative, digits) = match part.as_bytes().first() {
+            Some(b'-') => (true, &part[1..]),
+            Some(b'+') => (false, &part[1..]),
+            _ => (false, *part),
+        };
+        if digits.is_empty() {
+            return None;
+        }
+        let magnitude = i64::from_str_radix(digits, 16).ok()?;
+        *field = (if negative { -magnitude } else { magnitude }) as u64;
+    }
+    let most =
+        ((fields[0] & 0xFFFF_FFFF) << 32) | ((fields[1] & 0xFFFF) << 16) | (fields[2] & 0xFFFF);
+    let least = ((fields[3] & 0xFFFF) << 48) | (fields[4] & 0xFFFF_FFFF_FFFF);
+    Some(Uuid::from_u64_pair(most, least))
+}
+
 /// `java.util.UUID.nameUUIDFromBytes(bytes)`.
 pub fn java_name_uuid_from_bytes(bytes: &[u8]) -> Uuid {
     let digest: [u8; 16] = Md5::digest(bytes).into();
@@ -107,6 +139,28 @@ pub fn java_name_uuid_from_bytes(bytes: &[u8]) -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_uuid_parsing() {
+        assert_eq!(
+            java_uuid_from_string("069a79f4-44e9-4726-a5be-fca90e38aaf5"),
+            Some(Uuid::parse_str("069a79f4-44e9-4726-a5be-fca90e38aaf5").unwrap())
+        );
+        assert_eq!(
+            java_uuid_from_string("1-2-3-4-5"),
+            Some(Uuid::from_u64_pair(
+                0x0000_0001_0002_0003,
+                0x0004_0000_0000_0005
+            ))
+        );
+        assert_eq!(
+            java_uuid_from_string("069a79f444e94726a5befca90e38aaf5"),
+            None
+        );
+        assert_eq!(java_uuid_from_string("1-2-3-4"), None);
+        assert_eq!(java_uuid_from_string("1--3-4-5"), None);
+        assert_eq!(java_uuid_from_string("g-2-3-4-5"), None);
+    }
 
     #[test]
     fn os_type_mapping() {

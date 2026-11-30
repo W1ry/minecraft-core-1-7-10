@@ -19,11 +19,12 @@ use mc_protocol::types::{Difficulty, GameType};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
+use crate::lists::ServerLists;
 use crate::persistence::SaveWorker;
 use crate::player::Player;
 use crate::properties::ServerProperties;
 use crate::world::FlatWorld;
-use mc_storage::WorldInfo;
+use mc_storage::{ProfileCache, WorldInfo};
 
 /// Tick period.
 pub const TICK_MILLIS: u64 = 50;
@@ -33,20 +34,25 @@ const MAX_PACKETS_PER_TICK: usize = 1001;
 const STATUS_REFRESH: Duration = Duration::from_secs(5);
 
 /// Server-list data shared with the network tasks; also the admission
-/// guard (only the player limit in Phase A: bans and the whitelist need
-/// `mc-storage`).
+/// guard (bans, whitelist, IP bans, player limit).
 #[derive(Debug)]
 pub struct SharedStatus {
     response: Mutex<ServerStatusResponse>,
     motd: String,
     max_players: i32,
     online: AtomicUsize,
+    lists: Mutex<ServerLists>,
 }
 
 impl SharedStatus {
     /// Status for `motd` and `max_players`, with an optional favicon.
     #[must_use]
-    pub fn new(motd: String, max_players: i32, favicon: Option<String>) -> Self {
+    pub fn new(
+        motd: String,
+        max_players: i32,
+        favicon: Option<String>,
+        lists: ServerLists,
+    ) -> Self {
         Self {
             response: Mutex::new(ServerStatusResponse {
                 description: Some(ChatComponent::text(motd.clone())),
@@ -60,6 +66,7 @@ impl SharedStatus {
             motd,
             max_players,
             online: AtomicUsize::new(0),
+            lists: Mutex::new(lists),
         }
     }
 
@@ -89,11 +96,15 @@ impl StatusProvider for SharedStatus {
 }
 
 impl AdmissionGuard for SharedStatus {
-    fn allow_user_to_connect(
-        &self,
-        _address: SocketAddr,
-        _profile: &GameProfile,
-    ) -> Option<String> {
+    fn allow_user_to_connect(&self, address: SocketAddr, profile: &GameProfile) -> Option<String> {
+        let refusal = self
+            .lists
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .check(address, profile, mc_core::java_date::now_millis());
+        if refusal.is_some() {
+            return refusal;
+        }
         let online = self.online.load(Ordering::Relaxed);
         (online >= usize::try_from(self.max_players).unwrap_or(0))
             .then(|| "The server is full!".to_owned())
@@ -125,6 +136,8 @@ pub struct Storage {
     pub worker: SaveWorker,
     /// `WorldInfo` of the overworld.
     pub info: WorldInfo,
+    /// `usercache.json`.
+    pub profile_cache: ProfileCache,
 }
 
 impl std::fmt::Debug for Server {
@@ -134,6 +147,21 @@ impl std::fmt::Debug for Server {
             .field("tick_counter", &self.tick_counter)
             .finish_non_exhaustive()
     }
+}
+
+/// Yellow `multiplayer.player.joined.renamed` (`<name> (formerly known as <old>)`).
+fn renamed_message(name: &str, old: &str) -> ChatComponent {
+    let formatted = ChatComponent::text(name).with_style(
+        ChatStyle::default().with_click_event(ClickAction::SuggestCommand, format!("/msg {name} ")),
+    );
+    ChatComponent::translation(
+        "multiplayer.player.joined.renamed",
+        vec![
+            TranslationArg::Component(formatted),
+            TranslationArg::Text(old.to_owned()),
+        ],
+    )
+    .with_color(ChatFormatting::Yellow)
 }
 
 /// Yellow `multiplayer.player.joined/left` message with the clickable name.
@@ -449,6 +477,13 @@ impl Server {
             player.load_nbt(&saved, self.game_type);
         }
         let pos = player.pos;
+        // PlayerProfileCache: remember the profile, detect a name change.
+        let previous_name = player.profile.id.and_then(|id| {
+            let cache = &mut self.storage.profile_cache;
+            let old = cache.name_of(id).map(str::to_owned);
+            cache.add(id, player.name(), mc_core::java_date::now_millis());
+            old
+        });
         info!(
             "{}[/{}] logged in with entity id {} at ({}, {}, {})",
             player.name(),
@@ -486,7 +521,13 @@ impl Server {
 
         // sendChatMsg runs before playerLoggedIn adds the newcomer to the list,
         // so only the players already online see the join message.
-        self.broadcast_chat(player_message("multiplayer.player.joined", player.name()));
+        let joined = match previous_name {
+            Some(old) if !old.eq_ignore_ascii_case(player.name()) => {
+                renamed_message(player.name(), &old)
+            }
+            _ => player_message("multiplayer.player.joined", player.name()),
+        };
+        self.broadcast_chat(joined);
         // playerLoggedIn: announce, add, start watching chunks, list everyone.
         self.broadcast(clientbound::PlayerListItem {
             name: player.name().to_owned(),
@@ -591,6 +632,9 @@ impl Server {
             .collect();
         info!("Saving worlds");
         self.save_level();
+        if let Err(e) = self.storage.profile_cache.save() {
+            warn!("Failed to save usercache.json: {e}");
+        }
         self.storage.worker.flush();
         connections
     }
@@ -693,7 +737,10 @@ mod tests {
 
     #[test]
     fn admission_enforces_player_limit() {
-        let status = SharedStatus::new("motd".into(), 1, None);
+        let dir = std::env::temp_dir().join(format!("mc-admission-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lists = ServerLists::load(&dir, false).unwrap();
+        let status = SharedStatus::new("motd".into(), 1, None, lists);
         let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let p = GameProfile::offline("A");
         assert_eq!(status.allow_user_to_connect(addr, &p), None);
