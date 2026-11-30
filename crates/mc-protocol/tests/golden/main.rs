@@ -449,6 +449,35 @@ fn expected_clientbound(name: &str) -> Clientbound {
             .into(),
         ),
         "s09_held_item" => play(s::HeldItemChange { slot: 3 }.into()),
+        "s2f_set_slot_empty" => play(
+            s::SetSlot {
+                window_id: -1,
+                slot: -1,
+                stack: None,
+            }
+            .into(),
+        ),
+        "s2f_set_slot" => play(
+            s::SetSlot {
+                window_id: 0,
+                slot: 36,
+                stack: Some(wire_stack(1, 64, 0)),
+            }
+            .into(),
+        ),
+        "s30_window_items" => play(
+            s::WindowItems {
+                window_id: 0,
+                stacks: vec![
+                    None,
+                    Some(wire_stack(276, 1, 12)),
+                    None,
+                    Some(wire_stack(35, 3, 14)),
+                    Some(wire_stack(260, -2, 0)),
+                ],
+            }
+            .into(),
+        ),
         "s1f_experience" => play(
             s::SetExperience {
                 bar: 0.5,
@@ -689,5 +718,14 @@ fn priority_flags_match_vanilla() {
             mc_protocol::PacketSet::has_priority(&expected_serverbound(case.name))
         };
         assert_eq!(priority, prioritised.contains(&case.name), "{}", case.name);
+    }
+}
+
+fn wire_stack(item_id: i16, count: i8, damage: i16) -> mc_protocol::types::ItemStackWire {
+    mc_protocol::types::ItemStackWire {
+        item_id,
+        count,
+        damage,
+        tag: None,
     }
 }

@@ -25,6 +25,7 @@ use crate::player::Player;
 use crate::properties::ServerProperties;
 use crate::world::World;
 use mc_storage::{ProfileCache, WorldInfo};
+use mc_world::ItemRegistry;
 
 /// Tick period.
 pub const TICK_MILLIS: u64 = 50;
@@ -126,6 +127,8 @@ pub struct Server {
     player_ping_index: usize,
     last_status_refresh: Option<Instant>,
     rand: JavaRandom,
+    /// `Item.itemRegistry`.
+    items: ItemRegistry,
     /// Player positions handed to the world tick, reused between ticks.
     positions: Vec<(f64, f64, f64)>,
     storage: Storage,
@@ -204,6 +207,7 @@ impl Server {
             player_ping_index: 0,
             last_status_refresh: None,
             rand: JavaRandom::new_unseeded(),
+            items: ItemRegistry::vanilla(),
             positions: Vec::new(),
             storage,
         }
@@ -301,7 +305,9 @@ impl Server {
         self.world.tick_chunks(&positions, self.view_radius);
         self.positions = positions;
         self.world.poll_compressed();
+        // EntityPlayerMP.onUpdate: inventory changes, then chunks.
         for player in &mut self.players {
+            player.sync_inventory_window(&self.items);
             player.send_chunks(&mut self.world);
         }
         // NetworkSystem.networkTick: logins, queued packets, keep-alives.
@@ -415,16 +421,19 @@ impl Server {
                 Some((p.yaw, p.pitch)),
                 p.on_ground,
             ),
+            PlayServerbound::HeldItemChange(p) => player.handle_held_item_change(p.slot),
+            PlayServerbound::CreativeInventoryAction(p) => {
+                player.handle_creative_action(&p, &self.items);
+            }
             // The remaining play handlers (chat, digging, placement,
-            // inventory, settings, plugin channels, ...) are Stage B9 items
-            // and need mc-world/mc-storage; Phase A accepts and drops them.
+            // window clicks, settings, plugin channels, ...) are later
+            // items; they are accepted and dropped.
             _ => {}
         }
     }
 
     /// `EntityPlayerMP` construction + `initializeConnectionToPlayer` +
-    /// `playerLoggedIn` (no statistics, scoreboard, inventory sync or entity
-    /// tracking yet).
+    /// `playerLoggedIn` (no statistics, scoreboard or entity tracking yet).
     fn join(&mut self, session: NewPlayerSession) {
         // createPlayerForUser: a second login with the same id kicks the
         // first. The old session is saved and removed right away so the new
@@ -484,7 +493,7 @@ impl Server {
             .id
             .and_then(|id| self.storage.worker.read_player(id))
         {
-            player.load_nbt(&saved, self.game_type);
+            player.load_nbt(&saved, self.game_type, &self.items);
         }
         let pos = player.pos;
         // PlayerProfileCache: remember the profile, detect a name change.
@@ -526,7 +535,9 @@ impl Server {
             z: sz,
         });
         c.send(player.abilities());
-        c.send(clientbound::HeldItemChange { slot: 0 });
+        c.send(clientbound::HeldItemChange {
+            slot: player.inventory.current_item as i8,
+        });
         self.last_status_refresh = None;
 
         // sendChatMsg runs before playerLoggedIn adds the newcomer to the list,
@@ -565,6 +576,8 @@ impl Server {
             self.world.world_time,
             self.world.do_daylight_cycle,
         ));
+        // addSelfToInternalCraftingInventory.
+        player.send_inventory_window(&self.items);
     }
 
     /// `NetHandlerPlayServer.onDisconnect` + `playerLoggedOut`.

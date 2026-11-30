@@ -1,14 +1,15 @@
 //! `EntityPlayerMP.readFromNBT` / `writeToNBT` for the state Phase A models.
 //!
-//! Loading reads position, rotation, health, food, experience, game mode
-//! and flight. Saving starts from the previously loaded compound so that
-//! everything this server does not simulate yet (inventory, attributes,
+//! Loading reads position, rotation, health, food, experience, game mode,
+//! flight and the inventory. Saving starts from the previously loaded compound so that
+//! everything this server does not simulate yet (attributes,
 //! potion effects, bed spawn, ender chest, riding) survives a round trip
 //! unchanged, overwrites the keys it owns, and fills any missing vanilla
 //! key with the value a new `EntityPlayerMP` would write.
 
 use mc_core::nbt::{NbtCompound, NbtList, Tag, tag_id};
 use mc_protocol::types::GameType;
+use mc_world::ItemRegistry;
 
 use crate::player::Player;
 
@@ -34,7 +35,12 @@ impl Player {
     ///
     /// `default_game_type` is the world's game mode, used when the file has
     /// none or `NOT_SET` (`ItemInWorldManager.initializeGameType`).
-    pub fn load_nbt(&mut self, nbt: &NbtCompound, default_game_type: GameType) -> LoadedState {
+    pub fn load_nbt(
+        &mut self,
+        nbt: &NbtCompound,
+        default_game_type: GameType,
+        items: &ItemRegistry,
+    ) -> LoadedState {
         let pos_list = nbt.get_list("Pos", tag_id::DOUBLE);
         let pos = (pos_list.len() == 3)
             .then(|| {
@@ -89,6 +95,8 @@ impl Player {
         if let Ok(abilities) = nbt.get_compound("abilities") {
             self.flying = abilities.get_bool("flying");
         }
+        // EntityPlayer: Inventory + SelectedItemSlot.
+        self.inventory.read_player_nbt(nbt, items);
         self.saved = Some(nbt.clone());
         if let Some(p) = pos {
             self.pos = p;
@@ -156,6 +164,7 @@ impl Player {
         c.set_float("XpP", self.experience_bar);
         c.set_int("XpLevel", self.experience_level);
         c.set_int("XpTotal", self.experience_total);
+        self.inventory.write_player_nbt(&mut c);
         c.set_int("foodLevel", self.food);
         c.set_float("foodSaturationLevel", self.saturation);
 

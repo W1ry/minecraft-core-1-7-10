@@ -117,10 +117,11 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 
 ### Stage B2: `mc-protocol` (Full — `[[04_Modules/Protocol_and_Codec]]`)
 - [x] Implement `PacketBuffer` `ItemStack` wire codec (`ItemStackWire`) — done in Stage A2
-- [ ] Apply the `isDamageable() || getShareTag()` tag filter when building `ItemStackWire` from world items (needs the `mc-world` item registry)
+- [x] Apply the `isDamageable() || getShareTag()` tag filter when building `ItemStackWire` from world items (`ItemStack::to_wire` with the extracted item registry)
 - [ ] Implement the `DataWatcher` wire codec
 - [x] Implement Play `C07..C14`, `C16` and `S02` — done in Stage A2
-- [ ] Implement remaining Play `S04`, `S06..S07`, `S09..S20`, `S22..S25`, `S27..S37`, `S3A..S3E` packets (all 99 wire packets complete)
+- [x] Implement `S2FSetSlot` and `S30WindowItems` (byte-exact golden cases in `McProtocolGolden`, including a negative stack size)
+- [ ] Implement remaining Play `S04`, `S06..S07`, `S09..S20`, `S22..S25`, `S27..S2E`, `S31..S37`, `S3A..S3E` packets (all 99 wire packets complete)
 - [ ] Pass all `mc-protocol` golden tests from [[05_Testing_and_Verification]]
 
 ### Stage B3: `mc-storage` (`[[04_Modules/Storage_and_Anvil]]`)
@@ -215,7 +216,12 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
     - **Open ids.** Unregistered ids read as air (the defaulted registry), and mods can register further ids up to 4095.
 - [ ] Implement block behaviours (`dyn BlockBehavior` per Java class: placement orientation, updates, drops, collision shapes), `BlockFire` flammability, `Items` `256..=2267`, `StatList`, `Dispenser` behaviors
 - [ ] Port `Material`, core solid/transparent/gravity/crop/fluid blocks, `TileEntity*` (`20` vanilla IDs + NBT), redstone wire/repeaters/comparators/pistons, TNT
-- [ ] Port `Item*`, `CraftingManager`, `FurnaceRecipes`, `Enchantment*`, `Potion*` / `PotionHelper`, and `28` `Container*` / `Slot*` inventories
+- [x] Item registry and the player inventory: `mc-world::item` (`ItemRegistry`, `ItemStack` NBT/wire rules) from `McWorldItems.java` (315 items, block item forms included), `mc-world::inventory` (`InventoryPlayer` NBT, `ContainerPlayer` layout, `detectAndSendChanges` cache)
+  - *Notes:*
+    - **Golden:** `McWorldInventoryGolden.java` runs the real `InventoryPlayer`/`ContainerPlayer` (on an `EntityPlayer` in an in-memory `World`). It checks NBT edge cases (unknown and item-less ids, negative damage, zero/negative counts, slots 36..99 and 104+, duplicates, non-compound `tag`, out-of-range `SelectedItemSlot`), the 45-slot layout, and the S30/S2F a listener receives at login and after edits. The test lives in `mc-server/tests/inventory_golden` because it needs the protocol codecs (the crate DAG forbids `mc-world -> mc-protocol`).
+    - **Crafting grid not modelled:** slots 0..=4 of the window always read empty, because `CraftingManager` is not ported.
+- [ ] Port `CraftingManager` and the `ContainerPlayer` 2x2 crafting grid/result (`onCraftMatrixChanged`, `SlotCrafting`, dropping the grid on close)
+- [ ] Port the other `Item*` behaviours, `FurnaceRecipes`, `Enchantment*`, `Potion*` / `PotionHelper`, and the remaining `27` `Container*` / `Slot*` inventories (`C0E` window clicks, `C0D` close, `C0F` transactions, `S2D`/`S2E`/`S31`/`S32`)
 - [ ] Port `BiomeGen*` (`0..=39` + mutated `+128`), `21` `GenLayer*` layers, `NoiseGenerator*`, `ChunkProviderGenerate` / `Hell` / `End` / `Flat`, carvers, and `MapGenStructure*`
 - [ ] Port `Entity` / `EntityLivingBase` / `EntityPlayer`, `DataWatcher` fields, `EntityAITasks`, `PathNavigate`, `DamageSource`, `FoodStats`, `EntityTracker` rules
 - [x] Port `Chunk` storage: sections, biomes, `generateHeightMap`, `generateSkylightMap` (vertical pass), `getPrecipitationHeight`, `getTopSolidOrLiquidBlock`; superflat `FlatGeneratorInfo` / `ChunkProviderFlat.provideChunk` including the vanilla `yBase` quirk; and `createSpawnPosition` for superflat (same spawn as vanilla for a given seed, with the 1000-step walk)
@@ -232,6 +238,14 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 ### Stage B6: `mc-server` (Full — `[[04_Modules/Server_Runtime_and_Modding]]`)
 - [ ] Implement `eula.txt` check, `server-icon.png` (`64x64`), `WorldServer` (dim `0, -1, 1`), `ChunkProviderServer` (`unloadQueuedChunks` cap `100`), `WorldManager`, `Teleporter`
 - [ ] Implement full `ServerConfigurationManager`, `PlayerManager` (spiral loader, 5 chunks/tick bulk send, 1/2-63/64+ block batching), `ItemInWorldManager`
+- [x] Handle `C09HeldItemChange` (hotbar range check + warning) and `C10CreativeInventoryAction` (creative only; vanilla slot/size/item checks; `itemDropThreshold` +20 per drop, decays by 1 per network tick); login sends `S09` with the saved selection, then `S30` + cursor `S2F` + changed slots (`addSelfToInternalCraftingInventory`); `detectAndSendChanges` runs every tick before chunk sending; `Inventory`/`SelectedItemSlot` load from and save to `playerdata`
+  - *Notes:*
+    - **Deviations:**
+      - A creative drop (`slot < 0`) passes vanilla's checks and counts against the spam threshold, but the stack is discarded. Item entities (`EntityItem`) are not ported.
+      - A creative action into the crafting grid (slots 1..=4) is refused and the slot is re-sent empty. Vanilla stores the item and computes a recipe. A vanilla client never sends this, because the creative screen hides the grid.
+      - `markPlayerActive` has no effect yet: there is no idle kick.
+      - Equipment is not broadcast (`S04`), because other players are not tracked yet.
+    - **Tests:** an e2e test covers creative placement echo, rejected stacks, C09, relog and the saved file.
 - [ ] Implement full `NetHandlerPlayServer` (all 24 `C*` packets, stance/speed/fly/reach anti-cheat, transaction resync, `MC|*` handlers) & `RConConsoleSource`
 - [ ] Implement `CommandHandler`, `PlayerSelector` (`@p/@a/@r`), and all vanilla server commands
 - [ ] Run full E2E integration test with an unmodified **Minecraft 1.7.10** client (`protocol = 5`) across gameplay, persistence, and mod hook smoke tests!

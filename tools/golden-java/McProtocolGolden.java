@@ -344,6 +344,10 @@ public class McProtocolGolden {
         packet("s09_held_item", P, true, new S09PacketHeldItemChange(3));
         packet("s1f_experience", P, true, new S1FPacketSetExperience(0.5F, 1234, 17));
         packet("s08_pos_look", P, true, new S08PacketPlayerPosLook(0.5, 64.0 + (double) 1.62F, 0.5, 0.0F, 0.0F, false));
+        packet("s2f_set_slot_empty", P, true, new S2FPacketSetSlot(-1, -1, null));
+        packet("s2f_set_slot", P, true, new S2FPacketSetSlot(0, 36, new ItemStack(Blocks.stone, 64, 0)));
+        packet("s30_window_items", P, true, new S30PacketWindowItems(0, Arrays.asList(
+            null, new ItemStack(Items.diamond_sword, 1, 12), null, new ItemStack(Blocks.wool, 3, 14), new ItemStack(Items.apple, -2, 0))));
         packet("s38_player_list", P, true, new S38PacketPlayerListItem("Notch", true, 42));
         S39PacketPlayerAbilities sab = new S39PacketPlayerAbilities();
         sab.setInvulnerable(true);

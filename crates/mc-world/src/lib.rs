@@ -9,9 +9,13 @@
 
 pub mod block;
 pub mod chunk;
+pub mod inventory;
+pub mod item;
 pub mod light;
 pub mod worldgen;
 
 pub use block::{BlockFastProps, BlockRegistry};
 pub use chunk::Chunk;
+pub use inventory::{PlayerInventory, PlayerWindow};
+pub use item::{ItemRegistry, ItemStack};
 pub use light::{ChunkMap, LightQueue, LightType, Lighting};

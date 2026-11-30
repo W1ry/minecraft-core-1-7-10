@@ -7,7 +7,7 @@ use crate::buffer::{PacketReader, PacketWrite};
 use crate::chunk::{self, ExtractedChunk, MAX_CHUNK_PAYLOAD};
 use crate::error::ProtocolError;
 use crate::packets::{PacketBody, chat_json};
-use crate::types::{Difficulty, GameType, canonical_world_type};
+use crate::types::{Difficulty, GameType, ItemStackWire, canonical_world_type};
 
 /// `S00PacketKeepAlive`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +210,73 @@ impl PacketBody for HeldItemChange {
 
     fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
         w.put_i8(self.slot);
+        Ok(())
+    }
+}
+
+/// `S2FPacketSetSlot`: one slot of a window (`-1`/`-1` = the stack held by
+/// the cursor).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetSlot {
+    /// Window id (`writeByte`; 0 = player inventory, -1 = cursor).
+    pub window_id: i8,
+    /// Slot index in the window.
+    pub slot: i16,
+    /// New contents.
+    pub stack: Option<ItemStackWire>,
+}
+
+impl PacketBody for SetSlot {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            window_id: r.read_i8()?,
+            slot: r.read_i16()?,
+            stack: ItemStackWire::read(r)?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i8(self.window_id);
+        w.put_i16(self.slot);
+        ItemStackWire::write(self.stack.as_ref(), w)
+    }
+}
+
+/// `S30PacketWindowItems`: every slot of a window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowItems {
+    /// Window id (`writeByte`, read back unsigned).
+    pub window_id: u8,
+    /// Slot contents in window order.
+    pub stacks: Vec<Option<ItemStackWire>>,
+}
+
+impl PacketBody for WindowItems {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let window_id = r.read_u8()?;
+        let count = r.read_i16()?;
+        // `new ItemStack[count]` throws for a negative count.
+        let count =
+            usize::try_from(count).map_err(|_| ProtocolError::NegativeLength(i32::from(count)))?;
+        let mut stacks = Vec::with_capacity(count.min(r.remaining()));
+        for _ in 0..count {
+            stacks.push(ItemStackWire::read(r)?);
+        }
+        Ok(Self { window_id, stacks })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_u8(self.window_id);
+        let count =
+            i16::try_from(self.stacks.len()).map_err(|_| ProtocolError::LengthOverflow {
+                what: "window items",
+                len: self.stacks.len(),
+                max: i16::MAX as usize,
+            })?;
+        w.put_i16(count);
+        for s in &self.stacks {
+            ItemStackWire::write(s.as_ref(), w)?;
+        }
         Ok(())
     }
 }

@@ -9,6 +9,7 @@
 
 pub mod chunk_io;
 pub mod favicon;
+pub mod inventory;
 pub mod lists;
 pub mod persistence;
 pub mod player;

@@ -108,6 +108,8 @@ packet_group! {
         0x1F => SetExperience(clientbound::SetExperience),
         0x21 => ChunkData(clientbound::ChunkData),
         0x26 => MapChunkBulk(clientbound::MapChunkBulk),
+        0x2F => SetSlot(clientbound::SetSlot),
+        0x30 => WindowItems(clientbound::WindowItems),
         0x38 => PlayerListItem(clientbound::PlayerListItem),
         0x39 => PlayerAbilities(PlayerAbilities),
         0x3F => CustomPayload(clientbound::CustomPayload),

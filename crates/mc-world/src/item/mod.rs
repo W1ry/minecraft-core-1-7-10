@@ -1,0 +1,145 @@
+//! Items: the item registry (`Item.itemRegistry`, item forms of blocks
+//! included) and [`ItemStack`].
+//!
+//! The vanilla table is extracted from the Java objects by
+//! `tools/golden-java/McWorldItems.java`. Mods add items with
+//! [`ItemRegistry::register`]; nothing matches on closed item enums.
+
+pub mod stack;
+#[rustfmt::skip]
+pub mod vanilla;
+
+use mc_core::registry::{NamespacedRegistry, RegistryError};
+
+pub use stack::ItemStack;
+
+/// One registered item as extracted from the Java objects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VanillaItem {
+    /// Numeric id.
+    pub id: u16,
+    /// Registry name (`minecraft:stone`).
+    pub name: &'static str,
+    /// `getUnlocalizedName()`.
+    pub unlocalized: &'static str,
+    /// Java class (`ItemSword`): which behaviour implementation applies.
+    pub class: &'static str,
+    /// `getItemStackLimit()`.
+    pub max_stack_size: i32,
+    /// `getMaxDurability()` (`maxDamage`).
+    pub max_damage: i32,
+    /// `getHasSubtypes()`.
+    pub has_subtypes: bool,
+    /// `isDamageable()`: `maxDamage > 0 && !hasSubtypes`.
+    pub damageable: bool,
+    /// `getShareTag()`: the stack's tag is sent to clients.
+    pub share_tag: bool,
+    /// For an `ItemBlock`, the block it places.
+    pub block: Option<u16>,
+    /// For an `ItemArmor`, `armorType` (0 = helmet .. 3 = boots).
+    pub armor_type: Option<u8>,
+    /// `getContainerItem()` (what stays in the crafting grid).
+    pub container_item: Option<u16>,
+    /// Behaviour hooks the Java class overrides (`onItemUse`, ...).
+    pub overrides: &'static [&'static str],
+}
+
+impl VanillaItem {
+    /// Whether the Java class overrides `hook`.
+    #[must_use]
+    pub fn overrides(&self, hook: &str) -> bool {
+        self.overrides.contains(&hook)
+    }
+}
+
+/// The item registry (`RegistryNamespaced`: unknown ids resolve to nothing).
+#[derive(Debug, Clone, Default)]
+pub struct ItemRegistry {
+    registry: NamespacedRegistry<VanillaItem>,
+}
+
+impl ItemRegistry {
+    /// An empty registry.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// `Item.registerItems()`: every vanilla item.
+    #[must_use]
+    pub fn vanilla() -> Self {
+        let mut reg = Self::empty();
+        for item in vanilla::ITEMS {
+            reg.register(item.clone())
+                .expect("the extracted vanilla table is consistent");
+        }
+        reg
+    }
+
+    /// Registers an item at `item.id` (vanilla or mod).
+    pub fn register(&mut self, item: VanillaItem) -> Result<(), RegistryError> {
+        let name = item.name;
+        self.registry.register(u32::from(item.id), name, item)
+    }
+
+    /// `Item.getItemById(id)`; `None` for an unregistered (or negative) id.
+    #[must_use]
+    pub fn get(&self, id: i32) -> Option<&VanillaItem> {
+        u32::try_from(id)
+            .ok()
+            .and_then(|id| self.registry.get_exact(id))
+    }
+
+    /// The id registered under `name` (`minecraft:` is implied).
+    #[must_use]
+    pub fn id_of(&self, name: &str) -> Option<u16> {
+        self.registry
+            .id_of(name)
+            .and_then(|id| u16::try_from(id).ok())
+    }
+
+    /// Every registered item, by id.
+    pub fn iter(&self) -> impl Iterator<Item = &VanillaItem> {
+        self.registry.iter().map(|(_, _, item)| item)
+    }
+
+    /// Number of registered items.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.registry.len()
+    }
+
+    /// No items registered.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.registry.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vanilla_table() {
+        let items = ItemRegistry::vanilla();
+        assert_eq!(items.len(), 315);
+        let stone = items.get(1).unwrap();
+        assert_eq!((stone.name, stone.block), ("minecraft:stone", Some(1)));
+        assert!(items.get(26).is_none(), "the bed block has no item form");
+        assert!(items.get(0).is_none(), "air has no item");
+        assert!(items.get(-1).is_none());
+        let sword = items.get(276).unwrap();
+        assert_eq!(
+            (sword.max_stack_size, sword.max_damage, sword.damageable),
+            (1, 1561, true)
+        );
+        assert_eq!(items.get(298).unwrap().armor_type, Some(0));
+        assert_eq!(items.id_of("diamond_sword"), Some(276));
+        assert_eq!(
+            items.get(326).unwrap().container_item,
+            Some(325),
+            "water bucket leaves a bucket"
+        );
+    }
+}

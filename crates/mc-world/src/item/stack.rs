@@ -1,0 +1,150 @@
+//! `ItemStack`: an item id, a count, a damage/metadata value and an
+//! optional tag, with the NBT and wire conversions vanilla uses.
+
+use mc_core::nbt::{NbtCompound, Tag, tag_id};
+
+use super::ItemRegistry;
+
+/// A stack of items. Equality is `ItemStack.areItemStacksEqual`: item,
+/// size, damage and tag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemStack {
+    /// Item id (a registered item).
+    pub item: u16,
+    /// `stackSize` (a Java `int`; NBT and the wire keep its low byte).
+    pub size: i32,
+    damage: i32,
+    /// `stackTagCompound`.
+    pub tag: Option<NbtCompound>,
+}
+
+/// The fields of a stack as `writeItemStackToBuffer` sends them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WireStack {
+    /// Item id.
+    pub item_id: i16,
+    /// `(byte) stackSize`.
+    pub count: i8,
+    /// `(short) damage`.
+    pub damage: i16,
+    /// The tag when the item shares it.
+    pub tag: Option<NbtCompound>,
+}
+
+impl ItemStack {
+    /// `new ItemStack(item, size, damage)`: a negative damage becomes 0.
+    #[must_use]
+    pub fn new(item: u16, size: i32, damage: i32) -> Self {
+        Self {
+            item,
+            size,
+            damage: damage.max(0),
+            tag: None,
+        }
+    }
+
+    /// `getItemDamage()` / `getMetadata()`.
+    #[must_use]
+    pub fn damage(&self) -> i32 {
+        self.damage
+    }
+
+    /// `setItemDamage`, with the constructor's clamp.
+    pub fn set_damage(&mut self, damage: i32) {
+        self.damage = damage.max(0);
+    }
+
+    /// `ItemStack.loadItemStackFromNBT`: `None` when `id` is not a
+    /// registered item. `Count` is read as a signed byte and kept as is.
+    #[must_use]
+    pub fn read_nbt(nbt: &NbtCompound, items: &ItemRegistry) -> Option<Self> {
+        let item = items.get(i32::from(nbt.get_short("id")))?;
+        let mut stack = Self::new(
+            item.id,
+            i32::from(nbt.get_byte("Count")),
+            i32::from(nbt.get_short("Damage")),
+        );
+        if nbt.has_key_of_type("tag", tag_id::COMPOUND) {
+            stack.tag = nbt.get_compound("tag").ok().cloned();
+        }
+        Some(stack)
+    }
+
+    /// `writeToNBT`: `id`, `Count`, `Damage` and `tag` (Java narrowing
+    /// casts).
+    pub fn write_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.set_short("id", self.item as i16);
+        nbt.set_byte("Count", self.size as i8);
+        nbt.set_short("Damage", self.damage as i16);
+        if let Some(tag) = &self.tag {
+            nbt.insert("tag", Tag::Compound(tag.clone()));
+        }
+    }
+
+    /// `writeItemStackToBuffer`: the tag goes along when the item is
+    /// damageable or shares its tag (every vanilla item does).
+    #[must_use]
+    pub fn to_wire(&self, items: &ItemRegistry) -> WireStack {
+        let share = items
+            .get(i32::from(self.item))
+            .is_none_or(|i| i.damageable || i.share_tag);
+        WireStack {
+            item_id: self.item as i16,
+            count: self.size as i8,
+            damage: self.damage as i16,
+            tag: if share { self.tag.clone() } else { None },
+        }
+    }
+
+    /// `readItemStackFromBuffer`: `None` when the item id is not registered
+    /// (vanilla builds a stack with a null item that every handler rejects).
+    #[must_use]
+    pub fn from_wire(
+        item_id: i16,
+        count: i8,
+        damage: i16,
+        tag: Option<NbtCompound>,
+        items: &ItemRegistry,
+    ) -> Option<Self> {
+        let item = items.get(i32::from(item_id))?;
+        let mut stack = Self::new(item.id, i32::from(count), i32::from(damage));
+        stack.tag = tag;
+        Some(stack)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nbt_round_trip_and_clamps() {
+        let items = ItemRegistry::vanilla();
+        let mut nbt = NbtCompound::new();
+        nbt.set_short("id", 276);
+        nbt.set_byte("Count", -3);
+        nbt.set_short("Damage", -7);
+        nbt.set_int("tag", 5); // not a compound: ignored
+        let stack = ItemStack::read_nbt(&nbt, &items).unwrap();
+        assert_eq!((stack.item, stack.size, stack.damage()), (276, -3, 0));
+        assert!(stack.tag.is_none());
+
+        let mut out = NbtCompound::new();
+        let mut tagged = ItemStack::new(1, 300, 70_000);
+        tagged.tag = Some(NbtCompound::new());
+        tagged.write_nbt(&mut out);
+        assert_eq!(out.get_byte("Count"), 300_i32 as i8);
+        assert_eq!(out.get_short("Damage"), 70_000_i32 as i16);
+        assert!(out.has_key_of_type("tag", tag_id::COMPOUND));
+
+        nbt.set_short("id", 26);
+        assert!(ItemStack::read_nbt(&nbt, &items).is_none(), "no item form");
+        assert!(ItemStack::from_wire(5000, 1, 0, None, &items).is_none());
+        assert_eq!(
+            ItemStack::from_wire(1, 1, -1, None, &items)
+                .unwrap()
+                .damage(),
+            0
+        );
+    }
+}

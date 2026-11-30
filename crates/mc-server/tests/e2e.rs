@@ -248,6 +248,15 @@ async fn vanilla_client_session() {
         steve.recv_play().await,
         PlayClientbound::TimeUpdate(_)
     ));
+    // addSelfToInternalCraftingInventory: the window, then the cursor.
+    assert!(matches!(
+        steve.recv_play().await,
+        PlayClientbound::WindowItems(w) if w.window_id == 0 && w.stacks.len() == 45
+    ));
+    assert!(matches!(
+        steve.recv_play().await,
+        PlayClientbound::SetSlot(s) if s.window_id == -1 && s.slot == -1
+    ));
 
     // Spawn chunks: 7x7 for view distance 3, centre first, each a flat column.
     let centre = ((spawn.x as i32) >> 4, (spawn.z as i32) >> 4);
@@ -759,5 +768,115 @@ async fn bans_whitelist_ops_and_usercache() {
         "most recent first: {cache}"
     );
     assert!(cache.contains("Alex") && cache.contains("Admin") && !cache.contains("OldSteve"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn creative_inventory_is_synced_and_saved() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-inv-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let stone = |count| ItemStackWire {
+        item_id: 1,
+        count,
+        damage: 0,
+        tag: None,
+    };
+
+    let mut c = Client::login(addr, "Steve").await;
+    // Login sync: an empty window and the cursor.
+    let items = loop {
+        if let PlayClientbound::WindowItems(w) = c.recv_play().await {
+            break w;
+        }
+    };
+    assert_eq!(items.window_id, 0);
+    assert_eq!(items.stacks.len(), 45);
+    assert!(items.stacks.iter().all(Option::is_none));
+    assert!(matches!(
+        c.recv_play().await,
+        PlayClientbound::SetSlot(s) if s.window_id == -1 && s.slot == -1 && s.stack.is_none()
+    ));
+
+    // Creative placement in the hotbar is echoed by detectAndSendChanges;
+    // an oversized stack and an unknown item are ignored.
+    c.play(serverbound::CreativeInventoryAction {
+        slot: 40,
+        stack: Some(stone(65)),
+    })
+    .await;
+    c.play(serverbound::CreativeInventoryAction {
+        slot: 41,
+        stack: Some(ItemStackWire {
+            item_id: 5000,
+            count: 1,
+            damage: 0,
+            tag: None,
+        }),
+    })
+    .await;
+    c.play(serverbound::CreativeInventoryAction {
+        slot: 36,
+        stack: Some(stone(64)),
+    })
+    .await;
+    c.play(serverbound::HeldItemChange { slot: 4 }).await;
+    c.play(serverbound::HeldItemChange { slot: 9 }).await;
+    loop {
+        match c.recv_event().await {
+            PlayClientbound::SetSlot(s) => {
+                assert_eq!((s.window_id, s.slot, s.stack), (0, 36, Some(stone(64))));
+                break;
+            }
+            PlayClientbound::UpdateHealth(_) | PlayClientbound::SetExperience(_) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Relog: the selection and the stack come back from playerdata.
+    let mut c = Client::login(addr, "Steve").await;
+    let held = loop {
+        if let PlayClientbound::HeldItemChange(h) = c.recv_play().await {
+            break h;
+        }
+    };
+    assert_eq!(held.slot, 4);
+    let items = loop {
+        if let PlayClientbound::WindowItems(w) = c.recv_play().await {
+            break w;
+        }
+    };
+    assert_eq!(items.stacks[36], Some(stone(64)));
+    assert_eq!(items.stacks.iter().flatten().count(), 1);
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    server.stop().await;
+
+    let id = mc_core::util::offline_player_uuid("Steve");
+    let path = dir
+        .join("world")
+        .join("playerdata")
+        .join(format!("{}.dat", id.hyphenated()));
+    let data = mc_core::nbt::read_compressed(std::fs::File::open(&path).unwrap()).unwrap();
+    let inventory = data.get_list("Inventory", mc_core::nbt::tag_id::COMPOUND);
+    assert_eq!(inventory.len(), 1);
+    let entry = inventory.get_compound_at(0);
+    assert_eq!(
+        (
+            entry.get_byte("Slot"),
+            entry.get_short("id"),
+            entry.get_byte("Count")
+        ),
+        (0, 1, 64)
+    );
+    assert_eq!(data.get_int("SelectedItemSlot"), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -6,6 +6,7 @@ use mc_core::chat::ChatComponent;
 use mc_network::{InboundEvent, PlayConnection};
 use mc_protocol::packets::play::{PlayerAbilities, clientbound};
 use mc_protocol::types::GameType;
+use mc_world::{PlayerInventory, PlayerWindow};
 use rustc_hash::FxHashSet;
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -110,8 +111,14 @@ pub struct Player {
     pub(crate) experience_bar: f32,
     /// `PlayerCapabilities.isFlying`.
     pub(crate) flying: bool,
+    /// `InventoryPlayer`.
+    pub inventory: PlayerInventory,
+    /// `inventoryContainer` as last sent to the client.
+    pub(crate) window: PlayerWindow,
+    /// `NetHandlerPlayServer.itemDropThreshold`: creative drop spam guard.
+    pub(crate) item_drop_threshold: i32,
     /// The player file as last loaded or saved; keys this server does not
-    /// model yet (inventory, effects, ender chest, ...) are written back
+    /// model yet (effects, ender chest, attributes, ...) are written back
     /// unchanged.
     pub(crate) saved: Option<mc_core::nbt::NbtCompound>,
     sent: SentStats,
@@ -169,6 +176,9 @@ impl Player {
             experience_level: 0,
             experience_bar: 0.0,
             flying: false,
+            inventory: PlayerInventory::default(),
+            window: PlayerWindow::default(),
+            item_drop_threshold: 0,
             saved: None,
             sent: SentStats {
                 health: -1.0e8,
@@ -241,6 +251,9 @@ impl Player {
             ka.last_sent_millis = nano_millis();
             ka.key = ka.last_sent_millis as i32;
             self.connection.send(clientbound::KeepAlive { key: ka.key });
+        }
+        if self.item_drop_threshold > 0 {
+            self.item_drop_threshold -= 1;
         }
     }
 
