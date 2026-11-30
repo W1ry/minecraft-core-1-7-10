@@ -234,6 +234,30 @@ impl Server {
             self.broadcast(packet);
         }
         self.refresh_status();
+        if self.tick_counter % 20 == 0 {
+            self.unload_unwatched_chunks();
+        }
+    }
+
+    /// `ChunkProviderServer.unloadQueuedChunks`: drop up to 100 columns per
+    /// pass that no player watches, keeping the spawn area loaded.
+    fn unload_unwatched_chunks(&mut self) {
+        let (sx, _, sz) = self.world.spawn;
+        let watched: rustc_hash::FxHashSet<_> = self
+            .players
+            .iter()
+            .flat_map(|p| p.watching.iter().copied())
+            .collect();
+        // dropChunk: the overworld keeps chunks whose centre is within 128
+        // blocks of the spawn point.
+        let near_spawn = |x: i32, z: i32| {
+            let dx = x * 16 + 8 - sx;
+            let dz = z * 16 + 8 - sz;
+            (-128..=128).contains(&dx) && (-128..=128).contains(&dz)
+        };
+        self.world.unload_where(100, |(x, z)| {
+            !watched.contains(&(x, z)) && !near_spawn(x, z)
+        });
     }
 
     fn network_tick(&mut self) {
@@ -251,6 +275,7 @@ impl Server {
                     }
                 };
                 match event {
+                    InboundEvent::Packet(_) if self.players[i].kicked => {}
                     InboundEvent::Packet(packet) => self.handle_packet(i, packet),
                     InboundEvent::Disconnected(reason) => {
                         self.players[i].disconnected = Some(reason);
@@ -310,10 +335,23 @@ impl Server {
     /// scoreboard, inventory or entity tracking yet).
     fn join(&mut self, session: NewPlayerSession) {
         // createPlayerForUser: a second login with the same id kicks the first.
-        for p in &self.players {
+        for p in &mut self.players {
             if p.profile.id == session.profile.id {
                 p.kick("You logged in from another location");
             }
+        }
+        // allowUserToConnect runs on the tick thread in vanilla; logins
+        // admitted concurrently by the network tasks are re-checked here.
+        let online = self.players.iter().filter(|p| !p.kicked).count();
+        if online >= usize::try_from(self.props.max_players).unwrap_or(0) {
+            info!(
+                "Disconnecting {}: The server is full!",
+                session.profile.name
+            );
+            session
+                .connection
+                .disconnect(ChatComponent::text("The server is full!"));
+            return;
         }
 
         // EntityPlayerMP constructor: spawn fuzz outside adventure mode.
@@ -469,7 +507,7 @@ impl Server {
     pub fn stop(&mut self) -> Vec<mc_network::PlayConnection> {
         self.players
             .drain(..)
-            .map(|p| {
+            .map(|mut p| {
                 p.kick("Server closed");
                 p.connection
             })

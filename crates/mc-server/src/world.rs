@@ -243,6 +243,21 @@ impl FlatWorld {
         }
     }
 
+    /// Unloads at most `limit` columns matching `unload` (no saving in
+    /// Phase A; the flat generator recreates them identically).
+    pub fn unload_where(&mut self, limit: usize, mut unload: impl FnMut(ChunkPos) -> bool) {
+        let victims: Vec<ChunkPos> = self
+            .columns
+            .keys()
+            .copied()
+            .filter(|&p| unload(p))
+            .take(limit)
+            .collect();
+        for pos in victims {
+            self.columns.remove(&pos);
+        }
+    }
+
     /// Number of generated columns.
     #[must_use]
     pub fn loaded_columns(&self) -> usize {
@@ -304,6 +319,23 @@ mod tests {
         );
         let c = wait_ready(&mut world, (0, 0));
         assert_eq!(c.compressed, a.compressed);
+    }
+
+    #[test]
+    fn unload_is_bounded_and_selective() {
+        let mut world = FlatWorld::new();
+        for x in 0..10 {
+            let _ = world.payload((x, 0));
+        }
+        world.unload_where(3, |(x, _)| x >= 5);
+        assert_eq!(world.loaded_columns(), 7);
+        world.unload_where(100, |(x, _)| x >= 5);
+        assert_eq!(world.loaded_columns(), 5);
+        assert!(world.columns.keys().all(|&(x, _)| x < 5));
+        // A late compression result for an unloaded column is ignored.
+        std::thread::sleep(Duration::from_millis(50));
+        world.poll_compressed();
+        assert_eq!(world.loaded_columns(), 5);
     }
 
     #[test]

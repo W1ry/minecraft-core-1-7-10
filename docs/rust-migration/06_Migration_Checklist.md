@@ -81,9 +81,26 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
     - **Other changes.** `GameProfile`/`ProfileProperty` were added to `mc-core`, because `mc-storage` (`usercache.json`) needs them too.
 
 ### Stage A4: `mc-server` (MVP — Live Client Spawn & Walk)
-- [ ] Implement minimal `server.properties` loader, CLI flags, `SIGINT`/`SIGTERM` shutdown, and `MinecraftServer` 20 TPS tick loop
-- [ ] Implement hardcoded flat chunk generator (`S21`/`S26` bedrock + dirt + grass) and minimal `NetHandlerPlayServer` (KeepAlive, `C03..C06` position tracking, `S08` eye-height `y + 1.62`, disconnect)
-- [ ] **MVP Milestone E2E Check:** Connect an unmodified vanilla **Minecraft 1.7.10** client (`protocol = 5`), verify Server List Ping, Login (offline & online mode), spawn onto the flat chunk, and walk around cleanly!
+- [x] Implement minimal `server.properties` loader, CLI flags, `SIGINT`/`SIGTERM` shutdown, and `MinecraftServer` 20 TPS tick loop
+- [x] Implement hardcoded flat chunk generator (`S21`/`S26` bedrock + dirt + grass) and minimal `NetHandlerPlayServer` (KeepAlive, `C03..C06` position tracking, `S08` eye-height `y + 1.62`, disconnect)
+- [x] **Automated E2E check** (`crates/mc-server/tests/e2e.rs`): a protocol-5 test client against the real server covers status ping, offline login, the vanilla join packet order, 7x7 spawn chunks in spiral order, teleport confirmation, walking with chunk load/unload, health sync, keep-alive, a second player's join/leave broadcasts, an `Illegal stance` kick, and shutdown with "Server closed". A smoke run of the binary answers the legacy ping and writes `server.properties` with all defaults.
+- [ ] **MVP Milestone E2E Check:** Connect an unmodified vanilla **Minecraft 1.7.10** client (`protocol = 5`), verify Server List Ping, Login (offline & online mode), spawn onto the flat chunk, and walk around cleanly! *(manual — needs a real client; see `README.md`)*
+  - *Notes (Milestone 5):*
+    - **Join sequence.** `S01`, `MC|Brand`, `S05`, `S39`, `S09`, then the join chat to existing players, `S38` entries, `S08`, `S03`. Health and XP (`S06`/`S1F`) are synced on the first accepted move, as `onUpdateEntity` does.
+    - **Not in Phase A** (Stage B6): saved player data, statistics, scoreboard, inventory (`S30`) and entity tracking (other players are listed but not visible).
+    - **Tick loop.** `MinecraftServer.run` pacing, including the quirk that the 2000 ms clamp only applies together with the 15 s rate-limited warning.
+    - **Status and admission.** Status refreshes every 5 s with a sample of up to 12 players. Admission checks the player limit both before `S02` and again on the tick thread. Bans and the whitelist need `mc-storage` (B3).
+    - **Chunks.** Spiral queue and the 8-block move threshold follow `PlayerManager`. The view radius is clamped to `3..=20`, as in the code; the spec text said 15.
+      - Each column caches its zlib payload as `Bytes`, compressed on `rayon` with a generation tag so stale results are dropped. A chunk that is not ready yet stays queued.
+      - Up to 5 chunks per tick are sent as individual `S21` packets that reuse the cached bytes. Vanilla batches them into one `S26`; the client result is identical.
+      - Unwatched columns outside the 128-block spawn square are unloaded, up to 100 per pass.
+    - **Movement.** The teleport gate (with the 20-tick `S08` resend), the `-999` sentinel, and the stance and position kicks are implemented. Collision-based checks (moved wrongly/too quickly, flying) need entity physics (B5/B6).
+    - **Hardening** (from the Antigravity review):
+      - Non-finite coordinates are an illegal position; vanilla lets NaN through.
+      - Packets from a kicked player are ignored.
+      - The per-move chunk recomputation is no longer quadratic.
+    - **Properties.** `server.properties` follows `java.util.Properties` (escapes, continuations, ISO-8859-1) and `PropertyManager` (invalid ints and missing keys are replaced by defaults and saved).
+    - **Favicon.** `server-icon.png` (64x64) is sent as-is rather than re-encoded.
 
 ---
 

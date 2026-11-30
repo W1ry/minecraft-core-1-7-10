@@ -121,6 +121,9 @@ pub struct Player {
     keep_alive: KeepAlive,
     /// The connection reported its end; remove the player this tick.
     pub disconnected: Option<ChatComponent>,
+    /// Kicked: further packets from this client are ignored (vanilla
+    /// stops reading with `disableAutoRead`).
+    pub kicked: bool,
 }
 
 /// Monotonic milliseconds (`System.nanoTime() / 1000000`).
@@ -172,6 +175,7 @@ impl Player {
             watching: FxHashSet::default(),
             keep_alive: KeepAlive::default(),
             disconnected: None,
+            kicked: false,
         }
     }
 
@@ -213,8 +217,11 @@ impl Player {
     }
 
     /// `kickPlayerFromServer(reason)`.
-    pub fn kick(&self, reason: &str) {
-        self.connection.disconnect(ChatComponent::text(reason));
+    pub fn kick(&mut self, reason: &str) {
+        if !self.kicked {
+            self.kicked = true;
+            self.connection.disconnect(ChatComponent::text(reason));
+        }
     }
 
     /// `onNetworkTick` keep-alive: every 41st network tick.
@@ -311,7 +318,9 @@ impl Player {
                 warn!("{} had an illegal stance: {stance_diff}", self.name());
                 return;
             }
-            if x.abs() > 3.2e7 || z.abs() > 3.2e7 {
+            // Vanilla compares `Math.abs(x) > 3.2E7`, which lets NaN and
+            // infinities through; they are rejected here as well.
+            if !(x.abs() <= 3.2e7 && z.abs() <= 3.2e7 && y.is_finite()) {
                 self.kick("Illegal position");
                 return;
             }
@@ -351,7 +360,8 @@ impl Player {
             if let Ok(unload) = clientbound::ChunkData::unload(pos.0, pos.1) {
                 self.connection.send(unload);
             }
-            self.chunk_queue.retain(|&c| c != pos);
+            // The queue is rebuilt by filter_chunk_queue, which drops
+            // chunks that are no longer watched.
         }
     }
 
@@ -387,7 +397,12 @@ impl Player {
     /// `PlayerManager.filterChunkLoadQueue`: reorder the queue as a square
     /// spiral outward from the player's chunk.
     fn filter_chunk_queue(&mut self, radius: i32) {
-        let pending: FxHashSet<ChunkPos> = self.chunk_queue.iter().copied().collect();
+        let pending: FxHashSet<ChunkPos> = self
+            .chunk_queue
+            .iter()
+            .copied()
+            .filter(|c| self.watching.contains(c))
+            .collect();
         self.chunk_queue = spiral_order(
             chunk_coord(self.pos.0),
             chunk_coord(self.pos.2),
