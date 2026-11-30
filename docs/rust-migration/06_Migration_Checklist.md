@@ -1,0 +1,91 @@
+---
+tags: [checklist, migration, roadmap, rust-migration]
+status: ready
+layer: plan
+module: workspace
+---
+
+# 06 — Migration Checklist
+
+Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach a playable client login as early as possible, then expand incrementally in **Phase B**. Check off `[x]` **only** after `cargo test` and `cargo clippy` pass for that unit (zero stubs / `todo!()`).
+
+---
+
+## Phase A: Vertical Slice MVP (First Client Login & Walkable Flat World)
+
+### Stage A0: Workspace Setup
+- [x] Convert root `Cargo.toml` into `[workspace]` with `crates/{mc-core, mc-protocol, mc-network, mc-storage, mc-world, mc-mod-api, mc-server}`
+- [x] Configure shared workspace dependencies (`tokio`, `bytes`, `serde`, `serde_json`, `flate2`, `rsa`, `aes`, `cfb8`, `sha1`, `num-bigint`, `uuid`, `tracing`, `clap`, `thiserror`)
+- [x] Verify `cargo check --workspace` and `cargo clippy --workspace --all-targets` pass
+  - *Notes (Milestone 1):* `S21`/`S26` zlib and NBT GZIP use `flate2` with the pure-Rust `zlib-rs` backend (no C toolchain). The catalog also pins `rustc-hash`, `rayon`, `rand`, `tracing-subscriber`. Crates opt into catalog entries in the milestone that first uses them (`cargo::unused_dependencies` stays `warn`), and `crates/mc-server/tests/crate_dag.rs` enforces the crate DAG.
+
+### Stage A1: `mc-core` (MVP Subset — `[[04_Modules/Core_and_NBT]]`)
+- [ ] Implement `ResourceLocation`, `MinecraftError` / `ReportedException`, `Util`, `StringUtils`
+- [ ] Implement binary NBT (`TAG_End`..`TAG_Int_Array`), `NBTSizeTracker` (`bits / 8`), `CompressedStreamTools` (GZIP)
+- [ ] Implement `IChatComponent`, `ChatStyle`, `ClickEvent`, `HoverEvent`, `EnumChatFormatting`, `ChatAllowedCharacters`
+- [ ] Implement `CryptManager` (RSA-1024 PKCS1, `AES/CFB8/NoPadding` with IV=key, `BigInt` signed SHA-1 hex hash)
+- [ ] Pass `mc-core` MVP golden tests (SHA-1 signed hex, NBT size tracker, chat JSON) in [[05_Testing_and_Verification]]
+
+### Stage A2: `mc-protocol` (MVP Subset — `[[04_Modules/Protocol_and_Codec]]`)
+- [ ] Implement `PacketBuffer` (`VarInt`, `String` byte/char limits, GZIP NBT) and VarInt frame splitter/prepender (`<= 3` byte header / `2 MiB - 1` max, trailing-bytes check)
+- [ ] Implement `AesCfb8` streaming encryptor/decryptor
+- [ ] Implement `EnumConnectionState` (`HANDSHAKING=-1`, `PLAY=0`, `STATUS=1`, `LOGIN=2`), `ServerStatusResponse` JSON, and Legacy `0xFE` ping
+- [ ] Implement Handshake (`C00`), Status (`C00`, `C01`, `S00`, `S01`), and Login (`C00`, `C01`, `S00`, `S01`, `S02`) packets
+- [ ] Implement minimum Play packets for spawn & movement: `S00KeepAlive`, `S01JoinGame`, `S03TimeUpdate`, `S05SpawnPosition`, `S08PlayerPosLook`, `S21ChunkData`, `S26MapChunkBulk`, `S38PlayerListItem`, `S39PlayerAbilities`, `S3FCustomPayload`, `S40Disconnect`, `C00KeepAlive`, `C03..C06Player*`, `C15ClientSettings`, `C17CustomPayload`
+- [ ] Pass `mc-protocol` MVP golden tests in [[05_Testing_and_Verification]]
+
+### Stage A3: `mc-network` (`[[04_Modules/Network_Transport]]`)
+- [ ] Implement `NetworkSystem` Tokio TCP listener (`IP_TOS=24`, `30s` read timeout) and `PingResponseHandler` pre-frame hook
+- [ ] Implement per-connection async IO loop with immediate priority transition on `C00Handshake`
+- [ ] Implement `NetHandlerStatusServer` and `NetHandlerLoginServer` (600-tick login timeout, RSA/AES activation, offline MD5 UUID, async Mojang `hasJoined` verifier)
+- [ ] Implement `AdmissionGuard` trait & `PlaySessionHandle` handoff (`tx`/`rx` channels)
+
+### Stage A4: `mc-server` (MVP — Live Client Spawn & Walk)
+- [ ] Implement minimal `server.properties` loader, CLI flags, `SIGINT`/`SIGTERM` shutdown, and `MinecraftServer` 20 TPS tick loop
+- [ ] Implement hardcoded flat chunk generator (`S21`/`S26` bedrock + dirt + grass) and minimal `NetHandlerPlayServer` (KeepAlive, `C03..C06` position tracking, `S08` eye-height `y + 1.62`, disconnect)
+- [ ] **MVP Milestone E2E Check:** Connect an unmodified vanilla **Minecraft 1.7.10** client (`protocol = 5`), verify Server List Ping, Login (offline & online mode), spawn onto the flat chunk, and walk around cleanly!
+
+---
+
+## Phase B: Incremental Expansion
+
+### Stage B1: `mc-core` (Full — `[[04_Modules/Core_and_NBT]]`)
+- [ ] Implement `JavaRandom` (48-bit LCG) and `MathHelper` (`65536`-entry `SIN_TABLE`, `floor_double`, `bucketInt`, `Vec3`, `AxisAlignedBB`, `MovingObjectPosition`, `EnumFacing`, `WeightedRandom`)
+- [ ] Implement `RegistryNamespaced`, `RegistryNamespacedDefaultedByKey`, `ObjectIntIdentityMap`, `IntHashMap`, `LongHashMap`
+- [ ] Implement `JsonToNBT` SNBT parser, `Profiler`, and `CrashReport`
+- [ ] Pass all remaining `mc-core` golden tests from [[05_Testing_and_Verification]]
+
+### Stage B2: `mc-protocol` (Full — `[[04_Modules/Protocol_and_Codec]]`)
+- [ ] Implement `PacketBuffer` `ItemStack` codec (`isDamageable || getShareTag` quirk) and `DataWatcher` wire codec
+- [ ] Implement remaining Play `C07..C14`, `C16` and `S02`, `S04`, `S06..S07`, `S09..S20`, `S22..S25`, `S27..S37`, `S3A..S3E` packets (all 99 wire packets complete)
+- [ ] Pass all `mc-protocol` golden tests from [[05_Testing_and_Verification]]
+
+### Stage B3: `mc-storage` (`[[04_Modules/Storage_and_Anvil]]`)
+- [ ] Implement `NibbleArray` (4-bit even/odd nibble packing) and `ExtendedBlockStorage` (`y<<8 | z<<4 | x`)
+- [ ] Implement `RegionFile` (8 KiB header, first-fit 4 KiB sector allocator, `< 256` sector cap, zlib/gzip chunk IO) & `RegionFileCache` (256-file eviction cap)
+- [ ] Implement `AnvilChunkLoader` DTOs (`ChunkBlob`) + async background write queue + pending-chunk read-through cache
+- [ ] Implement `SaveHandler` (`session.lock`, `level.dat` atomic rotation, `playerdata/<uuid>.dat`, `MapData`)
+- [ ] Implement `UserList*` (`ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json`), `PlayerProfileCache` (`usercache.json`), and `StatisticsFile`
+- [ ] Pass all `mc-storage` golden tests (and test loading an existing 1.7.10 save directory)
+
+### Stage B4: `mc-mod-api` (`[[04_Modules/Server_Runtime_and_Modding]]`)
+- [ ] Implement `ContentRegistrar` with dual `Vec<BlockFastProps>` hot-path table (`is_solid`, `is_opaque`, `light_opacity`, `light_value`, `hardness`, `blocks_movement`, `is_liquid`, `tick_randomly`) + cold `Vec<Arc<dyn BlockBehavior>>` / item / entity / tile-entity / biome / recipe registries (`>= 176` / `>= 4096`)
+- [ ] Implement cancellable `EventBus` (`BlockBreak`, `BlockPlace`, `PlayerInteract`, `EntitySpawn`, `EntityDamage`, `ServerChat`, `PlayerJoin/Quit`, `Tick`)
+- [ ] Implement `CustomPayloadRouter` (`MC|*` vanilla channels + arbitrary mod channels)
+- [ ] Implement `ExtraDataMap` attachments on `Entity`, `TileEntity`, `Chunk`, `WorldServer`
+
+### Stage B5: `mc-world` (Incremental — `[[04_Modules/World_Blocks_and_Items]]` & `[[04_Modules/World_Simulation_and_Gen]]`)
+- [ ] Implement `Bootstrap` registration pipeline (`Blocks` `0..=175`, `BlockFire`, `Items` `256..=2267`, `StatList`, `Dispenser` behaviors) populating `Vec<BlockFastProps>` + `dyn BlockBehavior`
+- [ ] Port `Material`, core solid/transparent/gravity/crop/fluid blocks, `TileEntity*` (`20` vanilla IDs + NBT), redstone wire/repeaters/comparators/pistons, TNT
+- [ ] Port `Item*`, `CraftingManager`, `FurnaceRecipes`, `Enchantment*`, `Potion*` / `PotionHelper`, and `28` `Container*` / `Slot*` inventories
+- [ ] Port `BiomeGen*` (`0..=39` + mutated `+128`), `21` `GenLayer*` layers, `NoiseGenerator*`, `ChunkProviderGenerate` / `Hell` / `End` / `Flat`, carvers, and `MapGenStructure*`
+- [ ] Port `Entity` / `EntityLivingBase` / `EntityPlayer`, `DataWatcher` fields, `EntityAITasks`, `PathNavigate`, `DamageSource`, `FoodStats`, `EntityTracker` rules
+- [ ] Port `World` / `Chunk` simulation (reading `BlockFastProps` in $O(1)$), BFS lighting (`updateLightByType`), `NextTickListEntry`, `3` random ticks/section, `SpawnerAnimals`, `Village*`, `Scoreboard`
+- [ ] Pass `GenLayer` and `Bootstrap` golden tests
+
+### Stage B6: `mc-server` (Full — `[[04_Modules/Server_Runtime_and_Modding]]`)
+- [ ] Implement `eula.txt` check, `server-icon.png` (`64x64`), `WorldServer` (dim `0, -1, 1`), `ChunkProviderServer` (`unloadQueuedChunks` cap `100`), `WorldManager`, `Teleporter`
+- [ ] Implement full `ServerConfigurationManager`, `PlayerManager` (spiral loader, 5 chunks/tick bulk send, 1/2-63/64+ block batching), `ItemInWorldManager`
+- [ ] Implement full `NetHandlerPlayServer` (all 24 `C*` packets, stance/speed/fly/reach anti-cheat, transaction resync, `MC|*` handlers) & `RConConsoleSource`
+- [ ] Implement `CommandHandler`, `PlayerSelector` (`@p/@a/@r`), and all vanilla server commands
+- [ ] Run full E2E integration test with an unmodified **Minecraft 1.7.10** client (`protocol = 5`) across gameplay, persistence, and mod hook smoke tests!

@@ -1,0 +1,86 @@
+# CLAUDE.md — Minecraft 1.7.10 Headless Core Rewrite (Rust)
+
+This repository is a **from-scratch Rust rewrite of the Minecraft 1.7.10 server/game core**, designed to achieve **1-to-1 behavioral parity** with the vanilla 1.7.10 server (protocol version `5`) while maintaining **full wire & save compatibility with unmodified vanilla 1.7.10 clients** and providing clean extension points for **future modding support**.
+
+The complete reverse-engineered specification lives in [`docs/rust-migration/`](docs/rust-migration/00_Index.md). Treat it as your single source of truth.
+
+---
+
+## 1. Non-Negotiable Rules
+
+1. **Headless Core Only (No Client Code):**
+   - Do **not** implement rendering, OpenGL, shaders, models, particles, client audio, GUI screens, Twitch, or Realms.
+   - Strip all client-only hooks (`IIconRegister`, `IconFlipped`, `SideOnly`) from blocks and items.
+2. **100% Vanilla 1.7.10 Client Compatibility:**
+   - Protocol version is **`5`**, version string **`"1.7.10"`**.
+   - Match exact VarInt framing (max 3-byte length header), big-endian primitives, `AES/CFB8/NoPadding` encryption (IV = 16-byte shared secret), Mojang Yggdrasil SHA-1 two's-complement hex hash (`BigInteger.toString(16)`), GZIP-compressed NBT inside packets, `DataWatcher` bit-packed headers, and `S21`/`S26` chunk zlib layout.
+   - Match exact Anvil `.mca` region file format, `level.dat`, `playerdata/<uuid>.dat`, and `ops.json`/`whitelist.json`/`banned-players.json`/`banned-ips.json`/`usercache.json`.
+   - Match the **20 TPS (50 ms/tick)** simulation loop, tick order, catch-up clamping (`2000 ms` max), and deterministic `GenLayer` / Java `Random` LCG (`6364136223846793005 * seed + 1442695040888963407` and `java.util.Random` 48-bit LCG).
+3. **Mod-Ready Architecture (No Closed Enums + Hot-Path Fast Table):**
+   - Never hardcode closed `enum BlockId` or `enum ItemId` `match` statements in core simulation loops.
+   - Register all vanilla blocks (`0..175`), items (`256..2267`), entities, tile entities, biomes, recipes, enchantments, and commands into **dynamic string+numeric registries** (`mc-core::collections` + `mc-mod-api`), preserving vanilla numeric IDs while allowing mods to register new IDs and subscribe to `EventBus` hooks and `CustomPayload` (`C17`/`S3F`) channels.
+   - Store hot-path block properties in a flat `Vec<BlockFastProps>` indexed directly by numeric `BlockId` (`u16`) inside `BlockRegistry` so collision/AABB, lighting, chunk sending, and random ticks read properties in $O(1)$ without vtable indirection; invoke `dyn BlockBehavior` only on cold/event paths.
+4. **Strict Acyclic Crate Boundaries:**
+   - Never introduce circular dependencies between crates.
+   - `mc-network` must **never** depend on `mc-world` or `mc-server`.
+   - `mc-storage` must **never** depend on `mc-world` entity/block implementations (use DTOs + `NBTTagCompound`).
+   - `mc-world` must **never** touch sockets, files, or `std::thread::sleep`.
+5. **Rust-Native Performance Architecture & Parity Guardrails:**
+   - **Zero-Alloc Network & Chunk Compression:** Use `tokio` + reusable `bytes::BytesMut` per connection; compress `S21`/`S26` with `libdeflater` or `zlib-rs` on a `rayon` worker pool off the 20 TPS thread, and cache dirty-flagged compressed `bytes::Bytes` on each `Chunk`.
+   - **Data-Oriented Chunks & Storage:** Store `ExtendedBlockStorage` as `Option<Box<ChunkSection>>` (lazy alloc for empty air sections) with flat `Box<[u8; 4096]>` + nibble arrays; run `.mca` I/O asynchronously off-tick using fast/zero-copy NBT (`fastnbt` / `simdnbt`).
+   - **Stack Math, ECS/SoA & Fast Maps:** `AxisAlignedBB`, `Vec3`, `BlockPos`, and `ChunkCoordinates` MUST be `#[derive(Copy, Clone)]` stack structs. Use a lightweight ECS (`hecs` / `bevy_ecs`) or SoA layout for hot entity components + `glam` SIMD broadphase for distance/AABB checks, and `FxHashMap` (`rustc-hash`) / `AHashMap` for integer/coordinate keys.
+   - **Iterative Lighting Engine:** Replace Java's recursive BFS with an iterative Starlight-style engine using a pre-allocated ring buffer / `VecDeque` and `u64`-packed coordinates + light level.
+   - **Off-Tick & Parallel Read-Only Phases:** Keep worldgen, `.mca` I/O, Mojang auth HTTP, and chunk compression off-tick. Parallelize `EntityTracker` visibility/delta checks and mob A* pathfinding over read-only snapshots with `rayon`, then apply mutations sequentially in deterministic order.
+   - **Mandatory Math & RNG Parity:** Keep the exact 65536-entry `MathHelper::SIN_TABLE` + `f32` rounding for movement, and exact 48-bit `JavaRandom` LCG for worldgen/loot/mobs (never substitute `StdRng`).
+
+---
+
+## 2. Target Workspace Structure & Vertical Slice Build Order
+
+Convert the root `Cargo.toml` into a Cargo workspace with these 7 crates, but **do not** try to build all 659 files of `mc-world` before running the server. Build in **two phases** so a live vanilla 1.7.10 client can connect as early as possible:
+
+### Workspace Crates
+1. `crates/mc-core` — Math, Java `Random` / `GenLayer` LCG, registries, binary & JSON NBT, `IChatComponent`, RSA/AES/SHA-1 crypto, profiler, crash reports.
+2. `crates/mc-protocol` — Packet framing (`VarInt` <= 3 bytes), `EnumConnectionState` FSM, `DataWatcher` wire codec, `ServerStatusResponse` JSON, Legacy 1.6 Ping, and all **99 wire packets** (`Handshake`, `Status`, `Login`, `Play C00..C17` + `S00..S40`).
+3. `crates/mc-network` — Tokio TCP listener (`IP_TOS=24`, `30s` read timeout), per-connection async read/write tasks, encryption activation, Mojang `hasJoined` HTTP verifier, RCON/HTTP utilities.
+4. `crates/mc-storage` — Anvil `.mca` `RegionFile` + `RegionFileCache`, `AnvilChunkLoader` DTOs, `NibbleArray`, `WorldInfo` (`level.dat`), `playerdata/<uuid>.dat`, `MapData`, `UserList*` JSON, `PlayerProfileCache`, `StatisticsFile`.
+5. `crates/mc-world` — `Bootstrap` registration order, 138 blocks + flat `Vec<BlockFastProps>`, 22 tile entities, dispenser behaviors, 70 items, crafting/smelting, 20 enchantments, 7 potions, 28 containers, 174 entity/AI/pathfinding classes, `World`/`Chunk` tick & lighting, `WorldGen`/`GenLayer`/structures, villages, scoreboard, stats.
+6. `crates/mc-mod-api` — Modding hooks: dynamic registry traits, cancellable `EventBus`, `CustomPayload` router, and `ExtraDataMap` attachments on entities/chunks/tile entities/worlds.
+7. `crates/mc-server` — Standalone server binary (`server.properties`, CLI, graceful `SIGTERM`/`SIGINT` shutdown), `MinecraftServer` 20 TPS loop, `WorldServer`/`ChunkProviderServer`, `PlayerManager`/`ServerConfigurationManager`/`ItemInWorldManager`, `NetHandlerPlayServer`, and 64 commands.
+
+### Build Phases (Vertical Slice MVP First)
+- **Phase A (Vertical Slice MVP — First Client Login):**
+  1. `mc-core` (minimal types, `PacketBuffer` primitives support, NBT, `CryptManager`, `IChatComponent`)
+  2. `mc-protocol` (framing, FSM, Handshake, Status, Login, + minimum Play packets to spawn & walk: `S00`, `S01`, `S03`, `S05`, `S08`, `S21`/`S26`, `S38`, `S39`, `S3F`, `S40`, `C00`, `C03..C06`, `C15`, `C17`)
+  3. `mc-network` (Tokio TCP, encryption, Status/Login/auth)
+  4. Minimal `mc-server` (20 TPS loop + hardcoded flat spawn chunk) -> **verify an unmodified vanilla 1.7.10 client can ping, log in, spawn, and walk around.**
+- **Phase B (Incremental Expansion):**
+  5. Complete `mc-core` (`JavaRandom`, `MathHelper`, `JsonToNBT`, registries) & `mc-protocol` (remaining Play packets)
+  6. `mc-storage` (Anvil `.mca`, `level.dat`, `playerdata`, `UserList*`)
+  7. `mc-mod-api` (open registries, `BlockFastProps`, `EventBus`, `CustomPayloadRouter`, `ExtraDataMap`)
+  8. `mc-world` incrementally (`Bootstrap` + blocks/items -> inventories -> `GenLayer`/worldgen -> entities/AI -> full world tick/lighting)
+  9. Full `mc-server` (`WorldServer`, `PlayerManager` spiral/batching, `ItemInWorldManager`, full `NetHandlerPlayServer`, 64 commands)
+
+---
+
+## 3. Strict Anti-Stub & Session Workflow Rules
+
+1. **Zero Silent Stubs:**
+   - **Never** leave `// TODO: implement remaining...`, `unimplemented!()`, `todo!()`, or simplified placeholder logic in any completed checklist item.
+   - If a sub-task is too large for one session/turn (e.g., all 138 blocks or all 65 Play S->C packets), **split it explicitly** into smaller checklist items rather than truncating or stubbing.
+2. **Small Atomic Steps:**
+   - Work strictly on **one focused sub-module per session** (e.g., `mc-core::nbt` only, or `mc-protocol::packets::login` only).
+   - Before coding that unit, read `docs/rust-migration/00_Index.md`, `01_Architecture_and_Stack.md`, `02_Data_Models_and_Storage.md`, `03_External_Contracts.md`, and the corresponding `04_Modules/<Module>.md` (paying close attention to every `> [!warning] Rust Migration Note`).
+3. **Verify Every Step:**
+   - Implement the sub-module together with unit tests and all applicable golden test vectors from `docs/rust-migration/05_Testing_and_Verification.md`.
+   - Run `cargo test --workspace` and `cargo clippy --workspace --all-targets` after **every completed unit**; fix all warnings and failures immediately.
+   - Check off `[x]` in `docs/rust-migration/06_Migration_Checklist.md` **only after** `cargo test` and `cargo clippy` pass with zero errors.
+   - Never proceed to a dependent crate or phase while tests or clippy checks are failing.
+
+---
+
+## 4. Reference Source Location
+
+The original MCP v9.08 decompiled Java 1.7.10 source tree used to derive this specification is located at:
+`c:\Users\User\Desktop\1710\src\minecraft\net\minecraft\` (and `c:\Users\User\Desktop\1710\jars\server.properties`).
+If any obscure block/item/entity subclass detail needs extra verification during implementation, inspect the exact original `.java` file cited in `04_Modules/`.

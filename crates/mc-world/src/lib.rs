@@ -1,0 +1,8 @@
+//! `mc-world` — headless game rules.
+//!
+//! Blocks, items, inventories, entities/AI, world and chunk ticking,
+//! lighting and world generation. Pure simulation: no sockets, no file I/O
+//! and no `std::thread::sleep`.
+//!
+//! Specifications: `docs/rust-migration/04_Modules/World_Blocks_and_Items.md`
+//! and `docs/rust-migration/04_Modules/World_Simulation_and_Gen.md`.

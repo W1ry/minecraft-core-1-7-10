@@ -1,0 +1,15 @@
+[package]
+name = "mc-mod-api"
+description = "Modding boundary: open registries, cancellable event bus, custom payload router."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Workspace dependencies are opted into here as each module starts using them
+# (see [workspace.dependencies] in the root Cargo.toml).
+
+[lints]
+workspace = true

@@ -1,6 +1,97 @@
-[package]
-name = "minecraft-core"
+# Minecraft 1.7.10 headless core rewrite (protocol 5) — Cargo workspace.
+#
+# Crate DAG (arrows point at dependencies; no cycles allowed):
+#
+#   mc-server  -> mc-network, mc-protocol, mc-storage, mc-world, mc-mod-api, mc-core
+#   mc-mod-api -> mc-world, mc-protocol, mc-core
+#   mc-network -> mc-protocol, mc-core          (never mc-world / mc-server)
+#   mc-protocol-> mc-core
+#   mc-storage -> mc-core                       (never mc-world)
+#   mc-world   -> mc-core                       (no sockets, files or thread::sleep)
+#   mc-core    -> (external crates only)
+#
+# The DAG is enforced by `crates/mc-server/tests/crate_dag.rs`.
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/mc-core",
+    "crates/mc-protocol",
+    "crates/mc-network",
+    "crates/mc-storage",
+    "crates/mc-world",
+    "crates/mc-mod-api",
+    "crates/mc-server",
+]
+default-members = ["crates/mc-server"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+publish = false
 
-[dependencies]
+[workspace.dependencies]
+# --- internal crates ---
+mc-core = { path = "crates/mc-core" }
+mc-protocol = { path = "crates/mc-protocol" }
+mc-network = { path = "crates/mc-network" }
+mc-storage = { path = "crates/mc-storage" }
+mc-world = { path = "crates/mc-world" }
+mc-mod-api = { path = "crates/mc-mod-api" }
+
+# --- async runtime & buffers ---
+tokio = { version = "1", features = ["full"] }
+bytes = "1"
+
+# --- serialization ---
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# --- compression ---
+# Pure-Rust zlib-rs backend: fast zlib for S21/S26 chunk packets and GZIP for NBT,
+# with no C toolchain requirement (works out of the box on Windows/MSVC and Linux).
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+
+# --- crypto (RustCrypto 0.x generation, mutually compatible) ---
+rsa = "0.9"
+aes = "0.8"
+cfb8 = "0.8"
+sha1 = "0.10"
+num-bigint = "0.4"
+rand = "0.8"
+
+# --- identity ---
+uuid = { version = "1", features = ["v3", "v4", "serde"] }
+
+# --- collections & parallelism ---
+rustc-hash = "2"
+rayon = "1"
+
+# --- errors, logging, CLI ---
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+clap = { version = "4", features = ["derive"] }
+
+[workspace.lints.cargo]
+# [workspace.dependencies] is the pinned catalog for Phase A; crates opt in as
+# their modules land, so catalog entries may be temporarily unused. Per-crate
+# `unused_dependencies` stays at its default `warn`.
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

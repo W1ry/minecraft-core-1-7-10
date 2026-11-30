@@ -1,0 +1,15 @@
+[package]
+name = "mc-core"
+description = "Core types, math, Java RNG, NBT, chat components and crypto for the Minecraft 1.7.10 core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Workspace dependencies are opted into here as each module starts using them
+# (see [workspace.dependencies] in the root Cargo.toml).
+
+[lints]
+workspace = true
