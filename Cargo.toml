@@ -44,6 +44,10 @@ mc-mod-api = { path = "crates/mc-mod-api" }
 # --- async runtime & buffers ---
 tokio = { version = "1", features = ["full"] }
 bytes = "1"
+# IP_TOS on accepted sockets (tokio exposes no setter).
+socket2 = "0.6"
+# Mojang session server (hasJoined); rustls keeps the build free of OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
 # --- serialization ---
 serde = { version = "1", features = ["derive"] }

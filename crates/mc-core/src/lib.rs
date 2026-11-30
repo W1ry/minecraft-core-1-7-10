@@ -14,11 +14,13 @@ pub mod java_fmt;
 pub mod json;
 pub mod math;
 pub mod nbt;
+pub mod profile;
 pub mod random;
 pub mod resource_location;
 pub mod util;
 
 pub use error::{CrashCategory, MinecraftError, ReportedException};
+pub use profile::{GameProfile, ProfileProperty};
 pub use random::JavaRandom;
 pub use resource_location::ResourceLocation;
 
