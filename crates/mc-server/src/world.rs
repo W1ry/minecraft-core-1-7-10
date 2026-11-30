@@ -102,6 +102,8 @@ pub struct World {
     light_queue: LightQueue,
     /// `World.rand` (unseeded in vanilla).
     rand: JavaRandom,
+    /// `activeChunkSet`, reused between ticks.
+    active: FxHashSet<ChunkPos>,
     /// `getTotalWorldTime()`.
     pub total_time: i64,
     /// `getWorldTime()` (time of day).
@@ -160,6 +162,7 @@ impl World {
             has_sky: true,
             light_queue: LightQueue::default(),
             rand: JavaRandom::new_unseeded(),
+            active: FxHashSet::default(),
             total_time: 0,
             world_time: 0,
             do_daylight_cycle: true,
@@ -213,7 +216,8 @@ impl World {
     /// then each loaded active chunk runs its relight checks and
     /// `func_150804_b(false)`.
     pub fn tick_chunks(&mut self, players: &[(f64, f64, f64)], radius: i32) {
-        let mut active: FxHashSet<ChunkPos> = FxHashSet::default();
+        let mut active = std::mem::take(&mut self.active);
+        active.clear();
         for &(x, _, z) in players {
             let (cx, cz) = (floor_double(x / 16.0), floor_double(z / 16.0));
             for dx in -radius..=radius {
@@ -237,7 +241,7 @@ impl World {
             let z = floor_double(pz) + self.rand.next_int_bounded(11) - 5;
             light.update_all_light_types(x, y, z);
         }
-        for (cx, cz) in active {
+        for &(cx, cz) in &active {
             if light.chunks.chunk(cx, cz).is_none() {
                 // Vanilla would load it; chunks around players are loaded
                 // by the player manager anyway.
@@ -246,6 +250,7 @@ impl World {
             light.enqueue_relight_checks(cx, cz);
             light.tick_chunk(cx, cz);
         }
+        self.active = active;
     }
 
     /// Loads `pos` (asynchronously) and schedules compression if needed.

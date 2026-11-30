@@ -384,6 +384,10 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
     /// light and re-lights the neighbouring columns.
     pub fn relight_block(&mut self, cx: i32, cz: i32, x: usize, y: i32, z: usize) {
         let (blocks, has_sky) = (self.blocks, self.has_sky);
+        // Vanilla callers pass y in 0..=256 (`y + 1` at the build limit).
+        if x >= 16 || z >= 16 || !(0..=256).contains(&y) {
+            return;
+        }
         let index = (z << 4) | x;
         let Some(chunk) = self.chunks.chunk(cx, cz) else {
             return;
@@ -411,7 +415,11 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             };
             let value = if height < old { 15 } else { 0 };
             for yy in fill {
-                if let Some(s) = chunk.sections[(yy >> 4) as usize].as_deref_mut() {
+                if let Some(s) = chunk
+                    .sections
+                    .get_mut((yy >> 4) as usize)
+                    .and_then(|s| s.as_deref_mut())
+                {
                     s.set_sky_light(x, (yy & 15) as usize, z, value);
                 }
             }
@@ -421,7 +429,11 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
                 yy -= 1;
                 let opacity = chunk.light_opacity(blocks, x, yy, z).max(1);
                 light = (light - opacity).max(0);
-                if let Some(s) = chunk.sections[(yy >> 4) as usize].as_deref_mut() {
+                if let Some(s) = chunk
+                    .sections
+                    .get_mut((yy >> 4) as usize)
+                    .and_then(|s| s.as_deref_mut())
+                {
                     s.set_sky_light(x, (yy & 15) as usize, z, light as u8);
                 }
             }

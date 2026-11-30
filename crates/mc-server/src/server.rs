@@ -126,6 +126,8 @@ pub struct Server {
     player_ping_index: usize,
     last_status_refresh: Option<Instant>,
     rand: JavaRandom,
+    /// Player positions handed to the world tick, reused between ticks.
+    positions: Vec<(f64, f64, f64)>,
     storage: Storage,
 }
 
@@ -202,6 +204,7 @@ impl Server {
             player_ping_index: 0,
             last_status_refresh: None,
             rand: JavaRandom::new_unseeded(),
+            positions: Vec::new(),
             storage,
         }
     }
@@ -292,8 +295,11 @@ impl Server {
             self.broadcast(time);
         }
         self.world.tick_time();
-        let positions: Vec<_> = self.players.iter().map(|p| p.pos).collect();
+        let mut positions = std::mem::take(&mut self.positions);
+        positions.clear();
+        positions.extend(self.players.iter().map(|p| p.pos));
         self.world.tick_chunks(&positions, self.view_radius);
+        self.positions = positions;
         self.world.poll_compressed();
         for player in &mut self.players {
             player.send_chunks(&mut self.world);
