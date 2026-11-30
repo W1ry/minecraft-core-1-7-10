@@ -1,11 +1,26 @@
 //! `mc-core` — foundation crate of the Minecraft 1.7.10 headless core rewrite.
 //!
 //! Owns math (`MathHelper`, `Vec3`, `AxisAlignedBB`), the Java `Random` LCG,
-//! binary/JSON NBT, chat components, registries and `CryptManager`
+//! binary NBT, chat components, JSON helpers and `CryptManager`
 //! (RSA-1024, AES/CFB8, Mojang SHA-1 hex digest). It depends on no other
 //! workspace crate; every other crate depends on it.
 //!
 //! Specification: `docs/rust-migration/04_Modules/Core_and_NBT.md`.
+
+pub mod chat;
+pub mod crypto;
+pub mod error;
+pub mod java_fmt;
+pub mod json;
+pub mod math;
+pub mod nbt;
+pub mod random;
+pub mod resource_location;
+pub mod util;
+
+pub use error::{CrashCategory, MinecraftError, ReportedException};
+pub use random::JavaRandom;
+pub use resource_location::ResourceLocation;
 
 /// Wire protocol version spoken by vanilla 1.7.10 clients.
 pub const PROTOCOL_VERSION: i32 = 5;

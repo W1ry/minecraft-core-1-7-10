@@ -10,6 +10,19 @@ publish.workspace = true
 [dependencies]
 # Workspace dependencies are opted into here as each module starts using them
 # (see [workspace.dependencies] in the root Cargo.toml).
+serde_json.workspace = true
+thiserror.workspace = true
+flate2.workspace = true
+rsa.workspace = true
+aes.workspace = true
+cfb8.workspace = true
+sha1.workspace = true
+md-5.workspace = true
+num-bigint.workspace = true
+rand.workspace = true
+uuid.workspace = true
+rustc-hash.workspace = true
+indexmap.workspace = true
 
 [lints]
 workspace = true

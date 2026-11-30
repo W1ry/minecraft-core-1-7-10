@@ -20,11 +20,13 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
   - *Notes (Milestone 1):* `S21`/`S26` zlib and NBT GZIP use `flate2` with the pure-Rust `zlib-rs` backend (no C toolchain). The catalog also pins `rustc-hash`, `rayon`, `rand`, `tracing-subscriber`. Crates opt into catalog entries in the milestone that first uses them (`cargo::unused_dependencies` stays `warn`), and `crates/mc-server/tests/crate_dag.rs` enforces the crate DAG.
 
 ### Stage A1: `mc-core` (MVP Subset — `[[04_Modules/Core_and_NBT]]`)
-- [ ] Implement `ResourceLocation`, `MinecraftError` / `ReportedException`, `Util`, `StringUtils`
-- [ ] Implement binary NBT (`TAG_End`..`TAG_Int_Array`), `NBTSizeTracker` (`bits / 8`), `CompressedStreamTools` (GZIP)
-- [ ] Implement `IChatComponent`, `ChatStyle`, `ClickEvent`, `HoverEvent`, `EnumChatFormatting`, `ChatAllowedCharacters`
-- [ ] Implement `CryptManager` (RSA-1024 PKCS1, `AES/CFB8/NoPadding` with IV=key, `BigInt` signed SHA-1 hex hash)
-- [ ] Pass `mc-core` MVP golden tests (SHA-1 signed hex, NBT size tracker, chat JSON) in [[05_Testing_and_Verification]]
+- [x] Implement `ResourceLocation`, `MinecraftError` / `ReportedException`, `Util`, `StringUtils`
+- [x] Implement binary NBT (`TAG_End`..`TAG_Int_Array`), `NBTSizeTracker` (`bits / 8`), `CompressedStreamTools` (GZIP)
+- [x] Implement `IChatComponent`, `ChatStyle`, `ClickEvent`, `HoverEvent`, `EnumChatFormatting`, `ChatAllowedCharacters`
+- [x] Implement `CryptManager` (RSA-1024 PKCS1, `AES/CFB8/NoPadding` with IV=key, `BigInt` signed SHA-1 hex hash)
+- [x] Pass `mc-core` MVP golden tests (SHA-1 signed hex, NBT size tracker, chat JSON) in [[05_Testing_and_Verification]]
+- [x] Implement `JavaRandom` (48-bit LCG, fdlibm `StrictMath.log` for `nextGaussian`), `MathHelper` (`65536`-entry `SIN_TABLE`, `floor_double`, `bucketInt`, power-of-two/angle helpers), `Vec3`, `AxisAlignedBB` (incl. `calculateIntercept`), `ChunkCoordinates`, `ChunkPosition`, `ChunkCoordIntPair` *(pulled forward from B1 for Phase A milestone 2)*
+  - *Notes (Milestone 2):* expected values are generated from the vanilla classes by `tools/golden-java/McCoreGolden.java` into `crates/mc-core/tests/golden/vectors.rs` (22 parity suites: Random/Gaussian/StrictMath.log streams, full `SIN_TABLE`, Java number formatting, modified UTF-8, NBT byte-for-byte round trip + tracker totals, chat JSON/formatted text, RSA/X.509 interop, AES/CFB8, offline UUIDs). The NBT reader is iterative so 512-level nesting cannot overflow worker stacks. Documented parity limits (display-only or never produced by vanilla): compound entry order is insertion order rather than Java `HashMap` order; chat JSON parsing is strict JSON (Gson is lenient); unpaired UTF-16 surrogates become U+FFFD; translation literals like `%5%` are rejected.
 
 ### Stage A2: `mc-protocol` (MVP Subset — `[[04_Modules/Protocol_and_Codec]]`)
 - [ ] Implement `PacketBuffer` (`VarInt`, `String` byte/char limits, GZIP NBT) and VarInt frame splitter/prepender (`<= 3` byte header / `2 MiB - 1` max, trailing-bytes check)
@@ -50,7 +52,8 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 ## Phase B: Incremental Expansion
 
 ### Stage B1: `mc-core` (Full — `[[04_Modules/Core_and_NBT]]`)
-- [ ] Implement `JavaRandom` (48-bit LCG) and `MathHelper` (`65536`-entry `SIN_TABLE`, `floor_double`, `bucketInt`, `Vec3`, `AxisAlignedBB`, `MovingObjectPosition`, `EnumFacing`, `WeightedRandom`)
+- [x] Implement `JavaRandom` and `MathHelper` core (`SIN_TABLE`, `floor_double`, `bucketInt`), `Vec3`, `AxisAlignedBB` — done in Stage A1 (see above)
+- [ ] Implement `MovingObjectPosition`, `EnumFacing` / `Facing` / `Direction`, `WeightedRandom`, and the `MathHelper` string-parse helpers (`parseIntWithDefault*`, `parseDoubleWithDefault*`)
 - [ ] Implement `RegistryNamespaced`, `RegistryNamespacedDefaultedByKey`, `ObjectIntIdentityMap`, `IntHashMap`, `LongHashMap`
 - [ ] Implement `JsonToNBT` SNBT parser, `Profiler`, and `CrashReport`
 - [ ] Pass all remaining `mc-core` golden tests from [[05_Testing_and_Verification]]

@@ -47,7 +47,8 @@ bytes = "1"
 
 # --- serialization ---
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: Gson JsonObject keeps insertion order; chat/status JSON must match it.
+serde_json = { version = "1", features = ["preserve_order"] }
 
 # --- compression ---
 # Pure-Rust zlib-rs backend: fast zlib for S21/S26 chunk packets and GZIP for NBT,
@@ -59,6 +60,7 @@ rsa = "0.9"
 aes = "0.8"
 cfb8 = "0.8"
 sha1 = "0.10"
+md-5 = "0.10"
 num-bigint = "0.4"
 rand = "0.8"
 
@@ -67,6 +69,7 @@ uuid = { version = "1", features = ["v3", "v4", "serde"] }
 
 # --- collections & parallelism ---
 rustc-hash = "2"
+indexmap = "2"
 rayon = "1"
 
 # --- errors, logging, CLI ---
