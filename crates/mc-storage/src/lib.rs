@@ -8,8 +8,12 @@
 
 pub mod nibble;
 pub mod region;
+pub mod save_handler;
 pub mod section;
+pub mod world_info;
 
 pub use nibble::NibbleArray;
 pub use region::{RegionFile, RegionFileCache, WriteOutcome};
+pub use save_handler::{SaveError, SaveHandler};
 pub use section::{BlockLookup, ChunkSection};
+pub use world_info::{GameRules, WorldInfo};

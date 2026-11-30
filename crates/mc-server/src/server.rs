@@ -19,9 +19,11 @@ use mc_protocol::types::{Difficulty, GameType};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
+use crate::persistence::SaveWorker;
 use crate::player::Player;
 use crate::properties::ServerProperties;
 use crate::world::FlatWorld;
+use mc_storage::WorldInfo;
 
 /// Tick period.
 pub const TICK_MILLIS: u64 = 50;
@@ -113,6 +115,16 @@ pub struct Server {
     player_ping_index: usize,
     last_status_refresh: Option<Instant>,
     rand: JavaRandom,
+    storage: Storage,
+}
+
+/// The world save: background writer plus the in-memory `level.dat`.
+#[derive(Debug)]
+pub struct Storage {
+    /// Background writer for player data and `level.dat`.
+    pub worker: SaveWorker,
+    /// `WorldInfo` of the overworld.
+    pub info: WorldInfo,
 }
 
 impl std::fmt::Debug for Server {
@@ -139,14 +151,21 @@ impl Server {
         props: ServerProperties,
         new_players: mpsc::Receiver<NewPlayerSession>,
         status: Arc<SharedStatus>,
+        storage: Storage,
     ) -> Self {
+        let mut world = FlatWorld::new();
+        let info = &storage.info;
+        world.spawn = (info.spawn_x, info.spawn_y, info.spawn_z);
+        world.total_time = info.total_time;
+        world.world_time = info.world_time;
+        world.do_daylight_cycle = info.game_rules.get_bool("doDaylightCycle");
         Self {
             view_radius: props.view_distance.clamp(3, 20),
             game_type: GameType::from_id(props.gamemode),
             difficulty: Difficulty::from_id(props.difficulty.clamp(0, 3))
                 .unwrap_or(Difficulty::Easy),
             props,
-            world: FlatWorld::new(),
+            world,
             players: Vec::new(),
             new_players,
             status,
@@ -155,7 +174,38 @@ impl Server {
             player_ping_index: 0,
             last_status_refresh: None,
             rand: JavaRandom::new_unseeded(),
+            storage,
         }
+    }
+
+    /// `ServerConfigurationManager.saveAllPlayerData`.
+    pub fn save_all_players(&self) {
+        for p in &self.players {
+            self.save_player(p);
+        }
+    }
+
+    fn save_player(&self, player: &Player) {
+        if let Some(id) = player.profile.id {
+            self.storage.worker.save_player(id, player.to_nbt());
+        }
+    }
+
+    /// `saveAllWorlds`: `level.dat` with the current time and spawn.
+    pub fn save_level(&mut self) {
+        let info = &mut self.storage.info;
+        info.total_time = self.world.total_time;
+        info.world_time = self.world.world_time;
+        (info.spawn_x, info.spawn_y, info.spawn_z) = self.world.spawn;
+        info.game_rules.set(
+            "doDaylightCycle",
+            if self.world.do_daylight_cycle {
+                "true"
+            } else {
+                "false"
+            },
+        );
+        self.storage.worker.save_level(info.clone());
     }
 
     /// `initialWorldChunkLoad`: generate and compress the spawn area up
@@ -236,6 +286,11 @@ impl Server {
         self.refresh_status();
         if self.tick_counter % 20 == 0 {
             self.unload_unwatched_chunks();
+        }
+        // Auto-save every 45 s.
+        if self.tick_counter % 900 == 0 {
+            self.save_all_players();
+            self.save_level();
         }
     }
 
@@ -331,8 +386,8 @@ impl Server {
     }
 
     /// `EntityPlayerMP` construction + `initializeConnectionToPlayer` +
-    /// `playerLoggedIn` (Phase A subset: no saved player data, statistics,
-    /// scoreboard, inventory or entity tracking yet).
+    /// `playerLoggedIn` (no statistics, scoreboard, inventory sync or entity
+    /// tracking yet).
     fn join(&mut self, session: NewPlayerSession) {
         // createPlayerForUser: a second login with the same id kicks the first.
         for p in &mut self.players {
@@ -376,6 +431,15 @@ impl Server {
             pos,
             self.game_type,
         );
+        // readPlayerDataFromFile: a saved position replaces the spawn point.
+        if let Some(saved) = player
+            .profile
+            .id
+            .and_then(|id| self.storage.worker.read_player(id))
+        {
+            player.load_nbt(&saved, self.game_type);
+        }
+        let pos = player.pos;
         info!(
             "{}[/{}] logged in with entity id {} at ({}, {}, {})",
             player.name(),
@@ -389,7 +453,7 @@ impl Server {
         let c = &player.connection;
         c.send(clientbound::JoinGame {
             entity_id,
-            game_type: self.game_type,
+            game_type: player.game_type,
             hardcore: self.props.hardcore,
             dimension: 0,
             difficulty: self.difficulty,
@@ -435,7 +499,7 @@ impl Server {
             self.players[newcomer].connection.send(entry);
         }
         let player = &mut self.players[newcomer];
-        player.set_location(pos, (0.0, 0.0));
+        player.set_location(pos, player.rotation);
         player.connection.send(clientbound::TimeUpdate::new(
             self.world.total_time,
             self.world.world_time,
@@ -446,6 +510,7 @@ impl Server {
     /// `NetHandlerPlayServer.onDisconnect` + `playerLoggedOut`.
     fn leave(&mut self, index: usize, reason: &ChatComponent) {
         let player = self.players.remove(index);
+        self.save_player(&player);
         let text = reason
             .unformatted_text(&mc_core::chat::UntranslatedKeys)
             .unwrap_or_else(|_| format!("{reason:?}"));
@@ -505,13 +570,20 @@ impl Server {
     /// `stopServer`: kick everyone with "Server closed" and hand back the
     /// connections so the caller can wait for the kick to be flushed.
     pub fn stop(&mut self) -> Vec<mc_network::PlayConnection> {
-        self.players
+        info!("Saving players");
+        self.save_all_players();
+        let connections = self
+            .players
             .drain(..)
             .map(|mut p| {
                 p.kick("Server closed");
                 p.connection
             })
-            .collect()
+            .collect();
+        info!("Saving worlds");
+        self.save_level();
+        self.storage.worker.flush();
+        connections
     }
 }
 

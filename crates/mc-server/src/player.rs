@@ -103,11 +103,17 @@ pub struct Player {
     pub ping: i32,
     /// Health / food / XP shown to the client.
     pub health: f32,
-    food: i32,
-    saturation: f32,
-    experience_total: i32,
-    experience_level: i32,
-    experience_bar: f32,
+    pub(crate) food: i32,
+    pub(crate) saturation: f32,
+    pub(crate) experience_total: i32,
+    pub(crate) experience_level: i32,
+    pub(crate) experience_bar: f32,
+    /// `PlayerCapabilities.isFlying`.
+    pub(crate) flying: bool,
+    /// The player file as last loaded or saved; keys this server does not
+    /// model yet (inventory, effects, ender chest, ...) are written back
+    /// unchanged.
+    pub(crate) saved: Option<mc_core::nbt::NbtCompound>,
     sent: SentStats,
     /// `NetHandlerPlayServer.hasMoved`: false until the client confirms a teleport.
     has_moved: bool,
@@ -162,6 +168,8 @@ impl Player {
             experience_total: 0,
             experience_level: 0,
             experience_bar: 0.0,
+            flying: false,
+            saved: None,
             sent: SentStats {
                 health: -1.0e8,
                 food: -99_999_999,
@@ -191,7 +199,7 @@ impl Player {
         let creative = self.game_type == GameType::Creative;
         PlayerAbilities {
             invulnerable: creative,
-            flying: false,
+            flying: creative && self.flying,
             allow_flying: creative,
             creative_mode: creative,
             fly_speed: 0.05,

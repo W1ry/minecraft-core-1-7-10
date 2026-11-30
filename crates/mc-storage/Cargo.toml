@@ -13,6 +13,8 @@ publish.workspace = true
 mc-core.workspace = true
 flate2.workspace = true
 rustc-hash.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
 tracing.workspace = true
 
 [lints]

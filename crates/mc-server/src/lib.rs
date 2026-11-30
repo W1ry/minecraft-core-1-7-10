@@ -8,7 +8,9 @@
 //! Specification: `docs/rust-migration/04_Modules/Server_Runtime_and_Modding.md`.
 
 pub mod favicon;
+pub mod persistence;
 pub mod player;
+pub mod player_nbt;
 pub mod properties;
 pub mod server;
 pub mod world;
@@ -82,6 +84,57 @@ impl ServerHandle {
     }
 }
 
+/// `level-seed`: empty means random, a number is used as-is (unless it is
+/// 0), anything else hashes like `String.hashCode()`.
+#[must_use]
+pub fn parse_seed(text: &str) -> i64 {
+    let random = || mc_core::JavaRandom::new_unseeded().next_long();
+    if text.is_empty() {
+        return random();
+    }
+    match text.parse::<i64>() {
+        Ok(0) => random(),
+        Ok(v) => v,
+        Err(_) => i64::from(
+            text.encode_utf16()
+                .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c))),
+        ),
+    }
+}
+
+/// Opens `<universe>/<level-name>`, loading `level.dat` or creating a new
+/// (superflat) world, and starts the save worker.
+fn open_world(universe: &std::path::Path, props: &ServerProperties) -> io::Result<server::Storage> {
+    let handler = mc_storage::SaveHandler::open(universe, &props.level_name)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let info = match handler.load_world_info() {
+        Some(info) => {
+            info!("Loading world \"{}\"", props.level_name);
+            info
+        }
+        None => {
+            info!("Creating world \"{}\"", props.level_name);
+            // Phase A only generates superflat terrain, so the world is
+            // recorded as FLAT whatever level-type says.
+            let mut info = mc_storage::WorldInfo::new(
+                props.level_name.clone(),
+                parse_seed(&props.level_seed),
+                props.gamemode,
+                props.generate_structures,
+                props.hardcore,
+                "flat",
+                props.generator_settings.clone(),
+            );
+            let (x, y, z) = crate::world::FlatWorld::new().spawn;
+            (info.spawn_x, info.spawn_y, info.spawn_z) = (x, y, z);
+            info.initialized = true;
+            info
+        }
+    };
+    let worker = persistence::SaveWorker::start(Arc::new(handler))?;
+    Ok(server::Storage { worker, info })
+}
+
 /// Starts the network listener and the tick thread. Must be called inside
 /// a multi-threaded Tokio runtime.
 pub async fn start(config: ServerConfig) -> io::Result<ServerHandle> {
@@ -133,8 +186,10 @@ pub async fn start(config: ServerConfig) -> io::Result<ServerHandle> {
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "server-port out of range"))?,
     };
 
-    let mut server = Server::new(props, rx, status);
+    let storage = open_world(&config.directory, &props)?;
+    let mut server = Server::new(props, rx, status, storage);
     server.prepare_spawn_area();
+    server.save_level();
 
     info!("Starting Minecraft server on {ip}:{port}");
     let network = NetworkSystem::bind(SocketAddr::new(ip, port), ctx)

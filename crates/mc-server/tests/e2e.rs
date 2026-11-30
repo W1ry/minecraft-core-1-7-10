@@ -119,6 +119,10 @@ impl Client {
 
 async fn start_server() -> ServerHandle {
     let dir = std::env::temp_dir().join(format!("mc-e2e-{}-{}", std::process::id(), rand_suffix()));
+    start_server_in(dir).await
+}
+
+async fn start_server_in(dir: std::path::PathBuf) -> ServerHandle {
     std::fs::create_dir_all(&dir).unwrap();
     let mut pm = PropertyManager::load(dir.join("server.properties"));
     pm.set("online-mode", "false");
@@ -405,4 +409,183 @@ async fn vanilla_client_session() {
             None => panic!("closed without S40"),
         }
     }
+}
+
+/// Skips the join burst and returns the S08 spawn of a fresh login.
+async fn spawn_of(c: &mut Client) -> mc_protocol::packets::play::clientbound::PlayerPosLook {
+    loop {
+        if let PlayClientbound::PlayerPosLook(p) = c.recv_play().await {
+            return p;
+        }
+    }
+}
+
+/// Confirms the teleport and walks `steps` blocks east; returns the final feet position.
+async fn walk_east(
+    c: &mut Client,
+    spawn: &mc_protocol::packets::play::clientbound::PlayerPosLook,
+    steps: usize,
+) -> (f64, f64, f64) {
+    let (mut x, y, z) = (spawn.x, spawn.y - 1.620_000_004_768_371_6, spawn.z);
+    c.play(serverbound::PlayerPosLook {
+        x,
+        y,
+        stance: y + 1.62,
+        z,
+        yaw: 90.0,
+        pitch: 10.0,
+        on_ground: true,
+    })
+    .await;
+    for _ in 0..steps {
+        x += 1.0;
+        c.play(serverbound::PlayerPosition {
+            x,
+            y,
+            stance: y + 1.62,
+            z,
+            on_ground: true,
+        })
+        .await;
+    }
+    (x, y, z)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn player_position_survives_relog_and_restart() {
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-save-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+
+    // Walk 20 blocks and log out.
+    let mut c = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut c).await;
+    let walked = walk_east(&mut c, &spawn, 20).await;
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Logging back in restores the position and rotation (read through the
+    // save queue).
+    let mut c = Client::login(addr, "Steve").await;
+    let back = spawn_of(&mut c).await;
+    assert_eq!((back.x, back.z), (walked.0, walked.2));
+    assert_eq!((back.yaw, back.pitch), (90.0, 10.0));
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    server.stop().await;
+
+    // Files on disk.
+    let world = dir.join("world");
+    for f in ["level.dat", "session.lock"] {
+        assert!(world.join(f).is_file(), "{f} missing");
+    }
+    let id = mc_core::util::offline_player_uuid("Steve");
+    let player_file = world
+        .join("playerdata")
+        .join(format!("{}.dat", id.hyphenated()));
+    let data = mc_core::nbt::read_compressed(std::fs::File::open(&player_file).unwrap()).unwrap();
+    let pos = data.get_list("Pos", mc_core::nbt::tag_id::DOUBLE);
+    assert_eq!(
+        (pos.get_double_at(0), pos.get_double_at(2)),
+        (walked.0, walked.2)
+    );
+    assert_eq!(data.get_int("playerGameType"), 1);
+    assert_eq!(data.get_float("HealF"), 20.0);
+    let level =
+        mc_core::nbt::read_compressed(std::fs::File::open(world.join("level.dat")).unwrap())
+            .unwrap();
+    let level = level.get_compound("Data").unwrap().clone();
+    assert_eq!(level.get_int("version"), 19133);
+    assert_eq!(level.get_string("generatorName"), "flat");
+    let saved_time = level.get_long("Time");
+    assert!(saved_time > 0);
+
+    // A restarted server loads both.
+    let server = start_server_in(dir.clone()).await;
+    let mut c = Client::login(addr_of(&server), "Steve").await;
+    let mut time = None;
+    let restored = loop {
+        match c.recv_play().await {
+            PlayClientbound::PlayerPosLook(p) => break p,
+            PlayClientbound::TimeUpdate(t) => time = Some(t.total_world_time),
+            _ => {}
+        }
+    };
+    assert_eq!((restored.x, restored.z), (walked.0, walked.2));
+    if time.is_none() {
+        if let PlayClientbound::TimeUpdate(t) = c.recv_play().await {
+            time = Some(t.total_world_time);
+        }
+    }
+    assert!(
+        time.unwrap() >= saved_time,
+        "world time continues from level.dat"
+    );
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unmodelled_player_data_is_preserved() {
+    use mc_core::nbt::{NbtCompound, NbtList, Tag, tag_id};
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-keep-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let id = mc_core::util::offline_player_uuid("Alex");
+    let path = players.join(format!("{}.dat", id.hyphenated()));
+
+    // A player file as vanilla would leave it: an inventory, an ender chest
+    // and a bed spawn this server does not model yet.
+    let mut item = NbtCompound::new();
+    item.set_byte("Slot", 0);
+    item.set_short("id", 276);
+    item.set_byte("Count", 1);
+    item.set_short("Damage", 12);
+    let mut inventory = NbtList::default();
+    inventory.push(Tag::Compound(item));
+    let mut pos = NbtList::default();
+    for v in [100.5, 4.0, -40.5] {
+        pos.push(Tag::Double(v));
+    }
+    let mut saved = NbtCompound::new();
+    saved.set_list("Pos", pos);
+    saved.set_list("Inventory", inventory.clone());
+    saved.set_int("SpawnX", 7);
+    saved.set_int("XpLevel", 12);
+    saved.set_int("playerGameType", 0);
+    let mut f = std::fs::File::create(&path).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let mut c = Client::login(addr_of(&server), "Alex").await;
+    let PlayClientbound::JoinGame(join) = c.recv_play().await else {
+        panic!("S01 first")
+    };
+    assert_eq!(
+        join.game_type,
+        GameType::Survival,
+        "saved game mode wins over the server default"
+    );
+    let spawn = spawn_of(&mut c).await;
+    assert_eq!((spawn.x, spawn.z), (100.5, -40.5));
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    server.stop().await;
+
+    let data = mc_core::nbt::read_compressed(std::fs::File::open(&path).unwrap()).unwrap();
+    assert_eq!(data.get_list("Inventory", tag_id::COMPOUND), &inventory);
+    assert_eq!(data.get_int("SpawnX"), 7);
+    assert_eq!(data.get_int("XpLevel"), 12);
+    assert!(data.contains_key("EnderItems") && data.contains_key("abilities"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

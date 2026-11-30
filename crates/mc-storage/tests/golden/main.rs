@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mc_core::JavaRandom;
 use mc_core::nbt;
 use mc_storage::region::{RegionFile, SECTOR_BYTES};
-use mc_storage::{BlockLookup, ChunkSection, NibbleArray};
+use mc_storage::{BlockLookup, ChunkSection, NibbleArray, WorldInfo};
 use vectors::*;
 
 fn fnv(bytes: &[u8]) -> u64 {
@@ -130,6 +130,16 @@ fn region_allocator_matches_vanilla() {
     let mut file = fs::read(&path).unwrap();
     file[SECTOR_BYTES..2 * SECTOR_BYTES].fill(0);
     assert_eq!((file.len(), fnv(&file)), REGION_FILE);
+}
+
+#[test]
+fn world_info_matches_vanilla() {
+    for (input, expected) in WORLD_INFOS {
+        let input = nbt::read(&unhex(input)[..]).unwrap();
+        let expected = nbt::read(&unhex(expected)[..]).unwrap();
+        let info = WorldInfo::from_nbt(&input).unwrap();
+        assert_eq!(info.to_nbt_at(0), expected, "input {input:?}");
+    }
 }
 
 #[test]

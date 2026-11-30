@@ -818,11 +818,13 @@ dependencies = [
  "mc-core",
  "mc-network",
  "mc-protocol",
+ "mc-storage",
  "rayon",
  "rustc-hash",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -832,7 +834,9 @@ dependencies = [
  "flate2",
  "mc-core",
  "rustc-hash",
+ "thiserror",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
