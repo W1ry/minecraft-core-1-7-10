@@ -6,7 +6,7 @@
 //! need (air, random ticking) come from a [`BlockLookup`] supplied by the
 //! world layer, so this crate never depends on block implementations.
 
-use crate::nibble::{NibbleArray, SECTION_NIBBLE_BYTES};
+use super::nibble::{NibbleArray, SECTION_NIBBLE_BYTES};
 
 /// Bytes of block-id LSBs per section.
 pub const SECTION_BLOCKS: usize = 4096;

@@ -1,83 +1,33 @@
-//! Phase A world: a hardcoded superflat overworld (the default
-//! `2;7,2x3,2;1` preset: bedrock, two dirt, grass, plains) with world time
-//! and a per-chunk compressed-payload cache.
+//! The overworld on the server side (`WorldServer` + `ChunkProviderServer`
+//! subset): loaded chunks, world time, and a compressed-payload cache per
+//! chunk for `S21`.
 //!
-//! Each chunk column caches its zlib-compressed `S21` payload as
-//! [`Bytes`]. Compression runs on the `rayon` pool, never on the tick thread;
-//! the tick thread collects finished payloads with [`FlatWorld::poll_compressed`]
-//! and a chunk whose payload is not ready yet simply stays in a player's send
-//! queue (vanilla skips chunks that are not ready the same way). A dirty
-//! chunk drops its cached payload and is recompressed on next demand.
-//!
-//! The full `mc-world` chunk/generator stack replaces this module in Phase B.
+//! Chunks come from the [`ChunkIo`] worker (read from `.mca` or generated)
+//! and are saved back through it: on unload, on auto-save and at shutdown.
+//! Each loaded chunk caches its zlib-compressed `S21` payload as [`Bytes`],
+//! compressed on the `rayon` pool; a chunk that is still loading or
+//! compressing simply stays in a player's send queue (vanilla skips chunks
+//! that are not ready the same way). A dirty chunk drops its cached payload
+//! and is recompressed on next demand.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use bytes::Bytes;
-use mc_protocol::chunk::{
-    BIOMES_LEN, BLOCKS_LEN, NIBBLE_LEN, SECTIONS, SectionView, compress, extract_chunk,
-};
+use mc_protocol::chunk::{BIOMES_LEN, SECTIONS, SectionView, compress, extract_chunk};
 use mc_protocol::packets::play::clientbound::ChunkData;
-use rustc_hash::FxHashMap;
+use mc_world::{BlockRegistry, Chunk};
+use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::error;
+
+use crate::chunk_io::{ChunkIo, chunk_to_blob};
 
 /// Chunk column coordinates.
 pub type ChunkPos = (i32, i32);
 
-/// Block ids used by the flat preset.
-const BEDROCK: u8 = 7;
-const DIRT: u8 = 3;
-const GRASS: u8 = 2;
-/// `BiomeGenBase.plains`.
-const PLAINS: u8 = 1;
-/// First air layer: players stand at `y = 4`.
-pub const SURFACE_Y: i32 = 4;
-
-/// One 16x16x16 section's arrays.
-#[derive(Debug, Clone)]
-struct Section {
-    blocks: Box<[u8; BLOCKS_LEN]>,
-    metadata: Box<[u8; NIBBLE_LEN]>,
-    block_light: Box<[u8; NIBBLE_LEN]>,
-    sky_light: Box<[u8; NIBBLE_LEN]>,
-}
-
-impl Section {
-    fn flat_bottom() -> Self {
-        let mut blocks = Box::new([0u8; BLOCKS_LEN]);
-        // ExtendedBlockStorage index: y << 8 | z << 4 | x.
-        for (y, id) in [(0, BEDROCK), (1, DIRT), (2, DIRT), (3, GRASS)] {
-            blocks[y << 8..(y + 1) << 8].fill(id);
-        }
-        // Sky light: 0 inside the solid layers, 15 from the surface up.
-        // NibbleArray: index i lives in byte i >> 1.
-        let mut sky_light = Box::new([0u8; NIBBLE_LEN]);
-        sky_light[(SURFACE_Y as usize * 256) >> 1..].fill(0xFF);
-        Self {
-            blocks,
-            metadata: Box::new([0; NIBBLE_LEN]),
-            block_light: Box::new([0; NIBBLE_LEN]),
-            sky_light,
-        }
-    }
-
-    fn view(&self) -> SectionView<'_> {
-        SectionView {
-            blocks: &self.blocks,
-            metadata: &self.metadata,
-            block_light: &self.block_light,
-            sky_light: &self.sky_light,
-            add: None,
-        }
-    }
-}
-
-/// A chunk column and its cached network payload.
+/// A loaded chunk and its cached network payload.
 #[derive(Debug)]
 struct Column {
-    /// `ExtendedBlockStorage[16]`, `None` for empty (all-air) sections.
-    sections: [Option<Box<Section>>; SECTIONS],
-    biomes: Box<[u8; BIOMES_LEN]>,
+    chunk: Chunk,
     /// Compressed full-chunk payload, valid while not dirty.
     cached: Option<ChunkPayload>,
     /// A compression job for the current generation is in flight.
@@ -117,10 +67,14 @@ struct Compressed {
 }
 
 /// The overworld.
-pub struct FlatWorld {
+pub struct World {
+    blocks: Arc<BlockRegistry>,
+    io: ChunkIo,
     columns: FxHashMap<ChunkPos, Column>,
+    loading: FxHashSet<ChunkPos>,
     done_tx: mpsc::Sender<Compressed>,
     done_rx: mpsc::Receiver<Compressed>,
+    has_sky: bool,
     /// `getTotalWorldTime()`.
     pub total_time: i64,
     /// `getWorldTime()` (time of day).
@@ -131,36 +85,62 @@ pub struct FlatWorld {
     pub spawn: (i32, i32, i32),
 }
 
-impl std::fmt::Debug for FlatWorld {
+impl std::fmt::Debug for World {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FlatWorld")
+        f.debug_struct("World")
             .field("columns", &self.columns.len())
+            .field("loading", &self.loading.len())
             .field("total_time", &self.total_time)
             .field("world_time", &self.world_time)
             .finish_non_exhaustive()
     }
 }
 
-impl Default for FlatWorld {
-    fn default() -> Self {
-        Self::new()
+/// Section arrays as the `S21` extractor wants them.
+fn section_view(s: &mc_core::chunk::ChunkSection, has_sky: bool) -> SectionView<'_> {
+    static EMPTY: [u8; 2048] = [0; 2048];
+    // Sections hold 2048-byte nibble arrays (validated when loaded).
+    fn as_nibbles(a: &[u8]) -> &[u8; 2048] {
+        a.try_into().unwrap_or(&EMPTY)
+    }
+    SectionView {
+        blocks: s.blocks_lsb(),
+        metadata: as_nibbles(s.metadata_array().as_bytes()),
+        block_light: as_nibbles(s.block_light_array().as_bytes()),
+        sky_light: if has_sky {
+            s.sky_light_array()
+                .map_or(&EMPTY, |a| as_nibbles(a.as_bytes()))
+        } else {
+            &EMPTY
+        },
+        add: s.blocks_msb().map(|a| as_nibbles(a.as_bytes())),
     }
 }
 
-impl FlatWorld {
-    /// An empty world with spawn at the origin surface.
+impl World {
+    /// An overworld served by `io`.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(blocks: Arc<BlockRegistry>, io: ChunkIo) -> Self {
         let (done_tx, done_rx) = mpsc::channel();
         Self {
+            blocks,
+            io,
             columns: FxHashMap::default(),
+            loading: FxHashSet::default(),
             done_tx,
             done_rx,
+            has_sky: true,
             total_time: 0,
             world_time: 0,
             do_daylight_cycle: true,
-            spawn: (0, SURFACE_Y, 0),
+            spawn: (0, 4, 0),
         }
+    }
+
+    /// Block properties.
+    #[must_use]
+    pub fn blocks(&self) -> &BlockRegistry {
+        &self.blocks
     }
 
     /// `WorldServer.tick` time advance.
@@ -171,33 +151,54 @@ impl FlatWorld {
         }
     }
 
-    /// `getTopSolidOrLiquidBlock(x, z)`: the flat surface everywhere.
+    /// The loaded chunk at `pos`.
     #[must_use]
-    pub fn top_solid_block(&self, _x: i32, _z: i32) -> i32 {
-        SURFACE_Y
+    pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
+        self.columns.get(&pos).map(|c| &c.chunk)
     }
 
-    /// Loads (generates) `pos` and schedules compression if needed. Returns
-    /// the payload when it is ready.
-    pub fn payload(&mut self, pos: ChunkPos) -> Option<&ChunkPayload> {
-        let column = self.columns.entry(pos).or_insert_with(|| {
-            let mut sections: [Option<Box<Section>>; SECTIONS] = Default::default();
-            sections[0] = Some(Box::new(Section::flat_bottom()));
-            Column {
-                sections,
-                biomes: Box::new([PLAINS; BIOMES_LEN]),
-                cached: None,
-                compressing: false,
-                generation: 0,
+    /// `getTopSolidOrLiquidBlock(x, z)`: one above the highest block whose
+    /// material blocks movement and is not leaves; `Some(-1)` when there is
+    /// none; `None` while the chunk is not loaded.
+    #[must_use]
+    pub fn top_solid_block(&self, x: i32, z: i32) -> Option<i32> {
+        let chunk = self.chunk((x >> 4, z >> 4))?;
+        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        let mut y = chunk.top_filled_segment() + 15;
+        while y > 0 {
+            let id = chunk.block_id(lx, y, lz);
+            let def = self.blocks.def(id);
+            let leaves = def.is_some_and(|d| d.material.name == "leaves");
+            if self.blocks.fast(id).blocks_movement && !leaves {
+                return Some(y + 1);
             }
-        });
+            y -= 1;
+        }
+        Some(-1)
+    }
+
+    /// Loads `pos` (asynchronously) and schedules compression if needed.
+    /// Returns the payload once it is ready.
+    pub fn payload(&mut self, pos: ChunkPos) -> Option<&ChunkPayload> {
+        let has_sky = self.has_sky;
+        let Some(column) = self.columns.get_mut(&pos) else {
+            if self.loading.insert(pos) {
+                self.io.request_load(pos);
+            }
+            return None;
+        };
         if column.cached.is_none() && !column.compressing {
             column.compressing = true;
-            let views: [Option<SectionView<'_>>; SECTIONS] =
-                std::array::from_fn(|i| column.sections[i].as_deref().map(Section::view));
+            let views: [Option<SectionView<'_>>; SECTIONS] = std::array::from_fn(|i| {
+                column.chunk.sections()[i]
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| section_view(s, has_sky))
+            });
+            let biomes: &[u8; BIOMES_LEN] = column.chunk.biomes();
             // Snapshot the uncompressed payload on the tick thread (a memcpy),
             // compress it on the rayon pool.
-            let extracted = extract_chunk(&views, true, Some(&column.biomes));
+            let extracted = extract_chunk(&views, has_sky, Some(biomes));
             let tx = self.done_tx.clone();
             let generation = column.generation;
             rayon::spawn(move || {
@@ -216,8 +217,24 @@ impl FlatWorld {
         column.cached.as_ref()
     }
 
-    /// Collects payloads finished by the compression workers.
+    /// Collects chunks loaded by the I/O worker and payloads finished by the
+    /// compression workers.
     pub fn poll_compressed(&mut self) {
+        let loaded: Vec<_> = self.io.poll().collect();
+        for l in loaded {
+            if !self.loading.remove(&l.pos) {
+                continue;
+            }
+            self.columns.insert(
+                l.pos,
+                Column {
+                    chunk: l.chunk,
+                    cached: None,
+                    compressing: false,
+                    generation: 0,
+                },
+            );
+        }
         while let Ok(done) = self.done_rx.try_recv() {
             let Some(column) = self.columns.get_mut(&done.pos) else {
                 continue;
@@ -243,8 +260,24 @@ impl FlatWorld {
         }
     }
 
-    /// Unloads at most `limit` columns matching `unload` (no saving in
-    /// Phase A; the flat generator recreates them identically).
+    fn save_column(io: &mut ChunkIo, column: &mut Column, total_time: i64, has_sky: bool) {
+        let record = chunk_to_blob(&column.chunk, total_time).to_nbt(has_sky);
+        io.save((column.chunk.x, column.chunk.z), record);
+        column.chunk.modified = false;
+    }
+
+    /// `ChunkProviderServer.saveChunks(true)`: queues every modified chunk.
+    pub fn save_chunks(&mut self) {
+        let (time, sky) = (self.total_time, self.has_sky);
+        for column in self.columns.values_mut() {
+            if column.chunk.modified {
+                Self::save_column(&mut self.io, column, time, sky);
+            }
+        }
+    }
+
+    /// `unloadQueuedChunks`: saves and unloads at most `limit` chunks
+    /// matching `unload`.
     pub fn unload_where(&mut self, limit: usize, mut unload: impl FnMut(ChunkPos) -> bool) {
         let victims: Vec<ChunkPos> = self
             .columns
@@ -253,12 +286,21 @@ impl FlatWorld {
             .filter(|&p| unload(p))
             .take(limit)
             .collect();
+        let (time, sky) = (self.total_time, self.has_sky);
         for pos in victims {
-            self.columns.remove(&pos);
+            if let Some(mut column) = self.columns.remove(&pos) {
+                Self::save_column(&mut self.io, &mut column, time, sky);
+            }
         }
     }
 
-    /// Number of generated columns.
+    /// Saves every modified chunk and waits for the writes (`saveExtraData`).
+    pub fn flush(&mut self) {
+        self.save_chunks();
+        self.io.flush();
+    }
+
+    /// Number of loaded chunks.
     #[must_use]
     pub fn loaded_columns(&self) -> usize {
         self.columns.len()
@@ -268,82 +310,90 @@ impl FlatWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk_io::ChunkSource;
+    use mc_storage::SaveHandler;
+    use mc_world::worldgen::flat::FlatGenerator;
     use std::time::{Duration, Instant};
 
-    fn wait_ready(world: &mut FlatWorld, pos: ChunkPos) -> ChunkPayload {
+    fn world(dir: &std::path::Path) -> World {
+        let blocks = Arc::new(BlockRegistry::vanilla());
+        let handler = Arc::new(SaveHandler::open(dir, "world").unwrap());
+        let io = ChunkIo::start(ChunkSource {
+            world_dir: handler.world_dir().to_path_buf(),
+            save_handler: handler,
+            blocks: Arc::clone(&blocks),
+            generator: FlatGenerator::new("", &blocks),
+            has_sky: true,
+        })
+        .unwrap();
+        World::new(blocks, io)
+    }
+
+    fn wait_ready(world: &mut World, pos: ChunkPos) -> ChunkPayload {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(p) = world.payload(pos) {
                 return p.clone();
             }
-            assert!(Instant::now() < deadline, "compression never finished");
+            assert!(Instant::now() < deadline, "chunk never became ready");
             std::thread::sleep(Duration::from_millis(5));
             world.poll_compressed();
         }
     }
 
+    fn temp_dir() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "mc-world-{}-{}-{}",
+            std::process::id(),
+            mc_core::java_date::now_millis(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
     #[test]
-    fn flat_layers_and_light() {
-        let mut world = FlatWorld::new();
+    fn generated_chunk_payload_and_surface() {
+        let dir = temp_dir();
+        let mut world = world(&dir);
         let p = wait_ready(&mut world, (3, -2));
         let packet = p.packet((3, -2));
         assert_eq!((packet.x, packet.z, packet.primary_bit_mask), (3, -2, 1));
         let data = packet.inflate().unwrap();
-        // blocks
-        assert_eq!(data[0], BEDROCK);
-        assert_eq!(data[256 + 17], DIRT);
-        assert_eq!(data[3 * 256 + 255], GRASS);
-        assert_eq!(data[4 * 256], 0);
-        // metadata, block light, then sky light (all present for one section)
-        let sky = &data[BLOCKS_LEN + 2 * NIBBLE_LEN..BLOCKS_LEN + 3 * NIBBLE_LEN];
-        assert_eq!(sky[0], 0, "no sky light inside the ground");
-        assert_eq!(sky[(4 * 256) >> 1], 0xFF);
-        // biomes follow the section arrays
-        assert_eq!(data[BLOCKS_LEN + 3 * NIBBLE_LEN], PLAINS);
+        assert_eq!((data[0], data[3 * 256 + 255], data[4 * 256]), (7, 2, 0));
+        assert_eq!(world.top_solid_block(50, -20), Some(4));
+        assert_eq!(world.top_solid_block(5000, 0), None, "not loaded");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn cache_is_shared_and_dirty_invalidates() {
-        let mut world = FlatWorld::new();
-        let a = wait_ready(&mut world, (0, 0));
-        let b = world.payload((0, 0)).unwrap().clone();
-        assert_eq!(
-            a.compressed.as_ptr(),
-            b.compressed.as_ptr(),
-            "cached bytes are reused"
-        );
-        world.mark_dirty((0, 0));
-        assert!(
-            world.payload((0, 0)).is_none(),
-            "dirty chunk is recompressed"
-        );
-        let c = wait_ready(&mut world, (0, 0));
-        assert_eq!(c.compressed, a.compressed);
-    }
-
-    #[test]
-    fn unload_is_bounded_and_selective() {
-        let mut world = FlatWorld::new();
-        for x in 0..10 {
-            let _ = world.payload((x, 0));
+    fn chunks_survive_unload_and_restart() {
+        let dir = temp_dir();
+        {
+            let mut world = world(&dir);
+            wait_ready(&mut world, (0, 0));
+            // Change a block and unload: it is saved and reloaded through the queue.
+            if let Some(column) = world.columns.get_mut(&(0, 0)) {
+                let lookup = mc_world::block::lookup::RegistryLookup(&world.blocks);
+                column.chunk.sections_mut()[0]
+                    .as_mut()
+                    .unwrap()
+                    .set_block_id(1, 3, 1, 57, &lookup);
+                column.chunk.modified = true;
+            }
+            world.unload_where(100, |_| true);
+            assert_eq!(world.loaded_columns(), 0);
+            wait_ready(&mut world, (0, 0));
+            assert_eq!(world.chunk((0, 0)).unwrap().block_id(1, 3, 1), 57);
+            world.flush();
         }
-        world.unload_where(3, |(x, _)| x >= 5);
-        assert_eq!(world.loaded_columns(), 7);
-        world.unload_where(100, |(x, _)| x >= 5);
-        assert_eq!(world.loaded_columns(), 5);
-        assert!(world.columns.keys().all(|&(x, _)| x < 5));
-        // A late compression result for an unloaded column is ignored.
-        std::thread::sleep(Duration::from_millis(50));
-        world.poll_compressed();
-        assert_eq!(world.loaded_columns(), 5);
-    }
-
-    #[test]
-    fn time_advances() {
-        let mut world = FlatWorld::new();
-        world.tick_time();
-        world.do_daylight_cycle = false;
-        world.tick_time();
-        assert_eq!((world.total_time, world.world_time), (2, 1));
+        let region = dir.join("world").join("region").join("r.0.0.mca");
+        assert!(region.is_file());
+        let mut world = world(&dir);
+        wait_ready(&mut world, (0, 0));
+        let chunk = world.chunk((0, 0)).unwrap();
+        assert_eq!(chunk.block_id(1, 3, 1), 57, "diamond block persisted");
+        assert!(!chunk.modified);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

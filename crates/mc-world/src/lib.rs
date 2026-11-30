@@ -8,5 +8,8 @@
 //! and `docs/rust-migration/04_Modules/World_Simulation_and_Gen.md`.
 
 pub mod block;
+pub mod chunk;
+pub mod worldgen;
 
 pub use block::{BlockFastProps, BlockRegistry};
+pub use chunk::Chunk;

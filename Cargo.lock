@@ -819,6 +819,7 @@ dependencies = [
  "mc-network",
  "mc-protocol",
  "mc-storage",
+ "mc-world",
  "rayon",
  "rustc-hash",
  "tokio",

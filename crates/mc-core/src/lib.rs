@@ -8,6 +8,7 @@
 //! Specification: `docs/rust-migration/04_Modules/Core_and_NBT.md`.
 
 pub mod chat;
+pub mod chunk;
 pub mod crypto;
 pub mod error;
 pub mod java_date;

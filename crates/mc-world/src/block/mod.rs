@@ -8,6 +8,7 @@
 //! paths (collision, lighting, chunk sending, random ticks) index
 //! [`BlockRegistry::fast`] by id instead of matching on block kinds.
 
+pub mod lookup;
 #[rustfmt::skip]
 pub mod vanilla;
 

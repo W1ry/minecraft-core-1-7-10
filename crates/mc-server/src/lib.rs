@@ -7,6 +7,7 @@
 //!
 //! Specification: `docs/rust-migration/04_Modules/Server_Runtime_and_Modding.md`.
 
+pub mod chunk_io;
 pub mod favicon;
 pub mod lists;
 pub mod persistence;
@@ -105,18 +106,32 @@ pub fn parse_seed(text: &str) -> i64 {
 
 /// Opens `<universe>/<level-name>`, loading `level.dat` or creating a new
 /// (superflat) world, and starts the save worker.
-fn open_world(universe: &std::path::Path, props: &ServerProperties) -> io::Result<server::Storage> {
-    let handler = mc_storage::SaveHandler::open(universe, &props.level_name)
-        .map_err(|e| io::Error::other(e.to_string()))?;
+fn open_world(
+    universe: &std::path::Path,
+    props: &ServerProperties,
+) -> io::Result<(server::Storage, world::World)> {
+    let handler = Arc::new(
+        mc_storage::SaveHandler::open(universe, &props.level_name)
+            .map_err(|e| io::Error::other(e.to_string()))?,
+    );
+    let blocks = Arc::new(mc_world::BlockRegistry::vanilla());
     let loaded = handler.load_world_info().map_err(|e| {
         io::Error::other(format!(
             "level.dat and level.dat_old in {} are unreadable ({e}); refusing to overwrite them",
             handler.world_dir().display()
         ))
     })?;
+    let preset = |info: &mc_storage::WorldInfo| info.generator_options.clone();
     let info = match loaded {
         Some(info) => {
             info!("Loading world \"{}\"", props.level_name);
+            if info.terrain_type != "flat" {
+                warn!(
+                    "level.dat says terrain type {}, but only superflat terrain can be generated yet; \
+                     missing chunks will be superflat",
+                    info.terrain_type
+                );
+            }
             info
         }
         None => {
@@ -132,12 +147,26 @@ fn open_world(universe: &std::path::Path, props: &ServerProperties) -> io::Resul
                 "flat",
                 props.generator_settings.clone(),
             );
-            let (x, y, z) = crate::world::FlatWorld::new().spawn;
+            let generator =
+                mc_world::worldgen::flat::FlatGenerator::new(&info.generator_options, &blocks);
+            let ((x, y, z), found_biome) = generator.spawn_point(info.random_seed);
+            if !found_biome {
+                warn!("Unable to find spawn biome");
+            }
             (info.spawn_x, info.spawn_y, info.spawn_z) = (x, y, z);
             info.initialized = true;
             info
         }
     };
+    let generator = mc_world::worldgen::flat::FlatGenerator::new(&preset(&info), &blocks);
+    let io = chunk_io::ChunkIo::start(chunk_io::ChunkSource {
+        world_dir: handler.world_dir().to_path_buf(),
+        save_handler: Arc::clone(&handler),
+        blocks: Arc::clone(&blocks),
+        generator,
+        has_sky: true,
+    })?;
+    let world = world::World::new(blocks, io);
     let mut profile_cache =
         mc_storage::ProfileCache::new(universe.join(mc_storage::profile_cache::USERCACHE_FILE));
     if let Err(e) = profile_cache.load(mc_core::java_date::now_millis()) {
@@ -145,12 +174,15 @@ fn open_world(universe: &std::path::Path, props: &ServerProperties) -> io::Resul
         profile_cache =
             mc_storage::ProfileCache::new(universe.join(mc_storage::profile_cache::USERCACHE_FILE));
     }
-    let worker = persistence::SaveWorker::start(Arc::new(handler))?;
-    Ok(server::Storage {
-        worker,
-        info,
-        profile_cache,
-    })
+    let worker = persistence::SaveWorker::start(handler)?;
+    Ok((
+        server::Storage {
+            worker,
+            info,
+            profile_cache,
+        },
+        world,
+    ))
 }
 
 /// Starts the network listener and the tick thread. Must be called inside
@@ -206,8 +238,8 @@ pub async fn start(config: ServerConfig) -> io::Result<ServerHandle> {
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "server-port out of range"))?,
     };
 
-    let storage = open_world(&config.directory, &props)?;
-    let mut server = Server::new(props, rx, status, storage);
+    let (storage, world) = open_world(&config.directory, &props)?;
+    let mut server = Server::new(props, rx, status, storage, world);
     server.prepare_spawn_area();
     server.save_level();
 

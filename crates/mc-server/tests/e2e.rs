@@ -490,6 +490,12 @@ async fn player_position_survives_relog_and_restart() {
     for f in ["level.dat", "session.lock"] {
         assert!(world.join(f).is_file(), "{f} missing");
     }
+    let regions: Vec<_> = std::fs::read_dir(world.join("region"))
+        .expect("chunks are saved into region files")
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".mca"))
+        .collect();
+    assert!(!regions.is_empty(), "at least one .mca region file");
     let id = mc_core::util::offline_player_uuid("Steve");
     let player_file = world
         .join("playerdata")

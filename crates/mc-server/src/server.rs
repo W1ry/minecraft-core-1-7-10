@@ -23,7 +23,7 @@ use crate::lists::ServerLists;
 use crate::persistence::SaveWorker;
 use crate::player::Player;
 use crate::properties::ServerProperties;
-use crate::world::FlatWorld;
+use crate::world::World;
 use mc_storage::{ProfileCache, WorldInfo};
 
 /// Tick period.
@@ -117,7 +117,7 @@ pub struct Server {
     view_radius: i32,
     game_type: GameType,
     difficulty: Difficulty,
-    world: FlatWorld,
+    world: World,
     players: Vec<Player>,
     new_players: mpsc::Receiver<NewPlayerSession>,
     status: Arc<SharedStatus>,
@@ -180,8 +180,8 @@ impl Server {
         new_players: mpsc::Receiver<NewPlayerSession>,
         status: Arc<SharedStatus>,
         storage: Storage,
+        mut world: World,
     ) -> Self {
-        let mut world = FlatWorld::new();
         let info = &storage.info;
         world.spawn = (info.spawn_x, info.spawn_y, info.spawn_z);
         world.total_time = info.total_time;
@@ -248,7 +248,7 @@ impl Server {
                 let _ = self.world.payload((x, z));
             }
         }
-        let total = self.world.loaded_columns();
+        let total = ((2 * r + 1) * (2 * r + 1)) as usize;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.world.poll_compressed();
@@ -319,6 +319,7 @@ impl Server {
         if self.tick_counter % 900 == 0 {
             self.save_all_players();
             self.save_level();
+            self.world.save_chunks();
         }
     }
 
@@ -454,7 +455,8 @@ impl Server {
             let mut entity_rand = JavaRandom::new_unseeded();
             x += entity_rand.next_int_bounded(fuzz * 2) - fuzz;
             z += entity_rand.next_int_bounded(fuzz * 2) - fuzz;
-            sy = self.world.top_solid_block(x, z);
+            // The spawn area is loaded; fall back to the spawn height otherwise.
+            sy = self.world.top_solid_block(x, z).unwrap_or(sy);
         }
         let pos = (f64::from(x) + 0.5, f64::from(sy), f64::from(z) + 0.5);
 
@@ -632,6 +634,7 @@ impl Server {
             .collect();
         info!("Saving worlds");
         self.save_level();
+        self.world.flush();
         if let Err(e) = self.storage.profile_cache.save() {
             warn!("Failed to save usercache.json: {e}");
         }

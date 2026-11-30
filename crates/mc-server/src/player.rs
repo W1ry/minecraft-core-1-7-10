@@ -10,7 +10,7 @@ use rustc_hash::FxHashSet;
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use crate::world::{ChunkPos, FlatWorld};
+use crate::world::{ChunkPos, World};
 
 /// `S26PacketMapChunkBulk.func_149258_c()`: chunks sent per player per tick.
 pub const CHUNKS_PER_TICK: usize = 5;
@@ -287,7 +287,7 @@ impl Player {
     /// physics and arrive with `mc-world` in Phase B.
     pub fn handle_move(
         &mut self,
-        world: &mut FlatWorld,
+        world: &mut World,
         view_radius: i32,
         position: Option<(f64, f64, f64, f64)>,
         look: Option<(f32, f32)>,
@@ -375,7 +375,7 @@ impl Player {
 
     /// `PlayerManager.updateMountedMovingPlayer`: recompute watched chunks
     /// after moving at least 8 blocks.
-    fn update_watched_chunks(&mut self, _world: &mut FlatWorld, radius: i32) {
+    fn update_watched_chunks(&mut self, _world: &mut World, radius: i32) {
         let dx = self.managed_pos.0 - self.pos.0;
         let dz = self.managed_pos.1 - self.pos.2;
         if dx * dx + dz * dz < 64.0 {
@@ -421,7 +421,7 @@ impl Player {
 
     /// `EntityPlayerMP.onUpdate` chunk sending: up to five ready chunks per
     /// tick, in queue order; chunks still compressing stay queued.
-    pub fn send_chunks(&mut self, world: &mut FlatWorld) {
+    pub fn send_chunks(&mut self, world: &mut World) {
         let mut sent = 0;
         let mut i = 0;
         while i < self.chunk_queue.len() && sent < CHUNKS_PER_TICK {
