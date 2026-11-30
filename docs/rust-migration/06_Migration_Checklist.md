@@ -180,7 +180,7 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [ ] Pass all `mc-storage` golden tests (and test loading an existing 1.7.10 save directory)
 
 ### Stage B4: `mc-mod-api` (`[[04_Modules/Server_Runtime_and_Modding]]`)
-- [ ] Implement `ContentRegistrar` with dual `Vec<BlockFastProps>` hot-path table (`is_solid`, `is_opaque`, `light_opacity`, `light_value`, `hardness`, `blocks_movement`, `is_liquid`, `tick_randomly`) + cold `Vec<Arc<dyn BlockBehavior>>` / item / entity / tile-entity / biome / recipe registries (`>= 176` / `>= 4096`)
+- [ ] Implement `ContentRegistrar` (owned / `Cow` names so runtime-loaded mods can register without `&'static` data; materials and free-id allocation already exist on `BlockRegistry`) with dual `Vec<BlockFastProps>` hot-path table (`is_solid`, `is_opaque`, `light_opacity`, `light_value`, `hardness`, `blocks_movement`, `is_liquid`, `tick_randomly`) + cold `Vec<Arc<dyn BlockBehavior>>` / item / entity / tile-entity / biome / recipe registries (`>= 176` / `>= 4096`)
 - [ ] Implement cancellable `EventBus` (`BlockBreak`, `BlockPlace`, `PlayerInteract`, `EntitySpawn`, `EntityDamage`, `ServerChat`, `PlayerJoin/Quit`, `Tick`)
 - [ ] Implement `CustomPayloadRouter` (`MC|*` vanilla channels + arbitrary mod channels)
 - [ ] Implement `ExtraDataMap` attachments on `Entity`, `TileEntity`, `Chunk`, `WorldServer`

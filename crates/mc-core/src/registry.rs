@@ -33,7 +33,14 @@ pub enum RegistryError {
     /// The name is already taken.
     #[error("name {0} is already registered")]
     DuplicateName(String),
+    /// The id exceeds [`MAX_REGISTRY_ID`].
+    #[error("id {0} exceeds the largest registry id")]
+    IdTooLarge(u32),
 }
+
+/// Largest id a registry accepts (ids index a dense table; vanilla item ids
+/// are shorts).
+pub const MAX_REGISTRY_ID: u32 = 65_535;
 
 /// A namespaced registry of `T`.
 #[derive(Debug, Clone)]
@@ -75,6 +82,9 @@ impl<T> NamespacedRegistry<T> {
     /// `addObject(id, name, value)`.
     pub fn register(&mut self, id: u32, name: &str, value: T) -> Result<(), RegistryError> {
         let name = ensure_namespaced(name);
+        if id > MAX_REGISTRY_ID {
+            return Err(RegistryError::IdTooLarge(id));
+        }
         if let Some(Some((existing, _))) = self.by_id.get(id as usize) {
             return Err(RegistryError::DuplicateId {
                 id,
@@ -155,6 +165,12 @@ impl<T> NamespacedRegistry<T> {
             .filter_map(|(id, e)| e.as_ref().map(|(n, v)| (id as u32, n.as_str(), v)))
     }
 
+    /// The id of the default entry, if it is registered.
+    #[must_use]
+    pub fn default_id(&self) -> Option<u32> {
+        self.default_id
+    }
+
     /// One past the highest registered id.
     #[must_use]
     pub fn id_bound(&self) -> u32 {
@@ -198,6 +214,11 @@ mod tests {
         );
         assert!(r.register(1, "other", "X").is_err());
         assert!(r.register(5, "minecraft:stone", "X").is_err());
+        assert_eq!(
+            r.register(u32::MAX, "huge", "X"),
+            Err(RegistryError::IdTooLarge(u32::MAX))
+        );
+        assert_eq!(r.default_id(), Some(0));
         let plain: NamespacedRegistry<u8> = NamespacedRegistry::new();
         assert_eq!(plain.get(0), None);
     }

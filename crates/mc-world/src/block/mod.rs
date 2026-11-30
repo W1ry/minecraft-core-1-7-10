@@ -11,7 +11,7 @@
 #[rustfmt::skip]
 pub mod vanilla;
 
-use mc_core::registry::{NamespacedRegistry, RegistryError};
+use mc_core::registry::{NamespacedRegistry, RegistryError, ensure_namespaced};
 
 /// Largest block id the chunk format can store (12 bits).
 pub const MAX_BLOCK_ID: u16 = 4095;
@@ -189,6 +189,9 @@ pub enum BlockRegistryError {
     /// The block names a material that is not registered.
     #[error("unknown material {0}")]
     UnknownMaterial(&'static str),
+    /// A material with this name exists already.
+    #[error("material {0} is already registered")]
+    DuplicateMaterial(&'static str),
 }
 
 /// The block registry.
@@ -233,7 +236,7 @@ impl BlockRegistry {
             .find(|m| m.name == info.material)
             .ok_or(BlockRegistryError::UnknownMaterial(info.material))?;
         let fast = BlockFastProps {
-            is_air: info.name == "minecraft:air",
+            is_air: ensure_namespaced(info.name) == "minecraft:air",
             is_solid: material.solid,
             is_opaque: info.opaque_cube,
             is_normal_cube: info.normal_cube,
@@ -262,10 +265,11 @@ impl BlockRegistry {
             .unwrap_or(&BlockFastProps::AIR)
     }
 
-    /// Definition of `id`, falling back to air (`getBlockById`).
+    /// Definition of `id`, falling back to air (`getBlockById`); `None` only
+    /// when nothing (not even air) is registered for it.
     #[must_use]
-    pub fn def(&self, id: u16) -> &BlockDef {
-        self.registry.get(u32::from(id)).expect("air is registered")
+    pub fn def(&self, id: u16) -> Option<&BlockDef> {
+        self.registry.get(u32::from(id))
     }
 
     /// Definition of `id` without the air fallback.
@@ -274,16 +278,39 @@ impl BlockRegistry {
         self.registry.get_exact(u32::from(id))
     }
 
-    /// `getBlockFromName`: a registered name, or a numeric id string.
+    /// `getBlockFromName`: a registered name, else `Integer.parseInt(name)`
+    /// looked up by id, which (as in vanilla) resolves any unknown number
+    /// to air. `None` for a non-numeric unknown name.
     #[must_use]
     pub fn id_from_name(&self, name: &str) -> Option<u16> {
-        match self.registry.id_of(name) {
-            Some(id) => u16::try_from(id).ok(),
-            None => name
-                .parse::<u16>()
-                .ok()
-                .filter(|id| self.registry.contains_id(u32::from(*id))),
+        if let Some(id) = self.registry.id_of(name) {
+            return u16::try_from(id).ok();
         }
+        let number: i32 = name.parse().ok()?;
+        let registered = u32::try_from(number)
+            .ok()
+            .filter(|&id| self.registry.contains_id(id));
+        registered
+            .or_else(|| self.registry.default_id())
+            .and_then(|id| u16::try_from(id).ok())
+    }
+
+    /// Adds a material mods can refer to by name.
+    pub fn register_material(
+        &mut self,
+        material: VanillaMaterial,
+    ) -> Result<(), BlockRegistryError> {
+        if self.materials.iter().any(|m| m.name == material.name) {
+            return Err(BlockRegistryError::DuplicateMaterial(material.name));
+        }
+        self.materials.push(material);
+        Ok(())
+    }
+
+    /// The lowest unused id at or above `start` (mods allocate from 176).
+    #[must_use]
+    pub fn first_free_id(&self, start: u16) -> Option<u16> {
+        (start..=MAX_BLOCK_ID).find(|&id| !self.registry.contains_id(u32::from(id)))
     }
 
     /// Registry name of `id`.
@@ -340,6 +367,12 @@ mod tests {
         assert_eq!(reg.id_from_name("minecraft:grass"), Some(2));
         assert_eq!(reg.id_from_name("7"), Some(7));
         assert_eq!(reg.id_from_name("nope"), None);
+        assert_eq!(
+            reg.id_from_name("9999"),
+            Some(0),
+            "unknown numbers resolve to air"
+        );
+        assert_eq!(reg.id_from_name("-1"), Some(0));
         assert_eq!(reg.name_of(54), Some("minecraft:chest"));
 
         let air = reg.fast(0);
@@ -349,7 +382,8 @@ mod tests {
             &BlockFastProps::AIR,
             "unregistered ids read as air"
         );
-        assert_eq!(reg.def(3000).info.name, "minecraft:air");
+        assert_eq!(reg.def(3000).unwrap().info.name, "minecraft:air");
+        assert!(BlockRegistry::empty(Vec::new()).def(0).is_none());
 
         let stone = reg.fast(1);
         assert!(stone.is_solid && stone.is_opaque && !stone.is_air);
@@ -361,10 +395,10 @@ mod tests {
             "water, tall grass"
         );
         assert!(
-            reg.def(67).info.overrides("onBlockPlacedBy"),
+            reg.def(67).unwrap().info.overrides("onBlockPlacedBy"),
             "stairs orient on placement"
         );
-        assert_eq!(reg.def(1).info.sound.dig, "dig.stone");
+        assert_eq!(reg.def(1).unwrap().info.sound.dig, "dig.stone");
     }
 
     #[test]
@@ -379,6 +413,23 @@ mod tests {
         let mut dup = vanilla::BLOCKS[1].clone();
         dup.name = "mymod:dup";
         assert!(reg.register(dup).is_err(), "id 1 is taken");
+        assert_eq!(reg.first_free_id(176), Some(176));
+        let mut material = vanilla::MATERIALS[0];
+        material.name = "mymod:goo";
+        reg.register_material(material).unwrap();
+        assert!(reg.register_material(material).is_err());
+        let mut goo = vanilla::BLOCKS[1].clone();
+        goo.id = reg.first_free_id(176).unwrap();
+        goo.name = "mymod:goo";
+        goo.material = "mymod:goo";
+        reg.register(goo).unwrap();
+        assert_eq!(reg.first_free_id(176), Some(177));
+        // An un-namespaced "air" is still air.
+        let mut bare = BlockRegistry::empty(vanilla::MATERIALS.to_vec());
+        let mut air = vanilla::BLOCKS[0].clone();
+        air.name = "air";
+        bare.register(air).unwrap();
+        assert!(bare.fast(0).is_air);
         let mut big = vanilla::BLOCKS[1].clone();
         big.id = 4095;
         big.name = "mymod:last";
