@@ -135,7 +135,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// that is not ported (or look into a chunk that is not loaded).
     fn check_neighbours(&self, x: i32, y: i32, z: i32) -> Result<(), Unsupported> {
         for (dx, dy, dz) in NEIGHBOURS {
-            let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+            let (nx, ny, nz) = (x.wrapping_add(dx), y.wrapping_add(dy), z.wrapping_add(dz));
             if (0..256).contains(&ny) && self.chunks.chunk(nx >> 4, nz >> 4).is_none() {
                 return Err(Unsupported {
                     block: 0,
@@ -367,12 +367,12 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             && Some(clicked) != named("deadbush")
         {
             match side {
-                0 => y -= 1,
-                1 => y += 1,
-                2 => z -= 1,
-                3 => z += 1,
-                4 => x -= 1,
-                5 => x += 1,
+                0 => y = y.wrapping_sub(1),
+                1 => y = y.wrapping_add(1),
+                2 => z = z.wrapping_sub(1),
+                3 => z = z.wrapping_add(1),
+                4 => x = x.wrapping_sub(1),
+                5 => x = x.wrapping_add(1),
                 _ => {}
             }
         }

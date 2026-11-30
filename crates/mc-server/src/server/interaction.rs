@@ -36,14 +36,16 @@ const PLAYER_WIDTH: f32 = 0.6;
 const PLAYER_HEIGHT: f32 = 1.8;
 
 /// The face offset vanilla applies for `side` (none for other values).
+/// Java `int` arithmetic wraps; coordinates here come straight from the
+/// client, before any reach check.
 fn offset(x: i32, y: i32, z: i32, side: i32) -> (i32, i32, i32) {
     match side {
-        0 => (x, y - 1, z),
-        1 => (x, y + 1, z),
-        2 => (x, y, z - 1),
-        3 => (x, y, z + 1),
-        4 => (x - 1, y, z),
-        5 => (x + 1, y, z),
+        0 => (x, y.wrapping_sub(1), z),
+        1 => (x, y.wrapping_add(1), z),
+        2 => (x, y, z.wrapping_sub(1)),
+        3 => (x, y, z.wrapping_add(1)),
+        4 => (x.wrapping_sub(1), y, z),
+        5 => (x.wrapping_add(1), y, z),
         _ => (x, y, z),
     }
 }
@@ -484,6 +486,13 @@ mod tests {
         assert_eq!(window_slot_of_inventory(36), Some(8));
         assert_eq!(window_slot_of_inventory(39), Some(5));
         assert_eq!(window_slot_of_inventory(40), None);
+    }
+
+    #[test]
+    fn offsets_wrap_like_java() {
+        assert_eq!(offset(i32::MAX, 0, 0, 5), (i32::MIN, 0, 0));
+        assert_eq!(offset(0, 0, i32::MIN, 2), (0, 0, i32::MAX));
+        assert_eq!(offset(1, 2, 3, 255), (1, 2, 3));
     }
 
     #[test]
