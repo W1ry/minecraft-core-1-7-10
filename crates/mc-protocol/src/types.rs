@@ -181,7 +181,8 @@ impl ClientStatusAction {
 }
 
 /// `WorldType.worldTypes` names in id order (`null` slots skipped).
-pub const WORLD_TYPE_NAMES: [&str; 5] = ["default", "flat", "largeBiomes", "amplified", "default_1_1"];
+pub const WORLD_TYPE_NAMES: [&str; 5] =
+    ["default", "flat", "largeBiomes", "amplified", "default_1_1"];
 
 /// `WorldType.parseWorldType(name)` falling back to `DEFAULT` as
 /// `S01PacketJoinGame` does: case-insensitive match, canonical spelling.
@@ -251,11 +252,23 @@ mod tests {
 
     #[test]
     fn java_remainder_lookups() {
-        assert_eq!(UseEntityAction::from_id(1).unwrap(), UseEntityAction::Attack);
-        assert_eq!(UseEntityAction::from_id(3).unwrap(), UseEntityAction::Attack);
-        assert_eq!(UseEntityAction::from_id(-2).unwrap(), UseEntityAction::Interact);
+        assert_eq!(
+            UseEntityAction::from_id(1).unwrap(),
+            UseEntityAction::Attack
+        );
+        assert_eq!(
+            UseEntityAction::from_id(3).unwrap(),
+            UseEntityAction::Attack
+        );
+        assert_eq!(
+            UseEntityAction::from_id(-2).unwrap(),
+            UseEntityAction::Interact
+        );
         assert!(UseEntityAction::from_id(-1).is_err());
-        assert_eq!(ClientStatusAction::from_id(-3).unwrap(), ClientStatusAction::PerformRespawn);
+        assert_eq!(
+            ClientStatusAction::from_id(-3).unwrap(),
+            ClientStatusAction::PerformRespawn
+        );
         assert!(ClientStatusAction::from_id(-4).is_err());
         assert_eq!(Difficulty::from_id(7).unwrap(), Difficulty::Hard);
         assert_eq!(ChatVisibility::from_id(5).unwrap(), ChatVisibility::Hidden);
@@ -293,8 +306,13 @@ mod tests {
         assert_eq!(ItemStackWire::read(&mut r).unwrap(), None);
         assert_eq!(r.remaining(), 0);
 
-        let mut r = PacketReader::new(Bytes::from_static(&[0x00, 0x01, 0x40, 0x00, 0x00, 0xFF, 0xFF]));
+        let mut r = PacketReader::new(Bytes::from_static(&[
+            0x00, 0x01, 0x40, 0x00, 0x00, 0xFF, 0xFF,
+        ]));
         let stone = ItemStackWire::read(&mut r).unwrap().unwrap();
-        assert_eq!((stone.item_id, stone.count, stone.damage, stone.tag), (1, 64, 0, None));
+        assert_eq!(
+            (stone.item_id, stone.count, stone.damage, stone.tag),
+            (1, 64, 0, None)
+        );
     }
 }

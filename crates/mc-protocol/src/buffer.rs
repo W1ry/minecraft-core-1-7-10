@@ -37,6 +37,113 @@ pub fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
+/// `new String(bytes, StandardCharsets.UTF_8)`: decodes UTF-8 replacing
+/// malformed input with U+FFFD exactly like the JDK decoder.
+///
+/// The JDK differs from [`String::from_utf8_lossy`] in how many
+/// replacement characters it emits: an encoded surrogate (`ED A0 80`) or a
+/// structurally valid 4-byte sequence outside the Unicode range becomes a
+/// *single* U+FFFD, which changes the UTF-16 length that
+/// `readStringFromBuffer` checks.
+#[must_use]
+pub fn java_utf8_decode(src: &[u8]) -> String {
+    const REPL: char = '\u{FFFD}';
+    let cont = |b: u8| b & 0xC0 == 0x80;
+    let mut out = String::with_capacity(src.len());
+    let len = src.len();
+    let mut sp = 0;
+    while sp < len {
+        let b1 = src[sp];
+        sp += 1;
+        if b1 < 0x80 {
+            out.push(char::from(b1));
+        } else if b1 >> 5 == 0b110 && b1 & 0x1E != 0 {
+            // Two-byte sequence (C2..DF).
+            if sp < len {
+                let b2 = src[sp];
+                if cont(b2) {
+                    sp += 1;
+                    let c = (u32::from(b1 & 0x1F) << 6) | u32::from(b2 & 0x3F);
+                    out.push(char::from_u32(c).unwrap_or(REPL));
+                } else {
+                    out.push(REPL);
+                }
+                continue;
+            }
+            out.push(REPL);
+            break;
+        } else if b1 >> 4 == 0b1110 {
+            // Three-byte sequence.
+            let overlong = |b2: u8| b1 == 0xE0 && b2 & 0xE0 == 0x80;
+            if sp + 1 < len {
+                let (b2, b3) = (src[sp], src[sp + 1]);
+                if overlong(b2) || !cont(b2) || !cont(b3) {
+                    out.push(REPL);
+                    // malformed3: skip just the lead byte, or lead + b2.
+                    sp += if overlong(b2) || !cont(b2) { 0 } else { 1 };
+                } else {
+                    sp += 2;
+                    let c = (u32::from(b1 & 0x0F) << 12)
+                        | (u32::from(b2 & 0x3F) << 6)
+                        | u32::from(b3 & 0x3F);
+                    // Encoded surrogates are a single malformed unit.
+                    out.push(char::from_u32(c).unwrap_or(REPL));
+                }
+                continue;
+            }
+            if sp < len && (overlong(src[sp]) || !cont(src[sp])) {
+                out.push(REPL);
+                continue;
+            }
+            out.push(REPL);
+            break;
+        } else if b1 >> 3 == 0b11110 {
+            // Four-byte sequence (F0..F7 lead).
+            let bad_b2 = |b2: u8| {
+                (b1 == 0xF0 && !(0x90..=0xBF).contains(&b2))
+                    || (b1 == 0xF4 && b2 & 0xF0 != 0x80)
+                    || !cont(b2)
+            };
+            if sp + 2 < len {
+                let (b2, b3, b4) = (src[sp], src[sp + 1], src[sp + 2]);
+                let cp = (u32::from(b1 & 0x07) << 18)
+                    | (u32::from(b2 & 0x3F) << 12)
+                    | (u32::from(b3 & 0x3F) << 6)
+                    | u32::from(b4 & 0x3F);
+                if !cont(b2) || !cont(b3) || !cont(b4) || !(0x1_0000..=0x10_FFFF).contains(&cp) {
+                    out.push(REPL);
+                    // malformed4: consume 1, 2 or 3 bytes of the sequence.
+                    sp += if b1 > 0xF4 || bad_b2(b2) {
+                        0
+                    } else if !cont(b3) {
+                        1
+                    } else {
+                        2
+                    };
+                } else {
+                    sp += 3;
+                    out.push(char::from_u32(cp).unwrap_or(REPL));
+                }
+                continue;
+            }
+            if b1 > 0xF4 || (sp < len && bad_b2(src[sp])) {
+                out.push(REPL);
+                continue;
+            }
+            sp += 1;
+            if sp < len && !cont(src[sp]) {
+                out.push(REPL);
+                continue;
+            }
+            out.push(REPL);
+            break;
+        } else {
+            out.push(REPL);
+        }
+    }
+    out
+}
+
 /// Read cursor over one received frame.
 #[derive(Debug, Clone)]
 pub struct PacketReader {
@@ -164,7 +271,7 @@ impl PacketReader {
     /// `readStringFromBuffer(max)`.
     ///
     /// The byte length is capped at `max * 4`, malformed UTF-8 is replaced
-    /// with U+FFFD like `new String(bytes, UTF_8)`, and the decoded UTF-16
+    /// by [`java_utf8_decode`] like `new String(bytes, UTF_8)`, and the decoded UTF-16
     /// length is capped at `max`.
     pub fn read_string(&mut self, max: i32) -> Result<String, ProtocolError> {
         let len = self.read_var_int()?;
@@ -176,7 +283,7 @@ impl PacketReader {
             return Err(ProtocolError::StringNegativeLength);
         }
         let raw = self.read_bytes_signed(len)?;
-        let text = String::from_utf8_lossy(&raw).into_owned();
+        let text = java_utf8_decode(&raw);
         if utf16_len(&text) > usize::try_from(max).unwrap_or(0) {
             return Err(ProtocolError::StringTooLong { len, max });
         }
@@ -299,7 +406,19 @@ mod tests {
 
     #[test]
     fn var_int_round_trip_and_size() {
-        for v in [0, 1, 127, 128, 16383, 16384, 2_097_151, 2_097_152, i32::MAX, -1, i32::MIN] {
+        for v in [
+            0,
+            1,
+            127,
+            128,
+            16383,
+            16384,
+            2_097_151,
+            2_097_152,
+            i32::MAX,
+            -1,
+            i32::MIN,
+        ] {
             let bytes = var_int_bytes(v);
             assert_eq!(bytes.len(), var_int_size(v), "size of {v}");
             let mut r = PacketReader::new(Bytes::from(bytes));
@@ -339,7 +458,10 @@ mod tests {
         let mut b = BytesMut::new();
         assert!(b.put_string(&"a".repeat(32767)).is_ok());
         let err = b.put_string(&"a".repeat(32768)).unwrap_err();
-        assert_eq!(err.to_string(), "String too big (was 32768 bytes encoded, max 32767)");
+        assert_eq!(
+            err.to_string(),
+            "String too big (was 32768 bytes encoded, max 32767)"
+        );
     }
 
     #[test]

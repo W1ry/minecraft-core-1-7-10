@@ -33,7 +33,8 @@ pub trait PacketBody: Sized {
 /// A direction's packets across all states, as used by the frame codec.
 pub trait PacketSet: Sized {
     /// Decodes the body of packet `id` in `state` (`"Bad packet id"` if unknown).
-    fn decode(state: ConnectionState, id: i32, r: &mut PacketReader) -> Result<Self, ProtocolError>;
+    fn decode(state: ConnectionState, id: i32, r: &mut PacketReader)
+    -> Result<Self, ProtocolError>;
 
     /// The state this packet belongs to.
     fn state(&self) -> ConnectionState;
@@ -57,6 +58,9 @@ macro_rules! packet_group {
         }
     ) => {
         $(#[$meta])*
+        // Packets are built once and moved into the outbound queue; boxing the
+        // large variants would add an allocation per packet for no benefit.
+        #[allow(clippy::large_enum_variant)]
         #[derive(Debug, Clone, PartialEq)]
         pub enum $name {
             $(
@@ -121,6 +125,7 @@ macro_rules! packet_group {
 pub(crate) use packet_group;
 
 /// Any client-to-server packet.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Serverbound {
     /// `HANDSHAKING` state.
@@ -134,6 +139,7 @@ pub enum Serverbound {
 }
 
 /// Any server-to-client packet.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Clientbound {
     /// `STATUS` state.
@@ -145,9 +151,15 @@ pub enum Clientbound {
 }
 
 impl PacketSet for Serverbound {
-    fn decode(state: ConnectionState, id: i32, r: &mut PacketReader) -> Result<Self, ProtocolError> {
+    fn decode(
+        state: ConnectionState,
+        id: i32,
+        r: &mut PacketReader,
+    ) -> Result<Self, ProtocolError> {
         Ok(match state {
-            ConnectionState::Handshaking => Self::Handshake(handshake::HandshakeServerbound::decode(id, r)?),
+            ConnectionState::Handshaking => {
+                Self::Handshake(handshake::HandshakeServerbound::decode(id, r)?)
+            }
             ConnectionState::Status => Self::Status(status::StatusServerbound::decode(id, r)?),
             ConnectionState::Login => Self::Login(login::LoginServerbound::decode(id, r)?),
             ConnectionState::Play => Self::Play(play::PlayServerbound::decode(id, r)?),
@@ -192,7 +204,11 @@ impl PacketSet for Serverbound {
 }
 
 impl PacketSet for Clientbound {
-    fn decode(state: ConnectionState, id: i32, r: &mut PacketReader) -> Result<Self, ProtocolError> {
+    fn decode(
+        state: ConnectionState,
+        id: i32,
+        r: &mut PacketReader,
+    ) -> Result<Self, ProtocolError> {
         Ok(match state {
             // No clientbound packets exist in HANDSHAKING.
             ConnectionState::Handshaking => return Err(ProtocolError::BadPacketId(id)),

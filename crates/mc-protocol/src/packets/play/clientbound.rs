@@ -1,0 +1,493 @@
+//! Clientbound `PLAY` packets needed to join, spawn and move (Phase A).
+
+use bytes::{BufMut, Bytes, BytesMut};
+use mc_core::chat::ChatComponent;
+
+use crate::buffer::{PacketReader, PacketWrite};
+use crate::chunk::{self, ExtractedChunk, MAX_CHUNK_PAYLOAD};
+use crate::error::ProtocolError;
+use crate::packets::{PacketBody, chat_json};
+use crate::types::{Difficulty, GameType, canonical_world_type};
+
+/// `S00PacketKeepAlive`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepAlive {
+    /// Random key the client echoes in `C00PacketKeepAlive`.
+    pub key: i32,
+}
+
+impl PacketBody for KeepAlive {
+    const PRIORITY: bool = true;
+
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self { key: r.read_i32()? })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.key);
+        Ok(())
+    }
+}
+
+/// `S01PacketJoinGame`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinGame {
+    /// The player's entity id.
+    pub entity_id: i32,
+    /// Game mode.
+    pub game_type: GameType,
+    /// Hardcore flag (bit `8` of the game-mode byte).
+    pub hardcore: bool,
+    /// Dimension (`-1` nether, `0` overworld, `1` end).
+    pub dimension: i8,
+    /// World difficulty.
+    pub difficulty: Difficulty,
+    /// Tab-list size (`readUnsignedByte`).
+    pub max_players: u8,
+    /// `WorldType` name (`String(16)`); decoding canonicalises it and
+    /// falls back to `"default"` like `WorldType.parseWorldType`.
+    pub level_type: String,
+}
+
+impl PacketBody for JoinGame {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let entity_id = r.read_i32()?;
+        let mode = i32::from(r.read_u8()?);
+        Ok(Self {
+            entity_id,
+            hardcore: mode & 8 == 8,
+            game_type: GameType::from_id(mode & !8),
+            dimension: r.read_i8()?,
+            difficulty: Difficulty::from_id(i32::from(r.read_u8()?))?,
+            max_players: r.read_u8()?,
+            level_type: canonical_world_type(&r.read_string(16)?).to_owned(),
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        let mut mode = self.game_type.id();
+        if self.hardcore {
+            mode |= 8;
+        }
+        w.put_u8(mode as u8);
+        w.put_i8(self.dimension);
+        w.put_u8(self.difficulty.id() as u8);
+        w.put_u8(self.max_players);
+        w.put_string(&self.level_type)
+    }
+}
+
+/// `S02PacketChat`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chat {
+    /// Message component.
+    pub message: ChatComponent,
+}
+
+impl PacketBody for Chat {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            message: chat_json::read(r)?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        chat_json::write(&self.message, w)
+    }
+}
+
+/// `S03PacketTimeUpdate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeUpdate {
+    /// `getTotalWorldTime()`.
+    pub total_world_time: i64,
+    /// Time of day; negative tells the client the daylight cycle is frozen.
+    pub world_time: i64,
+}
+
+impl TimeUpdate {
+    /// Vanilla constructor: with `doDaylightCycle == false` the time of day is
+    /// negated, and `0` becomes `-1` so the sign still carries the flag.
+    #[must_use]
+    pub fn new(total_world_time: i64, world_time: i64, do_daylight_cycle: bool) -> Self {
+        let mut world_time = world_time;
+        if !do_daylight_cycle {
+            world_time = world_time.wrapping_neg();
+            if world_time == 0 {
+                world_time = -1;
+            }
+        }
+        Self {
+            total_world_time,
+            world_time,
+        }
+    }
+}
+
+impl PacketBody for TimeUpdate {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            total_world_time: r.read_i64()?,
+            world_time: r.read_i64()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i64(self.total_world_time);
+        w.put_i64(self.world_time);
+        Ok(())
+    }
+}
+
+/// `S05PacketSpawnPosition` (compass target).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnPosition {
+    /// Spawn x.
+    pub x: i32,
+    /// Spawn y.
+    pub y: i32,
+    /// Spawn z.
+    pub z: i32,
+}
+
+impl PacketBody for SpawnPosition {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            x: r.read_i32()?,
+            y: r.read_i32()?,
+            z: r.read_i32()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.x);
+        w.put_i32(self.y);
+        w.put_i32(self.z);
+        Ok(())
+    }
+}
+
+/// `S08PacketPlayerPosLook`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerPosLook {
+    /// Feet x.
+    pub x: f64,
+    /// **Eye** y: the server sends `posY + yOffset` (`+ (double) 1.62F`).
+    pub y: f64,
+    /// Feet z.
+    pub z: f64,
+    /// Yaw.
+    pub yaw: f32,
+    /// Pitch.
+    pub pitch: f32,
+    /// On ground.
+    pub on_ground: bool,
+}
+
+impl PacketBody for PlayerPosLook {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            x: r.read_f64()?,
+            y: r.read_f64()?,
+            z: r.read_f64()?,
+            yaw: r.read_f32()?,
+            pitch: r.read_f32()?,
+            on_ground: r.read_bool()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_f64_bits(self.x);
+        w.put_f64_bits(self.y);
+        w.put_f64_bits(self.z);
+        w.put_f32_bits(self.yaw);
+        w.put_f32_bits(self.pitch);
+        w.put_u8(u8::from(self.on_ground));
+        Ok(())
+    }
+}
+
+/// `S21PacketChunkData`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkData {
+    /// Chunk x.
+    pub x: i32,
+    /// Chunk z.
+    pub z: i32,
+    /// Ground-up continuous (biomes included; empty mask = unload).
+    pub ground_up_continuous: bool,
+    /// Sections included.
+    pub primary_bit_mask: u16,
+    /// Included sections with an `Add` array.
+    pub add_bit_mask: u16,
+    /// zlib-compressed payload (see [`crate::chunk`]).
+    pub compressed: Bytes,
+}
+
+impl ChunkData {
+    /// Builds the packet from an extracted payload, compressing it.
+    pub fn from_extracted(
+        x: i32,
+        z: i32,
+        ground_up_continuous: bool,
+        extracted: &ExtractedChunk,
+    ) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            x,
+            z,
+            ground_up_continuous,
+            primary_bit_mask: extracted.primary_bit_mask,
+            add_bit_mask: extracted.add_bit_mask,
+            compressed: chunk::compress(&extracted.data)?,
+        })
+    }
+
+    /// The vanilla client unload signal: continuous, no sections, no data
+    /// besides biomes.
+    pub fn unload(x: i32, z: i32) -> Result<Self, ProtocolError> {
+        let empty = chunk::extract_chunk(
+            &[None; chunk::SECTIONS],
+            true,
+            Some(&[0; chunk::BIOMES_LEN]),
+        );
+        Self::from_extracted(x, z, true, &empty)
+    }
+
+    /// Inflates the payload into the buffer size the vanilla client uses.
+    pub fn inflate(&self) -> Result<Vec<u8>, ProtocolError> {
+        chunk::inflate(
+            &self.compressed,
+            chunk::s21_inflate_len(self.primary_bit_mask, self.ground_up_continuous),
+        )
+    }
+}
+
+impl PacketBody for ChunkData {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let x = r.read_i32()?;
+        let z = r.read_i32()?;
+        let ground_up_continuous = r.read_bool()?;
+        let primary_bit_mask = r.read_u16()?;
+        let add_bit_mask = r.read_u16()?;
+        let len = r.read_i32()?;
+        Ok(Self {
+            x,
+            z,
+            ground_up_continuous,
+            primary_bit_mask,
+            add_bit_mask,
+            compressed: r.read_bytes_signed(len)?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.x);
+        w.put_i32(self.z);
+        w.put_u8(u8::from(self.ground_up_continuous));
+        w.put_u16(self.primary_bit_mask);
+        w.put_u16(self.add_bit_mask);
+        w.put_i32(self.compressed.len() as i32);
+        w.put_slice(&self.compressed);
+        Ok(())
+    }
+}
+
+/// Per-chunk header of `S26PacketMapChunkBulk`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BulkChunkMeta {
+    /// Chunk x.
+    pub x: i32,
+    /// Chunk z.
+    pub z: i32,
+    /// Sections included.
+    pub primary_bit_mask: u16,
+    /// Included sections with an `Add` array.
+    pub add_bit_mask: u16,
+}
+
+/// `S26PacketMapChunkBulk`: several full (ground-up) chunks in one zlib stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapChunkBulk {
+    /// Sky light arrays present (`!hasNoSky` of the first chunk's world).
+    pub sky_light: bool,
+    /// zlib stream of all chunk payloads concatenated in `chunks` order.
+    pub compressed: Bytes,
+    /// Chunk headers.
+    pub chunks: Vec<BulkChunkMeta>,
+}
+
+/// `S26PacketMapChunkBulk.func_149258_c()`: chunks per bulk packet.
+pub const MAX_BULK_CHUNKS: usize = 5;
+
+impl MapChunkBulk {
+    /// Builds the packet from full-chunk payloads (`extract_chunk` with
+    /// biomes), concatenating and compressing them.
+    pub fn from_extracted<'a>(
+        sky_light: bool,
+        chunks: impl IntoIterator<Item = (i32, i32, &'a ExtractedChunk)>,
+    ) -> Result<Self, ProtocolError> {
+        let mut data = Vec::new();
+        let mut metas = Vec::new();
+        for (x, z, e) in chunks {
+            data.extend_from_slice(&e.data);
+            metas.push(BulkChunkMeta {
+                x,
+                z,
+                primary_bit_mask: e.primary_bit_mask,
+                add_bit_mask: e.add_bit_mask,
+            });
+        }
+        Ok(Self {
+            sky_light,
+            compressed: chunk::compress(&data)?,
+            chunks: metas,
+        })
+    }
+
+    /// Inflates and splits the payload per chunk exactly as the vanilla client does.
+    pub fn inflate(&self) -> Result<Vec<Vec<u8>>, ProtocolError> {
+        let all = chunk::inflate(&self.compressed, MAX_CHUNK_PAYLOAD * self.chunks.len())?;
+        let mut offset = 0;
+        let mut out = Vec::with_capacity(self.chunks.len());
+        for m in &self.chunks {
+            let len = chunk::s26_chunk_len(m.primary_bit_mask, m.add_bit_mask, self.sky_light);
+            let end = offset + len;
+            let slice = all.get(offset..end).ok_or(ProtocolError::Underflow {
+                needed: end,
+                remaining: all.len(),
+            })?;
+            out.push(slice.to_vec());
+            offset = end;
+        }
+        Ok(out)
+    }
+}
+
+impl PacketBody for MapChunkBulk {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let count = r.read_i16()?;
+        let len = r.read_i32()?;
+        let sky_light = r.read_bool()?;
+        if count < 0 {
+            return Err(ProtocolError::NegativeLength(i32::from(count)));
+        }
+        let compressed = r.read_bytes_signed(len)?;
+        let mut chunks = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            chunks.push(BulkChunkMeta {
+                x: r.read_i32()?,
+                z: r.read_i32()?,
+                primary_bit_mask: r.read_u16()?,
+                add_bit_mask: r.read_u16()?,
+            });
+        }
+        Ok(Self {
+            sky_light,
+            compressed,
+            chunks,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i16(self.chunks.len() as i16);
+        w.put_i32(self.compressed.len() as i32);
+        w.put_u8(u8::from(self.sky_light));
+        w.put_slice(&self.compressed);
+        for m in &self.chunks {
+            w.put_i32(m.x);
+            w.put_i32(m.z);
+            w.put_u16(m.primary_bit_mask);
+            w.put_u16(m.add_bit_mask);
+        }
+        Ok(())
+    }
+}
+
+/// `S38PacketPlayerListItem`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerListItem {
+    /// Display name (`String(16)`).
+    pub name: String,
+    /// `true` adds/updates, `false` removes.
+    pub online: bool,
+    /// Latency in ms.
+    pub ping: i16,
+}
+
+impl PacketBody for PlayerListItem {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            name: r.read_string(16)?,
+            online: r.read_bool()?,
+            ping: r.read_i16()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_string(&self.name)?;
+        w.put_u8(u8::from(self.online));
+        w.put_i16(self.ping);
+        Ok(())
+    }
+}
+
+/// `S3FPacketCustomPayload`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomPayload {
+    /// Channel (`String(20)`).
+    pub channel: String,
+    /// Payload.
+    pub data: Bytes,
+}
+
+/// Largest clientbound plugin payload this codec writes.
+///
+/// Vanilla's constructor allows up to `1048575` bytes but writes the length
+/// with `writeShort`, so anything above `65535` desynchronises the client's
+/// `readUnsignedShort`; such payloads are rejected here instead.
+pub const MAX_CLIENTBOUND_PAYLOAD: usize = 65535;
+
+impl PacketBody for CustomPayload {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let channel = r.read_string(20)?;
+        let len = r.read_u16()?;
+        Ok(Self {
+            channel,
+            data: r.read_bytes(usize::from(len))?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        if self.data.len() > MAX_CLIENTBOUND_PAYLOAD {
+            return Err(ProtocolError::PayloadTooLarge {
+                limit: "65535 bytes",
+            });
+        }
+        w.put_string(&self.channel)?;
+        w.put_u16(self.data.len() as u16);
+        w.put_slice(&self.data);
+        Ok(())
+    }
+}
+
+/// `S40PacketDisconnect`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Disconnect {
+    /// Kick reason.
+    pub reason: ChatComponent,
+}
+
+impl PacketBody for Disconnect {
+    const PRIORITY: bool = true;
+
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            reason: chat_json::read(r)?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        chat_json::write(&self.reason, w)
+    }
+}

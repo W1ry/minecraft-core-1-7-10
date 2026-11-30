@@ -1,7 +1,11 @@
 # Golden-vector generators
 
-`McCoreGolden.java` produces `crates/mc-core/tests/golden/vectors.rs`, the
-expected values for the `mc-core` parity tests. It is compiled against the
+| Generator | Output | Covers |
+|---|---|---|
+| `McCoreGolden.java` | `crates/mc-core/tests/golden/vectors.rs` | Random, math, NBT, chat, crypto |
+| `McProtocolGolden.java` | `crates/mc-protocol/tests/golden/vectors.rs` | VarInt, strings, frame splitter/prepender, packet bytes, decoder errors, chunk packets, legacy ping, AES stream |
+
+`McCoreGolden.java` produces the expected values for the `mc-core` parity tests. It is compiled against the
 decompiled vanilla 1.7.10 sources, so every value comes from the original
 classes (`MathHelper`, `NBT*`, `CompressedStreamTools`, `IChatComponent`,
 `CryptManager`, …) running on a real JVM. The Rust tests never compare against
@@ -27,6 +31,11 @@ javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minec
       -d "$OUT/classes" tools/golden-java/McCoreGolden.java
 java -cp "$OUT/classes;$OUT;$CP" McCoreGolden crates/mc-core/tests/golden/vectors.rs
 cargo test -p mc-core --test golden
+
+# mc-protocol (same $OUT/$CP; Bootstrap.register() needs the full class graph)
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McProtocolGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McProtocolGolden crates/mc-protocol/tests/golden/vectors.rs
+cargo test -p mc-protocol --test golden
 ```
 
 `javac` prints deprecation/unchecked notes for the vanilla sources; they are
@@ -39,5 +48,10 @@ expected. On Linux/macOS use `:` as the classpath separator and drop `cygpath`.
 - The RSA vectors use a freshly generated key pair and random PKCS#1 padding, so
   those constants change on every run; the test only requires that Rust decrypts
   Java's ciphertext and re-encodes Java's public key byte-for-byte.
+- `McProtocolGolden` is fully deterministic. Packets whose constructors need a
+  live world or entity (`S21`, `S26`, `C02`, `C0A`, `C0B`, `C01EncryptionResponse`)
+  are built with the no-arg constructor and their fields set by reflection.
+  Tagged item stacks are compared by decoding only, because the GZIP deflate
+  stream differs between zlib implementations.
 - Everything else is deterministic, so a regeneration that changes any other
   constant indicates a behaviour difference in the reference sources or JDK.

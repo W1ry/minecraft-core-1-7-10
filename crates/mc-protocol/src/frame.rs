@@ -131,7 +131,10 @@ mod tests {
         assert_eq!(src.len(), 3, "incomplete frame leaves the buffer untouched");
         src.extend_from_slice(&[3, 0x00, 0x01, 9]);
         assert_eq!(split_frame(&mut src).unwrap().unwrap().as_ref(), &[1, 2, 3]);
-        assert_eq!(split_frame(&mut src).unwrap().unwrap().as_ref(), &[] as &[u8]);
+        assert_eq!(
+            split_frame(&mut src).unwrap().unwrap().as_ref(),
+            &[] as &[u8]
+        );
         assert_eq!(split_frame(&mut src).unwrap().unwrap().as_ref(), &[9]);
         assert!(src.is_empty());
     }

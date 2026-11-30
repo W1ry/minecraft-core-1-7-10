@@ -1,0 +1,651 @@
+//! Wire-format parity against vectors produced by the vanilla 1.7.10 classes
+//! (`tools/golden-java/McProtocolGolden.java`).
+
+#[rustfmt::skip]
+mod vectors;
+
+use bytes::{Bytes, BytesMut};
+use mc_core::chat::{ChatComponent, ChatFormatting};
+use mc_core::nbt::tag_id;
+use mc_protocol::buffer::{PacketReader, PacketWrite, var_int_size};
+use mc_protocol::cipher::StreamEncryptor;
+use mc_protocol::legacy_ping::{self, LegacyPing, LegacyPingInfo};
+use mc_protocol::packets::{handshake, login, play, status};
+use mc_protocol::status_response::{
+    PlayerCountData, SamplePlayer, ServerStatusResponse, VersionInfo,
+};
+use mc_protocol::types::{
+    ChatVisibility, ClientStatusAction, Difficulty, GameType, ItemStackWire, UseEntityAction,
+};
+use mc_protocol::{
+    Clientbound, ConnectionState, ProtocolError, Serverbound, decode_packet, encode_packet,
+    split_frame, write_frame,
+};
+use uuid::Uuid;
+use vectors::*;
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn err_text(e: &ProtocolError) -> String {
+    match e {
+        ProtocolError::Underflow { .. } => "underflow".into(),
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn var_ints() {
+    for &(value, encoded, size) in VAR_INTS {
+        let mut b = BytesMut::new();
+        b.put_var_int(value);
+        assert_eq!(hex(&b), encoded, "encode {value}");
+        assert_eq!(var_int_size(value), size, "size {value}");
+    }
+    for &(input, expected) in VAR_INT_READS {
+        let got = PacketReader::new(Bytes::from(unhex(input)))
+            .read_var_int()
+            .map_err(|e| err_text(&e));
+        assert_eq!(got, expected.map_err(str::to_owned), "read {input}");
+    }
+}
+
+#[test]
+fn strings() {
+    for &(s, encoded) in STRING_WRITES {
+        let mut b = BytesMut::new();
+        b.put_string(s).unwrap();
+        assert_eq!(hex(&b), encoded, "write {s:?}");
+    }
+    for &(input, max, expected) in STRING_READS {
+        let got = PacketReader::new(Bytes::from(unhex(input)))
+            .read_string(max)
+            .map_err(|e| err_text(&e));
+        assert_eq!(
+            got,
+            expected.map(str::to_owned).map_err(str::to_owned),
+            "read {input} max {max}"
+        );
+    }
+    let mut b = BytesMut::new();
+    let err = b.put_string(&"\u{e9}".repeat(16384)).unwrap_err();
+    assert_eq!(err.to_string(), STRING_TOO_BIG);
+}
+
+#[test]
+fn frame_splitter() {
+    for &(input, expected) in FRAME_SPLITS {
+        let mut src = BytesMut::from(&unhex(input)[..]);
+        let mut frames = Vec::new();
+        let got = loop {
+            match split_frame(&mut src) {
+                Ok(Some(f)) => frames.push(hex(&f)),
+                Ok(None) => break Ok((frames.join(","), hex(&src))),
+                Err(e) => break Err(e.to_string()),
+            }
+        };
+        let expected = expected
+            .map(|(f, rest)| (f.to_owned(), rest.to_owned()))
+            .map_err(str::to_owned);
+        assert_eq!(got, expected, "split {input}");
+    }
+}
+
+#[test]
+fn frame_prepender() {
+    for &(len, expected) in FRAME_PREPENDS {
+        let mut dst = BytesMut::new();
+        let got = write_frame(&vec![0; len], &mut dst)
+            .map(|()| hex(&dst[..dst.len() - len]))
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            got,
+            expected.map(str::to_owned).map_err(str::to_owned),
+            "len {len}"
+        );
+    }
+}
+
+fn notch() -> Uuid {
+    Uuid::parse_str("069a79f4-44e9-4726-a5be-fca90e38aaf5").unwrap()
+}
+
+fn expected_serverbound(name: &str) -> Serverbound {
+    use play::serverbound as c;
+    let play = |p: play::PlayServerbound| Serverbound::Play(p);
+    match name {
+        "handshake" => Serverbound::Handshake(
+            handshake::Handshake {
+                protocol_version: 5,
+                server_address: "localhost".into(),
+                server_port: 25565,
+                next_state: 2,
+            }
+            .into(),
+        ),
+        "server_query" => Serverbound::Status(status::ServerQuery.into()),
+        "ping" => Serverbound::Status(
+            status::Ping {
+                client_time: 1_234_567_890_123,
+            }
+            .into(),
+        ),
+        "login_start" => Serverbound::Login(
+            login::LoginStart {
+                name: "Notch".into(),
+            }
+            .into(),
+        ),
+        "encryption_response" => Serverbound::Login(
+            login::EncryptionResponse {
+                shared_secret: Bytes::from_static(&[1, 2, 3]),
+                verify_token: Bytes::from_static(&[4, 5, 6, 7]),
+            }
+            .into(),
+        ),
+        "c00_keep_alive" => play(c::KeepAlive { key: -559_038_737 }.into()),
+        "c01_chat" => play(
+            c::ChatMessage {
+                message: "/say h\u{e9}llo \u{2603}".into(),
+            }
+            .into(),
+        ),
+        "c02_use_entity" => play(
+            c::UseEntity {
+                entity_id: 42,
+                action: UseEntityAction::Attack,
+            }
+            .into(),
+        ),
+        "c03_player" => play(c::Player { on_ground: true }.into()),
+        "c04_position" => play(
+            c::PlayerPosition {
+                x: 1.5,
+                y: 64.0,
+                stance: 65.62,
+                z: -3.25,
+                on_ground: false,
+            }
+            .into(),
+        ),
+        "c05_look" => play(
+            c::PlayerLook {
+                yaw: 90.5,
+                pitch: -12.25,
+                on_ground: true,
+            }
+            .into(),
+        ),
+        "c06_pos_look" => play(
+            c::PlayerPosLook {
+                x: -100.125,
+                y: 70.0,
+                stance: 71.62,
+                z: 2e6,
+                yaw: 359.9,
+                pitch: 89.0,
+                on_ground: true,
+            }
+            .into(),
+        ),
+        "c07_digging" => play(
+            c::PlayerDigging {
+                status: 2,
+                x: 10,
+                y: 64,
+                z: -20,
+                face: 1,
+            }
+            .into(),
+        ),
+        "c08_place_empty" => play(
+            c::PlayerBlockPlacement {
+                x: -1,
+                y: 255,
+                z: -1,
+                direction: 255,
+                stack: None,
+                facing_x: 0.5,
+                facing_y: 1.0,
+                facing_z: 0.0,
+            }
+            .into(),
+        ),
+        // Decoding yields the byte-quantised cursor (0.3 * 16 -> 4 -> 0.25).
+        "c08_place_stone" => play(
+            c::PlayerBlockPlacement {
+                x: 3,
+                y: 63,
+                z: -7,
+                direction: 1,
+                stack: Some(ItemStackWire {
+                    item_id: 1,
+                    count: 64,
+                    damage: 0,
+                    tag: None,
+                }),
+                facing_x: 0.9375,
+                facing_y: 0.25,
+                facing_z: 0.0,
+            }
+            .into(),
+        ),
+        "c09_held_item" => play(c::HeldItemChange { slot: 3 }.into()),
+        "c0a_animation" => play(
+            c::Animation {
+                entity_id: 42,
+                animation: 1,
+            }
+            .into(),
+        ),
+        "c0b_entity_action" => play(
+            c::EntityAction {
+                entity_id: 42,
+                action: 4,
+                jump_boost: 0,
+            }
+            .into(),
+        ),
+        "c0c_input" => play(
+            c::Input {
+                strafe: 0.98,
+                forward: -0.5,
+                jumping: true,
+                sneaking: false,
+            }
+            .into(),
+        ),
+        "c0d_close_window" => play(c::CloseWindow { window_id: 5 }.into()),
+        "c0e_click_window" => play(
+            c::ClickWindow {
+                window_id: 0,
+                slot: 36,
+                button: 1,
+                action_number: 7,
+                mode: 0,
+                clicked_item: None,
+            }
+            .into(),
+        ),
+        "c0f_confirm" => play(
+            c::ConfirmTransaction {
+                window_id: 0,
+                uid: 7,
+                accepted: true,
+            }
+            .into(),
+        ),
+        "c11_enchant" => play(
+            c::EnchantItem {
+                window_id: 1,
+                button: 2,
+            }
+            .into(),
+        ),
+        "c12_sign" => play(
+            c::UpdateSign {
+                x: 1,
+                y: 64,
+                z: -1,
+                lines: ["a".into(), "b".into(), String::new(), "\u{a7}lZ".into()],
+            }
+            .into(),
+        ),
+        "c13_abilities" => play(
+            play::PlayerAbilities {
+                invulnerable: false,
+                flying: true,
+                allow_flying: true,
+                creative_mode: false,
+                fly_speed: 0.05,
+                walk_speed: 0.1,
+            }
+            .into(),
+        ),
+        "c14_tab_complete" => play(
+            c::TabComplete {
+                message: "/he".into(),
+            }
+            .into(),
+        ),
+        "c15_settings" => play(
+            c::ClientSettings {
+                locale: "en_US".into(),
+                view_distance: 2,
+                chat_visibility: ChatVisibility::System,
+                chat_colors: true,
+                difficulty: Difficulty::Hard,
+                show_cape: false,
+            }
+            .into(),
+        ),
+        "c16_status" => play(
+            c::ClientStatus {
+                status: ClientStatusAction::RequestStats,
+            }
+            .into(),
+        ),
+        "c17_payload" => play(
+            c::CustomPayload {
+                channel: "MC|Brand".into(),
+                data: Bytes::from_static(b"vanilla"),
+            }
+            .into(),
+        ),
+        other => panic!("no expected serverbound packet for {other}"),
+    }
+}
+
+fn expected_clientbound(name: &str) -> Clientbound {
+    use play::clientbound as s;
+    let play = |p: play::PlayClientbound| Clientbound::Play(p);
+    match name {
+        "server_info" => Clientbound::Status(
+            status::ServerInfo {
+                response: ServerStatusResponse {
+                    description: Some(
+                        ChatComponent::text("A <Minecraft> Server")
+                            .with_color(ChatFormatting::Gold),
+                    ),
+                    players: Some(PlayerCountData {
+                        max: 20,
+                        online: 1,
+                        sample: vec![SamplePlayer {
+                            id: Some(notch()),
+                            name: "Notch".into(),
+                        }],
+                    }),
+                    version: Some(VersionInfo {
+                        name: "1.7.10".into(),
+                        protocol: 5,
+                    }),
+                    favicon: Some("data:image/png;base64,AA==".into()),
+                },
+            }
+            .into(),
+        ),
+        "pong" => Clientbound::Status(
+            status::Pong {
+                client_time: 1_234_567_890_123,
+            }
+            .into(),
+        ),
+        "login_disconnect" => Clientbound::Login(
+            login::LoginDisconnect {
+                reason: ChatComponent::text("Kicked").with_color(ChatFormatting::Red),
+            }
+            .into(),
+        ),
+        "encryption_request" => Clientbound::Login(
+            login::EncryptionRequest {
+                server_id: String::new(),
+                public_key: Bytes::from_static(&[0x30, 0x03, 0x02, 0x01, 0x05]),
+                verify_token: Bytes::from_static(&[9, 8, 7, 6]),
+            }
+            .into(),
+        ),
+        "login_success" => Clientbound::Login(
+            login::LoginSuccess {
+                uuid: Some(notch()),
+                name: "Notch".into(),
+            }
+            .into(),
+        ),
+        "s00_keep_alive" => play(s::KeepAlive { key: 7 }.into()),
+        "s01_join_game" => play(
+            s::JoinGame {
+                entity_id: 17,
+                game_type: GameType::Creative,
+                hardcore: true,
+                dimension: 0,
+                difficulty: Difficulty::Normal,
+                max_players: 20,
+                level_type: "flat".into(),
+            }
+            .into(),
+        ),
+        "s01_join_game_survival" => play(
+            s::JoinGame {
+                entity_id: 1,
+                game_type: GameType::Survival,
+                hardcore: false,
+                dimension: -1,
+                difficulty: Difficulty::Peaceful,
+                max_players: 8,
+                level_type: "default".into(),
+            }
+            .into(),
+        ),
+        "s02_chat" => play(
+            s::Chat {
+                message: ChatComponent::text("hi"),
+            }
+            .into(),
+        ),
+        "s03_time_frozen" => play(s::TimeUpdate::new(1000, 6000, false).into()),
+        "s03_time_zero_frozen" => play(s::TimeUpdate::new(5, 0, false).into()),
+        "s03_time_running" => play(s::TimeUpdate::new(24000, 18000, true).into()),
+        "s05_spawn" => play(s::SpawnPosition { x: 0, y: 64, z: 0 }.into()),
+        "s08_pos_look" => play(
+            s::PlayerPosLook {
+                x: 0.5,
+                y: 64.0 + f64::from(1.62_f32),
+                z: 0.5,
+                yaw: 0.0,
+                pitch: 0.0,
+                on_ground: false,
+            }
+            .into(),
+        ),
+        "s38_player_list" => play(
+            s::PlayerListItem {
+                name: "Notch".into(),
+                online: true,
+                ping: 42,
+            }
+            .into(),
+        ),
+        "s39_abilities" => play(
+            play::PlayerAbilities {
+                invulnerable: true,
+                flying: false,
+                allow_flying: true,
+                creative_mode: true,
+                fly_speed: 0.05,
+                walk_speed: 0.1,
+            }
+            .into(),
+        ),
+        "s3f_payload" => play(
+            s::CustomPayload {
+                channel: "MC|Brand".into(),
+                data: Bytes::from_static(b"vanilla"),
+            }
+            .into(),
+        ),
+        "s40_disconnect" => play(
+            s::Disconnect {
+                reason: ChatComponent::translation("disconnect.timeout", Vec::new()),
+            }
+            .into(),
+        ),
+        other => panic!("no expected clientbound packet for {other}"),
+    }
+}
+
+/// Encodes `packet` with the frame codec and compares against Java's bytes.
+fn assert_encodes<P: mc_protocol::PacketSet>(
+    state: ConnectionState,
+    packet: &P,
+    java_frame: &[u8],
+    name: &str,
+) {
+    let mut scratch = BytesMut::new();
+    let mut dst = BytesMut::new();
+    encode_packet(state, packet, &mut scratch, &mut dst).unwrap();
+    let mut expected = BytesMut::new();
+    write_frame(java_frame, &mut expected).unwrap();
+    assert_eq!(hex(&dst), hex(&expected), "encode {name}");
+}
+
+#[test]
+fn packets_match_vanilla_bytes() {
+    for case in PACKETS {
+        let state = ConnectionState::from_id(case.state).unwrap();
+        let mut frame = BytesMut::new();
+        frame.put_var_int(case.id);
+        frame.extend_from_slice(&unhex(case.body));
+        let frame = frame.freeze();
+        if case.clientbound {
+            let expected = expected_clientbound(case.name);
+            assert_encodes(state, &expected, &frame, case.name);
+            let decoded: Clientbound = decode_packet(state, frame.clone()).unwrap().unwrap();
+            assert_eq!(decoded, expected, "decode {}", case.name);
+        } else {
+            let expected = expected_serverbound(case.name);
+            let decoded: Serverbound = decode_packet(state, frame.clone()).unwrap().unwrap();
+            assert_eq!(decoded, expected, "decode {}", case.name);
+            // Re-encoding the decoded value must reproduce the vanilla bytes
+            // (the expected value of c08_place_stone is the quantised decode).
+            assert_encodes(state, &decoded, &frame, case.name);
+        }
+    }
+}
+
+#[test]
+fn wrong_state_is_unregistered() {
+    let p = Clientbound::Play(play::clientbound::KeepAlive { key: 1 }.into());
+    let err = encode_packet(
+        ConnectionState::Login,
+        &p,
+        &mut BytesMut::new(),
+        &mut BytesMut::new(),
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "Can't serialize unregistered packet");
+}
+
+fn frame_with_id(id: i32, body: &str) -> Bytes {
+    let mut f = BytesMut::new();
+    f.put_var_int(id);
+    f.extend_from_slice(&unhex(body));
+    f.freeze()
+}
+
+#[test]
+fn chunk_data_inflates_like_the_client() {
+    let frame = frame_with_id(0x21, S21_BODY);
+    let Some(Clientbound::Play(play::PlayClientbound::ChunkData(chunk))) =
+        decode_packet(ConnectionState::Play, frame.clone()).unwrap()
+    else {
+        panic!("not S21");
+    };
+    assert_eq!(
+        (chunk.x, chunk.z, chunk.ground_up_continuous),
+        (-3, 12, true)
+    );
+    assert_eq!((chunk.primary_bit_mask, chunk.add_bit_mask), (1, 0));
+    let inflated = chunk.inflate().unwrap();
+    assert_eq!((inflated.len(), fnv(&inflated)), S21_INFLATED);
+    let packet = Clientbound::Play(chunk.into());
+    assert_encodes(ConnectionState::Play, &packet, &frame, "s21");
+}
+
+#[test]
+fn map_chunk_bulk_splits_like_the_client() {
+    let frame = frame_with_id(0x26, S26_BODY);
+    let Some(Clientbound::Play(play::PlayClientbound::MapChunkBulk(bulk))) =
+        decode_packet(ConnectionState::Play, frame.clone()).unwrap()
+    else {
+        panic!("not S26");
+    };
+    assert!(bulk.sky_light);
+    let coords: Vec<_> = bulk.chunks.iter().map(|c| (c.x, c.z)).collect();
+    assert_eq!(coords, [(0, 0), (1, -1)]);
+    let slices: Vec<_> = bulk
+        .inflate()
+        .unwrap()
+        .iter()
+        .map(|c| (c.len(), fnv(c)))
+        .collect();
+    assert_eq!(slices, S26_CHUNKS);
+    let packet = Clientbound::Play(bulk.into());
+    assert_encodes(ConnectionState::Play, &packet, &frame, "s26");
+}
+
+#[test]
+fn creative_action_with_tagged_item() {
+    let frame = frame_with_id(0x10, C10_SWORD_BODY);
+    let Some(Serverbound::Play(play::PlayServerbound::CreativeInventoryAction(action))) =
+        decode_packet(ConnectionState::Play, frame).unwrap()
+    else {
+        panic!("not C10");
+    };
+    assert_eq!(action.slot, 36);
+    let stack = action.stack.unwrap();
+    assert_eq!((stack.item_id, stack.count, stack.damage), (276, 1, 5));
+    let tag = stack.tag.unwrap();
+    let ench = tag.get_list("ench", tag_id::COMPOUND);
+    assert_eq!(ench.len(), 1);
+    assert_eq!(ench.get_compound_at(0).get_short("id"), 16);
+    assert_eq!(ench.get_compound_at(0).get_short("lvl"), 5);
+}
+
+#[test]
+fn decoder_outcomes() {
+    for (state, frame, expected) in DECODE_OUTCOMES {
+        let state = ConnectionState::from_id(*state).unwrap();
+        let got = decode_packet::<Serverbound>(state, Bytes::from(unhex(frame)));
+        match (expected, got) {
+            (Ok(()), Ok(Some(_))) => {}
+            (Err(Outcome::Io(msg)), Err(e)) => assert_eq!(&e.to_string(), msg, "frame {frame}"),
+            (Err(Outcome::Runtime(_)), Err(_)) => {}
+            (_, got) => panic!("frame {frame}: Java and Rust disagree, Rust gave {got:?}"),
+        }
+    }
+}
+
+#[test]
+fn legacy_ping_replies() {
+    let info = LegacyPingInfo {
+        motd: LEGACY_MOTD,
+        version: "1.7.10",
+        online: 3,
+        max: 20,
+    };
+    let reply = |kind| {
+        hex(&legacy_ping::encode_response(&legacy_ping::response_text(
+            kind, &info,
+        )))
+    };
+    assert_eq!(reply(LegacyPing::Pre13), LEGACY_PRE13);
+    assert_eq!(reply(LegacyPing::V14), LEGACY_V14);
+    assert_eq!(reply(LegacyPing::V16), LEGACY_V14);
+}
+
+#[test]
+fn aes_stream_matches_java_cipher() {
+    let plain: Vec<u8> = (0..100u32).map(|i| (i * 7 + 3) as u8).collect();
+    for split in [1, 16, 37, 100] {
+        let mut buf = plain.clone();
+        let mut enc = StreamEncryptor::new(b"0123456789abcdef");
+        for chunk in buf.chunks_mut(split) {
+            enc.encrypt(chunk);
+        }
+        assert_eq!(hex(&buf), AES_STREAM, "split {split}");
+    }
+}

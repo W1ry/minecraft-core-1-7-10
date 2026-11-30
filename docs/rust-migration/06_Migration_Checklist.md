@@ -29,12 +29,29 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
   - *Notes (Milestone 2):* expected values are generated from the vanilla classes by `tools/golden-java/McCoreGolden.java` into `crates/mc-core/tests/golden/vectors.rs` (22 parity suites: Random/Gaussian/StrictMath.log streams, full `SIN_TABLE`, Java number formatting, modified UTF-8, NBT byte-for-byte round trip + tracker totals, chat JSON/formatted text, RSA/X.509 interop, AES/CFB8, offline UUIDs). The NBT reader is iterative so 512-level nesting cannot overflow worker stacks. Documented parity limits (display-only or never produced by vanilla): compound entry order is insertion order rather than Java `HashMap` order; chat JSON parsing is strict JSON (Gson is lenient); unpaired UTF-16 surrogates become U+FFFD; translation literals like `%5%` are rejected.
 
 ### Stage A2: `mc-protocol` (MVP Subset — `[[04_Modules/Protocol_and_Codec]]`)
-- [ ] Implement `PacketBuffer` (`VarInt`, `String` byte/char limits, GZIP NBT) and VarInt frame splitter/prepender (`<= 3` byte header / `2 MiB - 1` max, trailing-bytes check)
-- [ ] Implement `AesCfb8` streaming encryptor/decryptor
-- [ ] Implement `EnumConnectionState` (`HANDSHAKING=-1`, `PLAY=0`, `STATUS=1`, `LOGIN=2`), `ServerStatusResponse` JSON, and Legacy `0xFE` ping
-- [ ] Implement Handshake (`C00`), Status (`C00`, `C01`, `S00`, `S01`), and Login (`C00`, `C01`, `S00`, `S01`, `S02`) packets
-- [ ] Implement minimum Play packets for spawn & movement: `S00KeepAlive`, `S01JoinGame`, `S03TimeUpdate`, `S05SpawnPosition`, `S08PlayerPosLook`, `S21ChunkData`, `S26MapChunkBulk`, `S38PlayerListItem`, `S39PlayerAbilities`, `S3FCustomPayload`, `S40Disconnect`, `C00KeepAlive`, `C03..C06Player*`, `C15ClientSettings`, `C17CustomPayload`
-- [ ] Pass `mc-protocol` MVP golden tests in [[05_Testing_and_Verification]]
+- [x] Implement `PacketBuffer` (`VarInt`, `String` byte/char limits, GZIP NBT) and VarInt frame splitter/prepender (`<= 3` byte header / `2 MiB - 1` max, trailing-bytes check)
+- [x] Implement `AesCfb8` streaming encryptor/decryptor
+- [x] Implement `EnumConnectionState` (`HANDSHAKING=-1`, `PLAY=0`, `STATUS=1`, `LOGIN=2`), `ServerStatusResponse` JSON, and Legacy `0xFE` ping
+- [x] Implement Handshake (`C00`), Status (`C00`, `C01`, `S00`, `S01`), and Login (`C00`, `C01`, `S00`, `S01`, `S02`) packets
+- [x] Implement minimum Play packets for spawn & movement: `S00KeepAlive`, `S01JoinGame`, `S03TimeUpdate`, `S05SpawnPosition`, `S08PlayerPosLook`, `S21ChunkData`, `S26MapChunkBulk`, `S38PlayerListItem`, `S39PlayerAbilities`, `S3FCustomPayload`, `S40Disconnect`, `C00KeepAlive`, `C03..C06Player*`, `C15ClientSettings`, `C17CustomPayload`
+- [x] Pass `mc-protocol` MVP golden tests in [[05_Testing_and_Verification]]
+  - *Notes (Milestone 3):*
+    - **Golden vectors.** `tools/golden-java/McProtocolGolden.java` runs the vanilla `PacketBuffer`, `MessageDeserializer2`/`MessageSerializer2`, packet classes, `PingResponseHandler` and `CryptManager` to produce `crates/mc-protocol/tests/golden/vectors.rs`. It has 12 suites:
+      - VarInt bytes and errors;
+      - string read/write, including JDK malformed-UTF-8 replacement;
+      - frame split and prepend;
+      - byte-exact encode/decode of 47 packets;
+      - decoder outcomes: bad id, trailing bytes, negative enum indices;
+      - `S21`/`S26` client-side inflate and slicing;
+      - tagged `ItemStack` decode;
+      - legacy ping replies;
+      - the AES/CFB8 stream.
+    - **Pulled forward from B2.** All 24 serverbound Play packets (`C00`..`C17`) and the `ItemStack` wire codec are implemented, so a vanilla client never gets `Bad packet id`. `S02Chat` is implemented as well.
+    - **String decoding.** `readStringFromBuffer` uses a port of the JDK UTF-8 decoder, because `from_utf8_lossy` emits a different number of U+FFFD characters for encoded surrogates and out-of-range 4-byte sequences.
+    - **Chunk inflate.** `chunk::inflate` zero-fills the buffer tail explicitly, because zlib-rs uses spare output space as scratch.
+    - **Deliberate deviations:**
+      - `S3F` payloads over 65535 bytes are rejected; vanilla truncates the `short` length and desynchronises the client.
+      - Client-side decoders (`S02LoginSuccess` UUID, status JSON) are strict where Gson/`UUID.fromString` are lenient.
 
 ### Stage A3: `mc-network` (`[[04_Modules/Network_Transport]]`)
 - [ ] Implement `NetworkSystem` Tokio TCP listener (`IP_TOS=24`, `30s` read timeout) and `PingResponseHandler` pre-frame hook
@@ -59,8 +76,11 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [ ] Pass all remaining `mc-core` golden tests from [[05_Testing_and_Verification]]
 
 ### Stage B2: `mc-protocol` (Full — `[[04_Modules/Protocol_and_Codec]]`)
-- [ ] Implement `PacketBuffer` `ItemStack` codec (`isDamageable || getShareTag` quirk) and `DataWatcher` wire codec
-- [ ] Implement remaining Play `C07..C14`, `C16` and `S02`, `S04`, `S06..S07`, `S09..S20`, `S22..S25`, `S27..S37`, `S3A..S3E` packets (all 99 wire packets complete)
+- [x] Implement `PacketBuffer` `ItemStack` wire codec (`ItemStackWire`) — done in Stage A2
+- [ ] Apply the `isDamageable() || getShareTag()` tag filter when building `ItemStackWire` from world items (needs the `mc-world` item registry)
+- [ ] Implement the `DataWatcher` wire codec
+- [x] Implement Play `C07..C14`, `C16` and `S02` — done in Stage A2
+- [ ] Implement remaining Play `S04`, `S06..S07`, `S09..S20`, `S22..S25`, `S27..S37`, `S3A..S3E` packets (all 99 wire packets complete)
 - [ ] Pass all `mc-protocol` golden tests from [[05_Testing_and_Verification]]
 
 ### Stage B3: `mc-storage` (`[[04_Modules/Storage_and_Anvil]]`)

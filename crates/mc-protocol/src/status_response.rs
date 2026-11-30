@@ -125,7 +125,8 @@ impl ServerStatusResponse {
                     for (i, entry) in sample.iter().enumerate() {
                         let entry = expect_object(entry, &format!("player[{i}]"))?;
                         let id = string_field(entry, "id")?;
-                        let id = Uuid::try_parse(&id).map_err(|_| ProtocolError::InvalidUuid(id))?;
+                        let id =
+                            Uuid::try_parse(&id).map_err(|_| ProtocolError::InvalidUuid(id))?;
                         data.sample.push(SamplePlayer {
                             id: Some(id),
                             name: string_field(entry, "name")?,
@@ -158,7 +159,10 @@ impl ServerStatusResponse {
     }
 }
 
-fn expect_object<'a>(value: &'a Value, name: &str) -> Result<&'a Map<String, Value>, ProtocolError> {
+fn expect_object<'a>(
+    value: &'a Value,
+    name: &str,
+) -> Result<&'a Map<String, Value>, ProtocolError> {
     value
         .as_object()
         .ok_or_else(|| ProtocolError::InvalidJson(format!("Expected {name} to be a JsonObject")))
@@ -169,8 +173,12 @@ fn string_field(obj: &Map<String, Value>, key: &str) -> Result<String, ProtocolE
         Some(Value::String(s)) => Ok(s.clone()),
         Some(Value::Number(n)) => Ok(n.to_string()),
         Some(Value::Bool(b)) => Ok(b.to_string()),
-        Some(_) => Err(ProtocolError::InvalidJson(format!("Expected {key} to be a string"))),
-        None => Err(ProtocolError::InvalidJson(format!("Missing {key}, expected to find a string"))),
+        Some(_) => Err(ProtocolError::InvalidJson(format!(
+            "Expected {key} to be a string"
+        ))),
+        None => Err(ProtocolError::InvalidJson(format!(
+            "Missing {key}, expected to find a string"
+        ))),
     }
 }
 
@@ -180,8 +188,12 @@ fn int_field(obj: &Map<String, Value>, key: &str) -> Result<i32, ProtocolError> 
             .as_i64()
             .and_then(|v| i32::try_from(v).ok())
             .ok_or_else(|| ProtocolError::InvalidJson(format!("Expected {key} to be an Int"))),
-        Some(_) => Err(ProtocolError::InvalidJson(format!("Expected {key} to be a Int"))),
-        None => Err(ProtocolError::InvalidJson(format!("Missing {key}, expected to find a Int"))),
+        Some(_) => Err(ProtocolError::InvalidJson(format!(
+            "Expected {key} to be a Int"
+        ))),
+        None => Err(ProtocolError::InvalidJson(format!(
+            "Missing {key}, expected to find a Int"
+        ))),
     }
 }
 
@@ -213,7 +225,7 @@ mod tests {
         let json = sample().to_json();
         assert_eq!(
             json,
-            "{\"description\":{\"text\":\"A Minecraft Server\"},\"players\":{\"max\":20,\"online\":1,\
+            "{\"description\":\"A Minecraft Server\",\"players\":{\"max\":20,\"online\":1,\
              \"sample\":[{\"id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"name\":\"Steve\"}]},\
              \"version\":{\"name\":\"1.7.10\",\"protocol\":5}}"
         );

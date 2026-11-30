@@ -6,7 +6,9 @@ use super::PlayerAbilities;
 use crate::buffer::{PacketReader, PacketWrite, utf16_len};
 use crate::error::ProtocolError;
 use crate::packets::PacketBody;
-use crate::types::{ChatVisibility, ClientStatusAction, Difficulty, ItemStackWire, UseEntityAction};
+use crate::types::{
+    ChatVisibility, ClientStatusAction, Difficulty, ItemStackWire, UseEntityAction,
+};
 
 /// `C00PacketKeepAlive`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,7 +299,9 @@ pub struct HeldItemChange {
 
 impl PacketBody for HeldItemChange {
     fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
-        Ok(Self { slot: r.read_i16()? })
+        Ok(Self {
+            slot: r.read_i16()?,
+        })
     }
 
     fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {

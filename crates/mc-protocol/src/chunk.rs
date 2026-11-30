@@ -82,9 +82,8 @@ pub fn extract_chunk(
     }
 
     let per_section = BLOCKS_LEN + NIBBLE_LEN * if sky_light { 3 } else { 2 };
-    let capacity = included * per_section
-        + adds * NIBBLE_LEN
-        + if biomes.is_some() { BIOMES_LEN } else { 0 };
+    let capacity =
+        included * per_section + adds * NIBBLE_LEN + if biomes.is_some() { BIOMES_LEN } else { 0 };
     let mut data = Vec::with_capacity(capacity);
 
     let present = || sections.iter().flatten();
@@ -114,8 +113,13 @@ pub fn extract_chunk(
 /// Run this off the tick thread and cache the result on the chunk; the
 /// returned [`Bytes`] is cheap to clone into every player's packet.
 pub fn compress(data: &[u8]) -> Result<Bytes, ProtocolError> {
-    let mut encoder = ZlibEncoder::new(Vec::with_capacity(data.len() / 4 + 64), Compression::default());
-    encoder.write_all(data).map_err(ProtocolError::Compression)?;
+    let mut encoder = ZlibEncoder::new(
+        Vec::with_capacity(data.len() / 4 + 64),
+        Compression::default(),
+    );
+    encoder
+        .write_all(data)
+        .map_err(ProtocolError::Compression)?;
     let out = encoder.finish().map_err(ProtocolError::Compression)?;
     Ok(Bytes::from(out))
 }
@@ -136,6 +140,9 @@ pub fn inflate(compressed: &[u8], expected_len: usize) -> Result<Vec<u8>, Protoc
             Err(_) => return Err(ProtocolError::BadCompressedData),
         }
     }
+    // The inflater may use the unreported tail of the buffer as scratch
+    // space; vanilla's buffer is zero beyond the inflated length.
+    out[filled..].fill(0);
     Ok(out)
 }
 

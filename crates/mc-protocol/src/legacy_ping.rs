@@ -156,13 +156,17 @@ mod tests {
         let mut v = vec![0xFE, 0x01, 0xFA];
         let channel: Vec<u16> = "MC|PingHost".encode_utf16().collect();
         v.extend_from_slice(&(channel.len() as i16).to_be_bytes());
-        channel.iter().for_each(|u| v.extend_from_slice(&u.to_be_bytes()));
+        channel
+            .iter()
+            .for_each(|u| v.extend_from_slice(&u.to_be_bytes()));
         let host_units: Vec<u16> = host.encode_utf16().collect();
         let payload_len = 3 + host_units.len() * 2 + 4;
         v.extend_from_slice(&(payload_len as u16).to_be_bytes());
         v.push(protocol);
         v.extend_from_slice(&(host_units.len() as i16).to_be_bytes());
-        host_units.iter().for_each(|u| v.extend_from_slice(&u.to_be_bytes()));
+        host_units
+            .iter()
+            .for_each(|u| v.extend_from_slice(&u.to_be_bytes()));
         v.extend_from_slice(&port.to_be_bytes());
         v
     }
@@ -172,7 +176,10 @@ mod tests {
         assert_eq!(detect(&[0xFE]), Some(LegacyPing::Pre13));
         assert_eq!(detect(&[0xFE, 0x01]), Some(LegacyPing::V14));
         assert_eq!(detect(&[0xFE, 0x02]), None);
-        assert_eq!(detect(&v16_ping("localhost", 25565, 78)), Some(LegacyPing::V16));
+        assert_eq!(
+            detect(&v16_ping("localhost", 25565, 78)),
+            Some(LegacyPing::V16)
+        );
         assert_eq!(detect(&[]), None);
         assert_eq!(detect(&[0x10, 0x00]), None);
     }
@@ -184,8 +191,16 @@ mod tests {
         let mut trailing = good.clone();
         trailing.push(0);
         assert_eq!(detect(&trailing), None, "trailing byte");
-        assert_eq!(detect(&v16_ping("localhost", 65536, 78)), None, "port too large");
-        assert_eq!(detect(&v16_ping("localhost", 25565, 72)), None, "protocol < 73");
+        assert_eq!(
+            detect(&v16_ping("localhost", 65536, 78)),
+            None,
+            "port too large"
+        );
+        assert_eq!(
+            detect(&v16_ping("localhost", 25565, 72)),
+            None,
+            "protocol < 73"
+        );
     }
 
     #[test]
@@ -201,7 +216,10 @@ mod tests {
             "A Minecraft Server\u{a7}3\u{a7}20"
         );
         let text = response_text(LegacyPing::V16, &info);
-        assert_eq!(text, "\u{a7}1\x00127\x001.7.10\x00A Minecraft Server\x003\x0020");
+        assert_eq!(
+            text,
+            "\u{a7}1\x00127\x001.7.10\x00A Minecraft Server\x003\x0020"
+        );
         let bytes = encode_response("\u{a7}1");
         assert_eq!(bytes, [0xFF, 0x00, 0x02, 0x00, 0xA7, 0x00, 0x31]);
     }
