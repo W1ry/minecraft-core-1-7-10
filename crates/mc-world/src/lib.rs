@@ -6,3 +6,7 @@
 //!
 //! Specifications: `docs/rust-migration/04_Modules/World_Blocks_and_Items.md`
 //! and `docs/rust-migration/04_Modules/World_Simulation_and_Gen.md`.
+
+pub mod block;
+
+pub use block::{BlockFastProps, BlockRegistry};

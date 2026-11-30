@@ -110,7 +110,8 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 ### Stage B1: `mc-core` (Full — `[[04_Modules/Core_and_NBT]]`)
 - [x] Implement `JavaRandom` and `MathHelper` core (`SIN_TABLE`, `floor_double`, `bucketInt`), `Vec3`, `AxisAlignedBB` — done in Stage A1 (see above)
 - [ ] Implement `MovingObjectPosition`, `EnumFacing` / `Facing` / `Direction`, `WeightedRandom`, and the `MathHelper` string-parse helpers (`parseIntWithDefault*`, `parseDoubleWithDefault*`)
-- [ ] Implement `RegistryNamespaced`, `RegistryNamespacedDefaultedByKey`, `ObjectIntIdentityMap`, `IntHashMap`, `LongHashMap`
+- [x] Implement `RegistryNamespaced`, `RegistryNamespacedDefaultedByKey` and `ObjectIntIdentityMap` (`mc-core::registry::NamespacedRegistry`: dense id `Vec` + name map, `minecraft:` namespacing, default-key fallback)
+- [ ] Implement `IntHashMap` and `LongHashMap` equivalents (only where iteration order is observable; otherwise `FxHashMap`)
 - [ ] Implement `JsonToNBT` SNBT parser, `Profiler`, and `CrashReport`
 - [ ] Pass all remaining `mc-core` golden tests from [[05_Testing_and_Verification]]
 
@@ -185,7 +186,19 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [ ] Implement `ExtraDataMap` attachments on `Entity`, `TileEntity`, `Chunk`, `WorldServer`
 
 ### Stage B5: `mc-world` (Incremental — `[[04_Modules/World_Blocks_and_Items]]` & `[[04_Modules/World_Simulation_and_Gen]]`)
-- [ ] Implement `Bootstrap` registration pipeline (`Blocks` `0..=175`, `BlockFire`, `Items` `256..=2267`, `StatList`, `Dispenser` behaviors) populating `Vec<BlockFastProps>` + `dyn BlockBehavior`
+- [x] Register the vanilla blocks with their properties: `mc-world::block::BlockRegistry::vanilla()` fills the per-id `BlockFastProps` table and the cold `BlockDef`s
+  - *Notes:*
+    - **Source of the data.** The table `crates/mc-world/src/block/vanilla.rs` is extracted by `tools/golden-java/McWorldBlocks.java` from the registered 1.7.10 objects after `Bootstrap.register()`, so no value is typed by hand. It covers 171 blocks and 34 materials:
+      - names and unlocalized names;
+      - material flags;
+      - hardness and resistance (as raw float bits);
+      - light opacity and value;
+      - cube, normal-cube and render flags;
+      - default bounds;
+      - sound type, item class and metadata pass-through;
+      - the behaviour hooks each Java class overrides (`onBlockPlaced`, `updateTick`, ...).
+    - **Open ids.** Unregistered ids read as air (the defaulted registry), and mods can register further ids up to 4095.
+- [ ] Implement block behaviours (`dyn BlockBehavior` per Java class: placement orientation, updates, drops, collision shapes), `BlockFire` flammability, `Items` `256..=2267`, `StatList`, `Dispenser` behaviors
 - [ ] Port `Material`, core solid/transparent/gravity/crop/fluid blocks, `TileEntity*` (`20` vanilla IDs + NBT), redstone wire/repeaters/comparators/pistons, TNT
 - [ ] Port `Item*`, `CraftingManager`, `FurnaceRecipes`, `Enchantment*`, `Potion*` / `PotionHelper`, and `28` `Container*` / `Slot*` inventories
 - [ ] Port `BiomeGen*` (`0..=39` + mutated `+128`), `21` `GenLayer*` layers, `NoiseGenerator*`, `ChunkProviderGenerate` / `Hell` / `End` / `Flat`, carvers, and `MapGenStructure*`

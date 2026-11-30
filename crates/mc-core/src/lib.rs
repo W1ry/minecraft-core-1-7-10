@@ -17,6 +17,7 @@ pub mod math;
 pub mod nbt;
 pub mod profile;
 pub mod random;
+pub mod registry;
 pub mod resource_location;
 pub mod util;
 
