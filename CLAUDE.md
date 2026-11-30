@@ -90,10 +90,9 @@ Take the remaining work in this order, highest visible gameplay value first. Eac
 2. **Small Atomic Steps:**
    - Work strictly on **one focused sub-module per session** (e.g., `mc-core::nbt` only, or `mc-protocol::packets::login` only).
    - Before coding that unit, read `docs/rust-migration/00_Index.md`, `01_Architecture_and_Stack.md`, `02_Data_Models_and_Storage.md`, `03_External_Contracts.md`, and the corresponding `04_Modules/<Module>.md` (paying close attention to every `> [!warning] Rust Migration Note`).
-3. **Verify Every Step:**
-   - Implement the sub-module together with unit tests and all applicable golden test vectors from `docs/rust-migration/05_Testing_and_Verification.md`.
-   - Run `cargo test --workspace` and `cargo clippy --workspace --all-targets` after **every completed unit**; fix all warnings and failures immediately.
-   - Check off `[x]` in `docs/rust-migration/06_Migration_Checklist.md` **only after** `cargo test` and `cargo clippy` pass with zero errors.
+3. **Verify Before Done:**
+   - Golden test vectors from `docs/rust-migration/05_Testing_and_Verification.md` (generated from the Java classes) are the main proof of parity. Add unit tests only where internal logic has no direct Java reference.
+   - Follow the check cycle in §5: quick checks while working, the full Definition of Done once before the final commit.
    - Never proceed to a dependent crate or phase while tests or clippy checks are failing.
 
 ---
@@ -106,22 +105,32 @@ If any obscure block/item/entity subclass detail needs extra verification during
 
 ---
 
-## 5. Multi-Agent Workflow & Cross-Model Review
+## 5. Check Cycle & Finishing a Task
 
-For every milestone or non-trivial module, execute this strict pipeline:
+### While working (intermediate steps)
+- Run only fast local checks: `cargo check` and targeted tests (`cargo test -p <crate>`, or a single test).
+- Do **not** run `clippy -D warnings` on intermediate iterations. Do not spend cycles cleaning up `dead_code` or temporary variables while the feature is unfinished.
+- Do **not** write separate unit tests for simple structs, getters and wrappers whose behaviour is already covered by golden or e2e tests. Unit tests are for complex internal logic with no direct Java reference.
 
-1. **Implement:** Delegate code generation to the `rust-implementer` subagent.
-2. **Verify:** Delegate golden tests, `cargo test`, and `cargo clippy` to the `test-runner` subagent.
-3. **Internal Audit:** Delegate 1-to-1 Java parity review to the `parity-auditor` subagent.
-4. **External Cross-Review (Antigravity CLI):** Before marking any milestone `[x]` in `docs/rust-migration/06_Migration_Checklist.md`, run an automated, read-only review via the `antigravity` CLI in print mode:
-   ```bash
-   git diff <milestone-base>..HEAD -- . ':!**/tests/golden/vectors.rs' > .tmp_review.diff
-   antigravity --mode plan --print-timeout 900s -p "Review .tmp_review.diff against docs/rust-migration/ for Minecraft 1.7.10 (protocol 5) 1-to-1 parity, wire-format bugs, panics on untrusted input, and Rust performance issues. Do not modify files. List only concrete CRITICAL and WARNING issues with file:line."
-   rm .tmp_review.diff
-   ```
-   Verify each reported issue against the code and the Java sources before acting on it, and fix every confirmed CRITICAL issue before checking the item off. If `antigravity` is not installed, skip this step and say so in the milestone report. `.tmp_review.diff` is git-ignored; generated golden vector files are excluded from the diff.
+### Before finishing a feature (Definition of Done)
+Run the full pass **once**, before the final commit:
+1. **Golden tests and crate suites:** `cargo test --workspace`. This includes the golden tests against Java 1.7.10, the network tests, e2e, and the `crate_dag.rs` dependency check.
+2. **Lint:** `cargo clippy --workspace --all-targets -- -D warnings`.
+3. **Update the plan:** check off finished items in `docs/rust-migration/06_Migration_Checklist.md`. Always take the current work order from that file, not from session memory.
 
-   The CLI uses its default model from `~/.gemini/antigravity-cli/settings.json` (currently `Gemini 4 Hydrogen (Medium)`); pass `--model` only if the user asks for another. If the quota is exhausted (`RESOURCE_EXHAUSTED`), do a self-review focused on the same points, say so in the report, and re-run the review once the quota is back.
+### External review (Antigravity)
+- Do **not** run it on every step or small commit.
+- Run it only when the user explicitly asks, or when closing a major milestone: player visibility, block behaviours, survival, crafting, world generation, mobs.
+- The command is read-only and runs in print mode:
+  ```bash
+  git diff <milestone-base>..HEAD -- . ':!**/vectors.rs' > .tmp_review.diff
+  antigravity --mode plan --print-timeout 900s -p "Review .tmp_review.diff against docs/rust-migration/ for Minecraft 1.7.10 (protocol 5) 1-to-1 parity, wire-format bugs, panics on untrusted input, and Rust performance issues. Do not modify files. List only concrete CRITICAL and WARNING issues with file:line."
+  rm .tmp_review.diff
+  ```
+- **Acting on findings:** verify each reported issue against the code and the Java sources before acting on it. Fix every confirmed CRITICAL issue before checking the milestone off.
+- **Files:** `.tmp_review.diff` is git-ignored. Generated vector files are excluded from the diff.
+- **Model:** the CLI uses its default model from `~/.gemini/antigravity-cli/settings.json` (currently `Gemini 4 Hydrogen (Medium)`). Pass `--model` only if the user asks for another.
+- **If the review cannot run:** when `antigravity` is not installed or its quota is exhausted (`RESOURCE_EXHAUSTED`), self-review the same points, say so in the report, and re-run the review once it is available.
 
 ---
 
@@ -144,7 +153,7 @@ For every milestone or non-trivial module, execute this strict pipeline:
   - placing and breaking blocks with two players.
 - **`mc-network/tests/connection.rs`**: transport, encryption, status.
 - **`mc-server/tests/crate_dag.rs`**: fails on any forbidden crate dependency (dev-dependencies included).
-- `cargo clippy --workspace --all-targets -- -D warnings` after every unit. There is no CI; run both locally.
+- `cargo clippy --workspace --all-targets -- -D warnings` as part of the Definition of Done (§5). There is no CI; run both locally.
 
 ### Manual check with an unmodified 1.7.10 client
 Start the server with `start-server.bat` (git-ignored, at the repo root). It builds the release binary and uses `server/` as the server directory; stop it with Ctrl+C so the world is saved. The saved `playerGameType` wins over `server.properties`, and there is no `/gamemode` yet: for creative tests set `gamemode=1` and log in with a new name (offline mode).
