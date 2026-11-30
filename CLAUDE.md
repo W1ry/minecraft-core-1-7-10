@@ -84,3 +84,20 @@ Convert the root `Cargo.toml` into a Cargo workspace with these 7 crates, but **
 The original MCP v9.08 decompiled Java 1.7.10 source tree used to derive this specification is located at:
 `c:\Users\User\Desktop\1710\src\minecraft\net\minecraft\` (and `c:\Users\User\Desktop\1710\jars\server.properties`).
 If any obscure block/item/entity subclass detail needs extra verification during implementation, inspect the exact original `.java` file cited in `04_Modules/`.
+
+---
+
+## 5. Multi-Agent Workflow & Cross-Model Review
+
+For every milestone or non-trivial module, execute this strict pipeline:
+
+1. **Implement:** Delegate code generation to the `rust-implementer` subagent.
+2. **Verify:** Delegate golden tests, `cargo test`, and `cargo clippy` to the `test-runner` subagent.
+3. **Internal Audit:** Delegate 1-to-1 Java parity review to the `parity-auditor` subagent.
+4. **External Cross-Review (Gemini CLI):** Before marking any milestone `[x]` in `docs/rust-migration/06_Migration_Checklist.md`, run an automated review via the `gemini` CLI (using subscription auth; ensure `GEMINI_API_KEY` is unset):
+   ```bash
+   git diff > .tmp_review.diff
+   gemini -p "Review .tmp_review.diff against docs/rust-migration/ for Minecraft 1.7.10 (protocol 5) 1-to-1 parity, wire-format bugs, panics on untrusted input, and Rust performance issues. List only concrete CRITICAL and WARNING issues with file:line."
+   rm .tmp_review.diff
+   ```
+   Fix every CRITICAL issue before checking the item off. If `gemini` is not installed, skip this step and say so in the milestone report. `.tmp_review.diff` is git-ignored.
