@@ -122,6 +122,18 @@ pub struct AuxEffect {
     pub data: i32,
 }
 
+/// A falling block to spawn: `new EntityFallingBlock(world, x, y, z,
+/// block, metadata)` and `spawnEntityInWorld`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FallingSpawn {
+    /// Position (the block's centre).
+    pub pos: (f64, f64, f64),
+    /// Block id.
+    pub block: u16,
+    /// Metadata.
+    pub metadata: i32,
+}
+
 /// What running a scheduled update did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickRun {
@@ -301,6 +313,16 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn tile_drops(&self) -> bool {
         self.tile_drops
     }
+    fn spawn_falling_block(&mut self, x: f64, y: f64, z: f64, block: u16, metadata: i32) {
+        self.falling.push(FallingSpawn {
+            pos: (x, y, z),
+            block,
+            metadata,
+        });
+    }
+    fn check_edit(&self, x: i32, y: i32, z: i32, block: u16) -> Option<&'static str> {
+        self.check_set_block(x, y, z, block).err().map(|u| u.what)
+    }
     fn play_aux_sfx(&mut self, by_player: bool, effect_id: i32, x: i32, y: i32, z: i32, data: i32) {
         self.effects.push(AuxEffect {
             by_player,
@@ -441,6 +463,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         };
         if let Err(u) = self.check_area(x, y, z, behavior.reach()) {
             return TickRun::Deferred(u);
+        }
+        if let Some(what) = behavior.refuse_tick(self, x, y, z) {
+            return TickRun::Deferred(Unsupported { block: id, what });
         }
         behavior.update_tick(self, x, y, z);
         TickRun::Ran
@@ -1145,13 +1170,13 @@ mod tests {
         let lookup = RegistryLookup(&blocks);
         grid.chunk_mut(0, 0)
             .unwrap()
-            .set_block_raw(&lookup, true, 3, 5, 3, 12, 0);
+            .set_block_raw(&lookup, true, 3, 5, 3, 81, 0);
         let mut queue = LightQueue::default();
         let world = Lighting::new(&mut grid, &blocks, true, &mut queue);
         assert_eq!(
             world.check_set_block(4, 5, 3, 1),
             Err(Unsupported {
-                block: 12,
+                block: 81,
                 what: "onNeighborBlockChange"
             })
         );

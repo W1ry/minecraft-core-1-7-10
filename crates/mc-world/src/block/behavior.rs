@@ -66,6 +66,12 @@ pub trait BlockWorld {
     /// `playAuxSFXAtEntity(player, id, x, y, z, data)` (`by_player`: the
     /// acting player, who is not sent it; otherwise `null`).
     fn play_aux_sfx(&mut self, by_player: bool, effect_id: i32, x: i32, y: i32, z: i32, data: i32);
+    /// `spawnEntityInWorld(new EntityFallingBlock(world, x, y, z, block,
+    /// metadata))`.
+    fn spawn_falling_block(&mut self, x: f64, y: f64, z: f64, block: u16, metadata: i32);
+    /// Why `setBlock(x, y, z, block, 3)` would need behaviour that is not
+    /// ported (`None`: it would not).
+    fn check_edit(&self, x: i32, y: i32, z: i32, block: u16) -> Option<&'static str>;
 }
 
 /// The entity placing a block (`EntityLivingBase` in `onBlockPlacedBy`).
@@ -273,6 +279,13 @@ pub trait BlockBehavior: Send + Sync + Debug {
         creative: bool,
     ) {
         let _ = (w, x, y, z, metadata, creative);
+    }
+
+    /// Why this block's scheduled update cannot run here yet (`None` = it
+    /// can), checked before [`Self::update_tick`].
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let _ = (w, x, y, z);
+        None
     }
 
     /// Why this block's reaction to a neighbour change cannot run here yet
@@ -959,6 +972,128 @@ impl BlockBehavior for Door {
     }
 }
 
+/// `BlockFalling.canFallBelow`: air, fire, water or lava.
+pub fn can_fall_below(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    let id = w.block(x, y, z);
+    if w.blocks().id_from_name("fire") == Some(id) {
+        return true;
+    }
+    w.blocks()
+        .def(id)
+        .is_none_or(|d| matches!(d.material.name, "air" | "water" | "lava"))
+}
+
+/// `BlockFalling` (`BlockSand`, `BlockGravel`): falls as an entity when
+/// nothing holds it.
+#[derive(Debug)]
+struct Falling {
+    id: u16,
+    /// `BlockSand.damageDropped`: the variant.
+    sand: bool,
+    /// `BlockGravel.getItemDropped`: sometimes flint.
+    gravel: bool,
+}
+
+impl Falling {
+    /// Where the block comes to rest: the lowest spot it can fall into.
+    fn landing(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> i32 {
+        let mut y = y;
+        while can_fall_below(w, x, y - 1, z) && y > 0 {
+            y -= 1;
+        }
+        y
+    }
+}
+
+impl BlockBehavior for Falling {
+    fn ports(&self, hook: &str) -> bool {
+        match hook {
+            "updateTick" | "onNeighborBlockChange" | "onBlockAdded" | "tickRate" => true,
+            "damageDropped" => self.sand,
+            "getItemDropped" => self.gravel,
+            _ => false,
+        }
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        2
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        w.schedule_update(x, y, z, self.id, 2);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        w.schedule_update(x, y, z, self.id, 2);
+    }
+
+    /// The fall removes the block and places it lower down: both edits must
+    /// be ported.
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if !(can_fall_below(w, x, y - 1, z) && y >= 0) {
+            return None;
+        }
+        if let Some(what) = w.check_edit(x, y, z, 0) {
+            return Some(what);
+        }
+        let land = Self::landing(w, x, y - 1, z);
+        if land > 0 {
+            return w.check_edit(x, land, z, self.id);
+        }
+        None
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // func_149830_m (fallInstantly is only set by world generation).
+        if !(can_fall_below(w, x, y - 1, z) && y >= 0) {
+            return;
+        }
+        if w.chunks_exist(x - 32, y - 32, z - 32, x + 32, y + 32, z + 32) {
+            let meta = i32::from(w.metadata(x, y, z));
+            w.spawn_falling_block(
+                f64::from(x as f32 + 0.5),
+                f64::from(y as f32 + 0.5),
+                f64::from(z as f32 + 0.5),
+                self.id,
+                meta,
+            );
+        } else {
+            set_block_to_air(w, x, y, z);
+            let land = Self::landing(w, x, y, z);
+            if land > 0 {
+                w.set_block_with_flags(x, land, z, self.id, 0, 3);
+            }
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        fortune: i32,
+    ) -> Option<u16> {
+        if self.gravel {
+            let fortune = fortune.min(3);
+            if w.rand().next_int_bounded(10 - fortune * 3) == 0 {
+                return Some(318);
+            }
+        }
+        item_from_block(w.blocks(), own)
+    }
+
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        if self.sand { i32::from(metadata) } else { 0 }
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -982,6 +1117,11 @@ pub(crate) fn vanilla_behavior(
         "BlockPumpkin" => Arc::new(Pumpkin),
         "BlockTorch" => Arc::new(Torch { id }),
         "BlockLadder" => Arc::new(Ladder { id }),
+        "BlockSand" | "BlockGravel" => Arc::new(Falling {
+            id,
+            sand: class == "BlockSand",
+            gravel: class == "BlockGravel",
+        }),
         "BlockDoor" => {
             let iron = blocks.def(id)?.material.name == "iron";
             // getItemDropped: Items.wooden_door / Items.iron_door.

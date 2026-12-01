@@ -6,6 +6,7 @@
 use mc_core::math::{AxisAlignedBB, floor_double};
 use rustc_hash::FxHashMap;
 
+use super::WorldEntity;
 use super::item::EntityItem;
 use crate::item::ItemRegistry;
 use crate::light::{ChunkMap, Lighting};
@@ -24,7 +25,7 @@ pub enum EntityEvent {
 pub struct EntityList {
     /// `loadedEntityList`, in tick order.
     loaded: Vec<i32>,
-    items: FxHashMap<i32, EntityItem>,
+    items: FxHashMap<i32, WorldEntity>,
     /// Each loaded chunk's `entityLists`.
     chunks: FxHashMap<(i32, i32), [Vec<i32>; 16]>,
     events: Vec<EntityEvent>,
@@ -46,13 +47,30 @@ impl EntityList {
 
     /// The entity `id`.
     #[must_use]
-    pub fn get(&self, id: i32) -> Option<&EntityItem> {
+    pub fn get(&self, id: i32) -> Option<&WorldEntity> {
         self.items.get(&id)
     }
 
     /// The entity `id`, mutably.
-    pub fn get_mut(&mut self, id: i32) -> Option<&mut EntityItem> {
+    pub fn get_mut(&mut self, id: i32) -> Option<&mut WorldEntity> {
         self.items.get_mut(&id)
+    }
+
+    /// The item entity `id`.
+    #[must_use]
+    pub fn get_item(&self, id: i32) -> Option<&EntityItem> {
+        match self.items.get(&id) {
+            Some(WorldEntity::Item(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The item entity `id`, mutably.
+    pub fn get_item_mut(&mut self, id: i32) -> Option<&mut EntityItem> {
+        match self.items.get_mut(&id) {
+            Some(WorldEntity::Item(e)) => Some(e),
+            _ => None,
+        }
     }
 
     /// Ids in `loadedEntityList` order.
@@ -85,12 +103,12 @@ impl EntityList {
     }
 
     /// `Chunk.addEntity`: into the chunk's list for the entity's height.
-    fn add_to_chunk(&mut self, cx: i32, cz: i32, e: &mut EntityItem) {
-        let i = list_index(e.base.pos[1]);
-        e.base.added_to_chunk = true;
-        e.base.chunk_coord = (cx, i, cz);
+    fn add_to_chunk(&mut self, cx: i32, cz: i32, e: &mut super::Entity) {
+        let i = list_index(e.pos[1]);
+        e.added_to_chunk = true;
+        e.chunk_coord = (cx, i, cz);
         self.had_entities.insert((cx, cz));
-        self.chunks.entry((cx, cz)).or_default()[i as usize].push(e.base.id);
+        self.chunks.entry((cx, cz)).or_default()[i as usize].push(e.id);
     }
 
     /// `Chunk.removeEntityAtIndex`.
@@ -105,14 +123,14 @@ impl EntityList {
 
     /// `World.spawnEntityInWorld` for a non-player entity: refused when its
     /// chunk is not loaded.
-    pub fn spawn<M: ChunkMap + ?Sized>(&mut self, w: &Lighting<'_, M>, mut e: EntityItem) -> bool {
-        let cx = floor_double(e.base.pos[0] / 16.0);
-        let cz = floor_double(e.base.pos[2] / 16.0);
+    pub fn spawn<M: ChunkMap + ?Sized>(&mut self, w: &Lighting<'_, M>, mut e: WorldEntity) -> bool {
+        let cx = floor_double(e.base().pos[0] / 16.0);
+        let cz = floor_double(e.base().pos[2] / 16.0);
         if w.chunks.chunk(cx, cz).is_none() {
             return false;
         }
-        self.add_to_chunk(cx, cz, &mut e);
-        let id = e.base.id;
+        self.add_to_chunk(cx, cz, e.base_mut());
+        let id = e.base().id;
         self.loaded.push(id);
         self.items.insert(id, e);
         self.events.push(EntityEvent::Added(id));
@@ -122,11 +140,11 @@ impl EntityList {
     /// `Chunk.onChunkLoad` / `World.addLoadedEntities`: the entities read
     /// with chunk `(cx, cz)` join it (whatever their position) and the
     /// world.
-    pub fn load_chunk(&mut self, cx: i32, cz: i32, entities: Vec<EntityItem>) {
+    pub fn load_chunk(&mut self, cx: i32, cz: i32, entities: Vec<WorldEntity>) {
         self.chunks.entry((cx, cz)).or_default();
         for mut e in entities {
-            self.add_to_chunk(cx, cz, &mut e);
-            let id = e.base.id;
+            self.add_to_chunk(cx, cz, e.base_mut());
+            let id = e.base().id;
             self.loaded.push(id);
             self.items.insert(id, e);
             self.events.push(EntityEvent::Added(id));
@@ -135,7 +153,7 @@ impl EntityList {
 
     /// The entities chunk `(cx, cz)` saves (`Chunk.entityLists` order).
     #[must_use]
-    pub fn chunk_entities(&self, cx: i32, cz: i32) -> Vec<&EntityItem> {
+    pub fn chunk_entities(&self, cx: i32, cz: i32) -> Vec<&WorldEntity> {
         self.chunks.get(&(cx, cz)).map_or_else(Vec::new, |lists| {
             lists
                 .iter()
@@ -184,8 +202,7 @@ impl EntityList {
                 for list in &lists[y0..=y1] {
                     for &id in list {
                         if self
-                            .items
-                            .get(&id)
+                            .get_item(id)
                             .is_some_and(|e| e.base.bb.intersects_with(bb))
                         {
                             out.push(id);
@@ -207,12 +224,12 @@ impl EntityList {
                 self.loaded.remove(i);
                 continue;
             };
-            if !e.base.dead {
+            if !e.base().dead {
                 self.update_entity(w, items, &mut e);
             }
-            if e.base.dead {
-                let (cx, cy, cz) = e.base.chunk_coord;
-                if e.base.added_to_chunk && w.chunks.chunk(cx, cz).is_some() {
+            if e.base().dead {
+                let (cx, cy, cz) = e.base().chunk_coord;
+                if e.base().added_to_chunk && w.chunks.chunk(cx, cz).is_some() {
                     self.remove_from_chunk(cx, cz, cy, id);
                 }
                 self.loaded.remove(i);
@@ -229,52 +246,60 @@ impl EntityList {
         &mut self,
         w: &mut Lighting<'_, M>,
         items: &ItemRegistry,
-        e: &mut EntityItem,
+        entity: &mut WorldEntity,
     ) {
-        let bx = floor_double(e.base.pos[0]);
-        let bz = floor_double(e.base.pos[2]);
+        let b = entity.base();
+        let bx = floor_double(b.pos[0]);
+        let bz = floor_double(b.pos[2]);
         if !w.check_chunks_exist(bx - 32, 0, bz - 32, bx + 32, 0, bz + 32) {
             return;
         }
-        e.base.last_tick_pos = e.base.pos;
-        e.base.prev_yaw = e.base.yaw;
-        e.base.prev_pitch = e.base.pitch;
-        if e.base.added_to_chunk {
-            e.base.ticks_existed += 1;
-            if e.update_before_merge(w) {
-                // searchForOtherItemsNearby.
-                let near = self.items_within(&e.base.bb.expand(0.5, 0.0, 0.5));
-                for other in near {
-                    if let Some(o) = self.items.get_mut(&other) {
-                        e.combine(o, items);
+        let b = entity.base_mut();
+        b.last_tick_pos = b.pos;
+        b.prev_yaw = b.yaw;
+        b.prev_pitch = b.pitch;
+        if b.added_to_chunk {
+            b.ticks_existed += 1;
+            match entity {
+                WorldEntity::Item(e) => {
+                    if e.update_before_merge(w) {
+                        // searchForOtherItemsNearby.
+                        let near = self.items_within(&e.base.bb.expand(0.5, 0.0, 0.5));
+                        for other in near {
+                            if let Some(o) = self.get_item_mut(other) {
+                                e.combine(o, items);
+                            }
+                        }
                     }
+                    e.update_after_merge(w);
                 }
+                WorldEntity::FallingBlock(e) => e.update(w, items),
             }
-            e.update_after_merge(w);
         }
+        let e = entity.base_mut();
         for k in 0..3 {
-            if !e.base.pos[k].is_finite() {
-                e.base.pos[k] = e.base.last_tick_pos[k];
+            if !e.pos[k].is_finite() {
+                e.pos[k] = e.last_tick_pos[k];
             }
         }
-        if !e.base.pitch.is_finite() {
-            e.base.pitch = e.base.prev_pitch;
+        if !e.pitch.is_finite() {
+            e.pitch = e.prev_pitch;
         }
-        if !e.base.yaw.is_finite() {
-            e.base.yaw = e.base.prev_yaw;
+        if !e.yaw.is_finite() {
+            e.yaw = e.prev_yaw;
         }
-        let cx = floor_double(e.base.pos[0] / 16.0);
-        let cy = floor_double(e.base.pos[1] / 16.0);
-        let cz = floor_double(e.base.pos[2] / 16.0);
-        let (ox, oy, oz) = e.base.chunk_coord;
-        if !e.base.added_to_chunk || ox != cx || oy != cy || oz != cz {
-            if e.base.added_to_chunk && w.chunks.chunk(ox, oz).is_some() {
-                self.remove_from_chunk(ox, oz, oy, e.base.id);
+        let cx = floor_double(e.pos[0] / 16.0);
+        let cy = floor_double(e.pos[1] / 16.0);
+        let cz = floor_double(e.pos[2] / 16.0);
+        let (ox, oy, oz) = e.chunk_coord;
+        if !e.added_to_chunk || ox != cx || oy != cy || oz != cz {
+            if e.added_to_chunk && w.chunks.chunk(ox, oz).is_some() {
+                self.remove_from_chunk(ox, oz, oy, e.id);
             }
             if w.chunks.chunk(cx, cz).is_some() {
                 self.add_to_chunk(cx, cz, e);
             } else {
-                e.base.added_to_chunk = false;
+                e.added_to_chunk = false;
             }
         }
     }

@@ -141,8 +141,18 @@ public class McWorldLightGolden {
         public Entity getEntityByID(int id) { return null; }
         Provider provider() { return (Provider) this.chunkProvider; }
 
-        /** Records the item entities blocks drop (they are not ticked). */
+        /** Records the item entities blocks drop (they are not added, so
+         *  their random motion stays out of the world) and the falling
+         *  blocks (which are added and ticked). */
         public boolean spawnEntityInWorld(Entity e) {
+            if (e instanceof net.minecraft.entity.item.EntityFallingBlock) {
+                net.minecraft.entity.item.EntityFallingBlock f = (net.minecraft.entity.item.EntityFallingBlock) e;
+                long x = Double.doubleToRawLongBits(e.posX), y = Double.doubleToRawLongBits(e.posY),
+                    z = Double.doubleToRawLongBits(e.posZ);
+                op("falling", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z,
+                    Block.getIdFromBlock(f.getBlock()), f.metadata);
+                return super.spawnEntityInWorld(e);
+            }
             if (e instanceof net.minecraft.entity.item.EntityItem) {
                 net.minecraft.entity.item.EntityItem item = (net.minecraft.entity.item.EntityItem) e;
                 ItemStack s = item.getEntityItem();
@@ -150,6 +160,7 @@ public class McWorldLightGolden {
                     z = Double.doubleToRawLongBits(e.posZ);
                 op("drop", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z,
                     Item.getIdFromItem(s.getItem()), s.stackSize, s.getMetadata(), item.delayBeforeCanPickup);
+                return true;
             }
             return super.spawnEntityInWorld(e);
         }
@@ -250,6 +261,7 @@ public class McWorldLightGolden {
         for (int i = 0; i < n; i++) {
             world.getWorldInfo().incrementTotalWorldTime(world.getWorldInfo().getWorldTotalTime() + 1L);
             world.tickUpdates(false);
+            world.updateEntities();
         }
     }
 
@@ -626,6 +638,10 @@ public class McWorldLightGolden {
         setBlock(46, 5, 34, 4, 0);
         snapshot();
         // Water washes a torch away.
+        fill(38, 5, 38, 43, 5, 38, 1, 0);
+        fill(38, 5, 43, 43, 5, 43, 1, 0);
+        fill(38, 5, 39, 38, 5, 42, 1, 0);
+        fill(43, 5, 39, 43, 5, 42, 1, 0);
         use(50, 0, 40, 4, 40, 1, 8, 16, 8, 0.0F);
         use(50, 0, 41, 4, 41, 1, 8, 16, 8, 0.0F);
         setBlock(40, 5, 41, 8, 0);
@@ -661,6 +677,29 @@ public class McWorldLightGolden {
         harvest(42, 5, 18);
         harvest(38, 6, 24, true);
         harvest(41, 5, 26, true);
+        snapshot();
+
+        // Falling sand and gravel on the roof in chunk (0, 0) (every chunk
+        // within 32 blocks is loaded, so they fall as entities), onto a
+        // torch, into water, after their support goes; an instant fall where
+        // the neighbourhood is not loaded.
+        seed(999);
+        setBlock(8, 20, 8, 12, 0);
+        setBlock(9, 20, 8, 12, 1);
+        setBlock(10, 22, 8, 13, 0);
+        setBlock(8, 30, 10, 12, 0);
+        setBlock(8, 31, 10, 12, 0);
+        setBlock(8, 32, 10, 13, 0);
+        setBlock(5, 25, 5, 12, 0);
+        use(50, 0, 11, 10, 11, 1, 8, 16, 8, 0.0F);
+        setBlock(11, 16, 11, 13, 0);
+        setBlock(8, 9, 14, 12, 0);
+        setBlock(7, 11, 3, 12, 0);
+        setBlock(44, 20, 44, 12, 0);
+        ticks(60);
+        snapshot();
+        harvest(8, 10, 8);
+        ticks(40);
         snapshot();
 
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) setPopulated(cx, cz);

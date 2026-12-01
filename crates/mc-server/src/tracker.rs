@@ -15,7 +15,7 @@ use mc_protocol::packets::play::clientbound::{
     SpawnObject, SpawnPlayer,
 };
 use mc_world::ItemRegistry;
-use mc_world::entity::item::EntityItem;
+use mc_world::entity::WorldEntity;
 use mc_world::entity::list::EntityList;
 use rustc_hash::FxHashSet;
 
@@ -340,9 +340,11 @@ impl Entry {
     }
 }
 
-/// `trackEntity(item)`: `addEntityToTracker(entity, 64, 20, true)`.
+/// `trackEntity`: `addEntityToTracker(item, 64, 20, true)` and
+/// `addEntityToTracker(fallingBlock, 160, 20, true)`.
 const ITEM_RANGE: i32 = 64;
-const ITEM_FREQUENCY: i32 = 20;
+const FALLING_RANGE: i32 = 160;
+const OBJECT_FREQUENCY: i32 = 20;
 
 /// `EntityTrackerEntry` of a non-player entity (an item entity).
 #[derive(Debug, Clone)]
@@ -362,15 +364,20 @@ struct ObjectEntry {
     tracking: FxHashSet<i32>,
 }
 
-/// `S0EPacketSpawnObject(item, 2, 1)`.
-fn spawn_item_packet(e: &EntityItem) -> SpawnObject {
-    let b = &e.base;
-    SpawnObject::new(b.id, 2, 1, b.pos, b.yaw, b.pitch, b.motion)
+/// `EntityTrackerEntry.func_151260_c`: `S0E` of an item (type 2, data 1)
+/// or a falling block (type 70, data `block | metadata << 16`).
+fn spawn_object_packet(e: &WorldEntity) -> SpawnObject {
+    let b = e.base();
+    let (kind, data) = match e {
+        WorldEntity::Item(_) => (2, 1),
+        WorldEntity::FallingBlock(f) => (70, i32::from(f.block) | f.metadata << 16),
+    };
+    SpawnObject::new(b.id, kind, data, b.pos, b.yaw, b.pitch, b.motion)
 }
 
 impl ObjectEntry {
-    fn new(e: &EntityItem, range: i32, frequency: i32, send_velocity: bool) -> Self {
-        let b = &e.base;
+    fn new(e: &WorldEntity, range: i32, frequency: i32, send_velocity: bool) -> Self {
+        let b = e.base();
         Self {
             entity_id: b.id,
             range,
@@ -401,24 +408,24 @@ impl ObjectEntry {
     }
 
     /// `updatePlayerEntity(watcher)`.
-    fn update_player_entity(&mut self, players: &mut [Player], watcher: usize, e: &EntityItem) {
+    fn update_player_entity(&mut self, players: &mut [Player], watcher: usize, e: &WorldEntity) {
         let w = &mut players[watcher];
         let dx = w.pos.0 - f64::from(self.encoded.0 / 32);
         let dz = w.pos.2 - f64::from(self.encoded.2 / 32);
         let r = f64::from(self.range);
         if dx >= -r && dx <= r && dz >= -r && dz <= r {
-            let (cx, _, cz) = e.base.chunk_coord;
+            let (cx, _, cz) = e.base().chunk_coord;
             if !self.tracking.contains(&w.entity_id) && has_chunk(w, (cx, cz)) {
                 self.tracking.insert(w.entity_id);
-                w.connection.send(spawn_item_packet(e));
+                w.connection.send(spawn_object_packet(e));
                 w.connection.send(EntityMetadata {
-                    entity_id: e.base.id,
-                    metadata: e.base.watcher.all(),
+                    entity_id: e.base().id,
+                    metadata: e.base().watcher.all(),
                 });
-                self.last_motion = e.base.motion;
+                self.last_motion = e.base().motion;
                 if self.send_velocity {
                     w.connection
-                        .send(EntityVelocity::new(e.base.id, e.base.motion));
+                        .send(EntityVelocity::new(e.base().id, e.base().motion));
                 }
             }
         } else if self.tracking.remove(&w.entity_id) {
@@ -428,8 +435,8 @@ impl ObjectEntry {
     }
 
     /// `updatePlayerList(players)` for an entity that rides nothing.
-    fn update_player_list(&mut self, players: &mut [Player], e: &mut EntityItem) {
-        let pos = e.base.pos;
+    fn update_player_list(&mut self, players: &mut [Player], e: &mut WorldEntity) {
+        let pos = e.base().pos;
         let [lx, ly, lz] = self.last_pos;
         let moved = (pos[0] - lx).powi(2) + (pos[1] - ly).powi(2) + (pos[2] - lz).powi(2);
         if !self.first_update_done || moved > 16.0 {
@@ -439,9 +446,9 @@ impl ObjectEntry {
                 self.update_player_entity(players, i, e);
             }
         }
-        if self.update_counter % self.frequency == 0 || e.base.watcher.has_changed() {
+        if self.update_counter % self.frequency == 0 || e.base().watcher.has_changed() {
             self.ticks_since_teleport += 1;
-            let b = &e.base;
+            let b = e.base();
             let x = b.size.multiply_by_32_and_round(pos[0]);
             let y = floor_double(pos[1] * 32.0);
             let z = b.size.multiply_by_32_and_round(pos[2]);
@@ -531,7 +538,7 @@ impl ObjectEntry {
             }
             // sendMetadataToAllAssociatedPlayers (an item is no player, so
             // only the trackers get it).
-            if let Some(changed) = e.base.watcher.take_changed() {
+            if let Some(changed) = e.base_mut().watcher.take_changed() {
                 self.send(
                     players,
                     &EntityMetadata {
@@ -551,20 +558,20 @@ impl ObjectEntry {
             // An item's head yaw is always 0: no S19.
         }
         self.update_counter = self.update_counter.wrapping_add(1);
-        if e.base.velocity_changed {
+        if e.base().velocity_changed {
             self.send(
                 players,
-                &EntityVelocity::new(self.entity_id, e.base.motion).into(),
+                &EntityVelocity::new(self.entity_id, e.base().motion).into(),
             );
-            e.base.velocity_changed = false;
+            e.base_mut().velocity_changed = false;
         }
     }
 }
 
 impl EntityTracker {
-    /// `trackEntity(item)` when it joins the world: an entry, offered to
-    /// every player.
-    pub fn track_item(
+    /// `trackEntity(entity)` for an item or falling block joining the
+    /// world: an entry, offered to every player.
+    pub fn track_object(
         &mut self,
         players: &mut [Player],
         entities: &EntityList,
@@ -577,8 +584,13 @@ impl EntityTracker {
         if self.objects.iter().any(|o| o.entity_id == entity_id) {
             return;
         }
-        let range = ITEM_RANGE.min(view_distance * 16 - 16);
-        let mut entry = ObjectEntry::new(e, range, ITEM_FREQUENCY, true);
+        let range = match e {
+            WorldEntity::Item(_) => ITEM_RANGE,
+            WorldEntity::FallingBlock(_) => FALLING_RANGE,
+        };
+        // maxTrackingDistanceThreshold: the view distance.
+        let range = range.min(view_distance * 16 - 16);
+        let mut entry = ObjectEntry::new(e, range, OBJECT_FREQUENCY, true);
         for i in 0..players.len() {
             entry.update_player_entity(players, i, e);
         }
@@ -705,7 +717,7 @@ impl EntityTracker {
         for &pos in chunks {
             for o in &mut self.objects {
                 if let Some(e) = entities.get(o.entity_id) {
-                    let (cx, _, cz) = e.base.chunk_coord;
+                    let (cx, _, cz) = e.base().chunk_coord;
                     if (cx, cz) == pos {
                         o.update_player_entity(players, index, e);
                     }

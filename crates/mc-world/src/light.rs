@@ -118,6 +118,8 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub tile_drops: bool,
     /// `playAuxSFXAtEntity` calls, for the caller to send.
     pub effects: Vec<crate::edit::AuxEffect>,
+    /// Falling blocks to spawn (`new EntityFallingBlock`).
+    pub falling: Vec<crate::edit::FallingSpawn>,
     /// `World.rand` (a private one when the caller gave none).
     pub(crate) rand: Option<&'a mut mc_core::JavaRandom>,
     pub(crate) own_rand: Option<mc_core::JavaRandom>,
@@ -150,6 +152,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             drops: Vec::new(),
             tile_drops: true,
             effects: Vec::new(),
+            falling: Vec::new(),
             rand: None,
             own_rand: None,
         }

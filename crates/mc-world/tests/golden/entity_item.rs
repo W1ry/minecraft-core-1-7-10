@@ -6,9 +6,9 @@
 use mc_core::JavaRandom;
 use mc_core::nbt::{NbtCompound, NbtSizeTracker, read_root};
 use mc_world::block::lookup::RegistryLookup;
-use mc_world::entity::Entity;
 use mc_world::entity::item::EntityItem;
 use mc_world::entity::list::EntityList;
+use mc_world::entity::{Entity, WorldEntity};
 use mc_world::{BlockRegistry, Chunk, ItemRegistry, ItemStack, LightQueue, Lighting};
 
 use super::Chunks;
@@ -24,7 +24,7 @@ fn fnv(h: &mut u64, v: u64, bytes: u32) {
 fn state(list: &EntityList) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for &id in list.ids() {
-        let e = list.get(id).expect("loaded");
+        let e = list.get_item(id).expect("loaded");
         let b = &e.base;
         fnv(&mut h, id as u32 as u64, 4);
         for d in [
@@ -75,7 +75,7 @@ fn spawn(list: &mut EntityList, view: &Lighting<'_, Chunks>, items: &ItemRegistr
         stack.tag = Some(tag);
     }
     e.set_stack(Some(stack), items);
-    assert!(list.spawn(view, e), "spawn {i}");
+    assert!(list.spawn(view, WorldEntity::Item(e)), "spawn {i}");
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn item_entities_match_vanilla() {
     let saved: Vec<(usize, NbtCompound)> = list
         .ids()
         .iter()
-        .filter_map(|&id| list.get(id)?.to_nbt().map(|n| (id as usize, n)))
+        .filter_map(|&id| list.get_item(id)?.to_nbt().map(|n| (id as usize, n)))
         .collect();
     assert_eq!(saved.len(), FINAL_NBT.len());
     for ((i, nbt), &(wi, hex)) in saved.iter().zip(FINAL_NBT) {

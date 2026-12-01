@@ -26,9 +26,10 @@ use mc_core::math::floor_double;
 use mc_protocol::chunk::{BIOMES_LEN, SECTIONS, SectionView, compress, extract_chunk};
 use mc_protocol::packets::play::clientbound::{BlockChange, ChunkData, MultiBlockChange};
 use mc_world::edit::{TickRun, WorldSound};
-use mc_world::entity::Entity;
+use mc_world::entity::falling::{self as entity_falling, EntityFallingBlock};
 use mc_world::entity::item::{self as entity_item, EntityItem};
 use mc_world::entity::list::EntityList;
+use mc_world::entity::{Entity, WorldEntity};
 use mc_world::tick::TickList;
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, Lighting};
 use mc_world::{ItemRegistry, ItemStack};
@@ -215,6 +216,7 @@ struct Recorded {
     sounds: Vec<WorldSound>,
     drops: Vec<mc_world::edit::BlockDrop>,
     effects: Vec<mc_world::edit::AuxEffect>,
+    falling: Vec<mc_world::edit::FallingSpawn>,
 }
 
 impl Recorded {
@@ -225,6 +227,7 @@ impl Recorded {
             sounds: std::mem::take(&mut view.sounds),
             drops: std::mem::take(&mut view.drops),
             effects: std::mem::take(&mut view.effects),
+            falling: std::mem::take(&mut view.falling),
         }
     }
 }
@@ -300,7 +303,7 @@ impl World {
             self.has_sky,
             &mut self.light_queue,
         );
-        self.entities.spawn(&view, item)
+        self.entities.spawn(&view, WorldEntity::Item(item))
     }
 
     /// `World.updateEntities` for the item entities, with what their
@@ -327,22 +330,41 @@ impl World {
         self.sounds.push(sound);
     }
 
-    /// `AnvilChunkLoader.loadEntities`: the saved item entities of a newly
-    /// loaded chunk join the world. Other entity kinds are not ported; they
-    /// stay in the chunk's raw entity list and are written back unchanged.
+    /// `AnvilChunkLoader.loadEntities`: the saved item entities and
+    /// falling blocks of a newly loaded chunk join the world. Other entity
+    /// kinds (and falling blocks that hurt or carry tile-entity data) are
+    /// not ported; they stay in the chunk's raw entity list and are written
+    /// back unchanged.
     fn load_entities(&mut self, pos: ChunkPos) {
         let Some(column) = self.columns.get_mut(&pos) else {
             return;
         };
         let saved = std::mem::take(&mut column.chunk.extras.entities);
-        let (items, others): (Vec<_>, Vec<_>) = saved
-            .into_iter()
-            .partition(|nbt| nbt.get_string("id") == entity_item::SAVE_ID);
-        column.chunk.extras.entities = others;
-        let mut loaded = Vec::with_capacity(items.len());
-        for nbt in &items {
-            let base = self.new_entity_base();
-            loaded.push(EntityItem::from_nbt(base, nbt, &self.items));
+        let mut others = Vec::new();
+        let mut loaded = Vec::new();
+        for nbt in saved {
+            let id = nbt.get_string("id");
+            if id == entity_item::SAVE_ID {
+                let base = self.new_entity_base();
+                loaded.push(WorldEntity::Item(EntityItem::from_nbt(
+                    base,
+                    &nbt,
+                    &self.items,
+                )));
+            } else if id == entity_falling::SAVE_ID {
+                let base = self.new_entity_base();
+                let e = EntityFallingBlock::from_nbt(base, &nbt, &self.blocks);
+                if e.is_ported() {
+                    loaded.push(WorldEntity::FallingBlock(e));
+                } else {
+                    others.push(nbt);
+                }
+            } else {
+                others.push(nbt);
+            }
+        }
+        if let Some(column) = self.columns.get_mut(&pos) {
+            column.chunk.extras.entities = others;
         }
         self.entities.load_chunk(pos.0, pos.1, loaded);
     }
@@ -465,7 +487,19 @@ impl World {
             sounds,
             drops,
             effects,
+            falling,
         } = recorded;
+        for f in falling {
+            let base = self.new_entity_base();
+            let e = EntityFallingBlock::new(base, f.pos.0, f.pos.1, f.pos.2, f.block, f.metadata);
+            let view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            );
+            self.entities.spawn(&view, WorldEntity::FallingBlock(e));
+        }
         self.effects.extend(effects);
         for d in drops {
             let mut item = self.new_item(d.pos.0, d.pos.1, d.pos.2, d.stack);
@@ -784,7 +818,7 @@ impl World {
             entities
                 .chunk_entities(cx, cz)
                 .into_iter()
-                .filter_map(EntityItem::to_nbt),
+                .filter_map(WorldEntity::to_nbt),
         );
         // getPendingBlockUpdates(chunk, false): the list keeps them.
         blob.tile_ticks = ticks.to_nbt(column.chunk.x, column.chunk.z, total_time);

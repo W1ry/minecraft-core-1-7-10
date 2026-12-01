@@ -1590,8 +1590,17 @@ async fn a_door_is_placed_and_opened() {
     .await;
     assert_eq!(top, (64, 8));
 
-    // Alex opens it with an empty hand: Steve sees the sound effect and
-    // the open lower half.
+    // Alex steps next to it (a click must be within 8 blocks) and opens it
+    // with an empty hand: Steve sees the sound effect and the open lower
+    // half.
+    alex.play(serverbound::PlayerPosition {
+        x: f64::from(lower.0) + 2.5,
+        y: 4.0,
+        stance: 5.62,
+        z: f64::from(lower.2) + 0.5,
+        on_ground: true,
+    })
+    .await;
     alex.play(serverbound::PlayerBlockPlacement {
         x: lower.0,
         y: lower.1 as u8,
@@ -1619,6 +1628,101 @@ async fn a_door_is_placed_and_opened() {
         }
     }
     drop((steve, alex));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sand_falls_when_its_support_is_broken() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-sand-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let (gx, gz) = (feet.0.floor() as i32 + 2, feet.2.floor() as i32);
+    let stack = |id: i16| ItemStackWire {
+        item_id: id,
+        count: 64,
+        damage: 0,
+        tag: None,
+    };
+    let place = |id: i16, y: u8| serverbound::PlayerBlockPlacement {
+        x: gx,
+        y,
+        z: gz,
+        direction: 1,
+        stack: Some(stack(id)),
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stack(1)),
+        })
+        .await;
+    steve.play(place(1, 3)).await;
+    assert_eq!(block_change_at(&mut steve, (gx, 4, gz)).await.block_id, 1);
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stack(12)),
+        })
+        .await;
+    steve.play(place(12, 4)).await;
+    loop {
+        if block_change_at(&mut steve, (gx, 5, gz)).await.block_id == 12 {
+            break;
+        }
+    }
+
+    // Breaking the stone lets the sand fall as an entity, then land.
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 0,
+            x: gx,
+            y: 4,
+            z: gz,
+            face: 1,
+        })
+        .await;
+    let (data, x, z) = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SpawnObject(o) if o.kind == 70 => Some((o.data, o.x, o.z)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(data, 12, "sand, metadata 0");
+    assert_eq!((x, z), (gx * 32 + 16, gz * 32 + 16));
+    let landed = next_matching(&mut steve, |p| match p {
+        PlayClientbound::BlockChange(b)
+            if (b.x, i32::from(b.y), b.z) == (gx, 4, gz) && b.block_id == 12 =>
+        {
+            Some(())
+        }
+        PlayClientbound::MultiBlockChange(m) => m
+            .records
+            .iter()
+            .any(|&(pos, state)| {
+                let (x, z, y) = (
+                    i32::from(pos >> 12),
+                    i32::from((pos >> 8) & 15),
+                    i32::from(pos & 255),
+                );
+                (m.chunk_x * 16 + x, y, m.chunk_z * 16 + z) == (gx, 4, gz) && state >> 4 == 12
+            })
+            .then_some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(landed, ());
+    drop(steve);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

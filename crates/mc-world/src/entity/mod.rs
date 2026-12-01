@@ -5,6 +5,7 @@
 //! Players are still modelled by the server crate; they take part here only
 //! through the queries it runs on the list (item pickup).
 
+pub mod falling;
 pub mod item;
 pub mod list;
 pub mod physics;
@@ -13,6 +14,43 @@ use mc_core::JavaRandom;
 use mc_core::data_watcher::{DataWatcher, WatchedValue};
 use mc_core::math::{AxisAlignedBB, EntitySize};
 use mc_core::nbt::{NbtCompound, NbtList, Tag, tag_id};
+
+/// A non-player entity of a ported kind.
+#[derive(Debug, Clone)]
+pub enum WorldEntity {
+    /// `EntityItem`.
+    Item(item::EntityItem),
+    /// `EntityFallingBlock`.
+    FallingBlock(falling::EntityFallingBlock),
+}
+
+impl WorldEntity {
+    /// The `Entity` part.
+    #[must_use]
+    pub fn base(&self) -> &Entity {
+        match self {
+            Self::Item(e) => &e.base,
+            Self::FallingBlock(e) => &e.base,
+        }
+    }
+
+    /// The `Entity` part, mutably.
+    pub fn base_mut(&mut self) -> &mut Entity {
+        match self {
+            Self::Item(e) => &mut e.base,
+            Self::FallingBlock(e) => &mut e.base,
+        }
+    }
+
+    /// `writeToNBTOptional`: `None` for a dead entity.
+    #[must_use]
+    pub fn to_nbt(&self) -> Option<NbtCompound> {
+        match self {
+            Self::Item(e) => e.to_nbt(),
+            Self::FallingBlock(e) => e.to_nbt(),
+        }
+    }
+}
 
 /// `DamageSource`s the ported entities take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

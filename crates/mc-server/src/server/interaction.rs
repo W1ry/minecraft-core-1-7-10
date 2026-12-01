@@ -295,7 +295,7 @@ impl Server {
         let collector = p.entity_id;
         let mut sounds = Vec::new();
         for id in self.world.entities.items_within(&bb) {
-            let Some(e) = self.world.entities.get_mut(id) else {
+            let Some(e) = self.world.entities.get_item_mut(id) else {
                 continue;
             };
             if e.base.dead {

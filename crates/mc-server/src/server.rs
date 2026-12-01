@@ -404,7 +404,7 @@ impl Server {
     pub(crate) fn sync_entity_events(&mut self) {
         for event in self.world.entities.take_events() {
             match event {
-                EntityEvent::Added(id) => self.tracker.track_item(
+                EntityEvent::Added(id) => self.tracker.track_object(
                     &mut self.players,
                     &self.world.entities,
                     id,
@@ -543,7 +543,7 @@ impl Server {
         // setAgeToCreativeDespawnTime.
         if let Some(stack) = creative_drop
             && let Some(id) = self.drop_item(index, stack, false)
-            && let Some(e) = self.world.entities.get_mut(id)
+            && let Some(e) = self.world.entities.get_item_mut(id)
         {
             e.age = 4800;
         }

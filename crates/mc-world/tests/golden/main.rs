@@ -19,8 +19,11 @@ use mc_core::JavaRandom;
 use mc_core::math::AxisAlignedBB;
 use mc_world::block::behavior::Placer;
 use mc_world::block::lookup::RegistryLookup;
-use mc_world::edit::{AuxEffect, Scheduled, TickRun};
+use mc_world::edit::{AuxEffect, FallingSpawn, Scheduled, TickRun};
 use mc_world::edit::{PlaceOutcome, User};
+use mc_world::entity::falling::EntityFallingBlock;
+use mc_world::entity::list::EntityList;
+use mc_world::entity::{Entity, WorldEntity};
 use mc_world::tick::TickList;
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, LightType, Lighting};
 use mc_world::{ItemRegistry, ItemStack};
@@ -109,6 +112,11 @@ fn lighting_matches_vanilla() {
     // playAuxSFX calls, the same way.
     let mut expected_effects = Vec::new();
     let mut effects = Vec::new();
+    // Falling blocks: the spawns vanilla made, the port's, and the entities.
+    let mut expected_falling = Vec::new();
+    let mut falling = Vec::new();
+    let mut entities = EntityList::new();
+    let mut next_id = 0;
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
         if name == "seed" {
@@ -121,6 +129,17 @@ fn lighting_matches_vanilla() {
                 effect_id: a[0],
                 pos: (a[1], a[2], a[3]),
                 data: a[4],
+            });
+            continue;
+        }
+        if name == "falling" {
+            let bits = |hi: i32, lo: i32| {
+                f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
+            };
+            expected_falling.push(FallingSpawn {
+                pos: (bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])),
+                block: a[6] as u16,
+                metadata: a[7],
             });
             continue;
         }
@@ -242,9 +261,27 @@ fn lighting_matches_vanilla() {
                         let schedules = std::mem::take(&mut view.schedules);
                         drops.append(&mut view.drops);
                         effects.append(&mut view.effects);
+                        for f in std::mem::take(&mut view.falling) {
+                            let base = Entity::new(next_id, JavaRandom::new(0), (0, 0), 0);
+                            next_id += 1;
+                            let e = EntityFallingBlock::new(
+                                base, f.pos.0, f.pos.1, f.pos.2, f.block, f.metadata,
+                            );
+                            assert!(entities.spawn(&view, WorldEntity::FallingBlock(e)));
+                            falling.push(f);
+                        }
                         drop(view);
                         apply(&mut ticks, &chunks, &blocks, schedules, now);
                     }
+                    // updateEntities.
+                    let mut view =
+                        Lighting::new(&mut chunks, &blocks, true, &mut queue).with_rand(&mut rand);
+                    entities.update(&mut view, &items);
+                    let schedules = std::mem::take(&mut view.schedules);
+                    drops.append(&mut view.drops);
+                    effects.append(&mut view.effects);
+                    drop(view);
+                    apply(&mut ticks, &chunks, &blocks, schedules, now);
                 }
                 continue;
             }
@@ -305,6 +342,7 @@ fn lighting_matches_vanilla() {
     let got: Vec<_> = drops.into_iter().map(|d| (d.pos, d.stack, 10)).collect();
     assert_eq!(got, expected_drops, "block drops");
     assert_eq!(effects, expected_effects, "aux effects");
+    assert_eq!(falling, expected_falling, "falling blocks");
 }
 
 /// Adds the recorded `scheduleBlockUpdate` calls to the tick list (the
