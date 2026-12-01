@@ -80,6 +80,7 @@ flowchart TB
    7. [[04_Modules/Server_Runtime_and_Modding]] (`mc-server` + `mc-mod-api`)
 5. [[05_Testing_and_Verification]] — Golden byte/behavior test suite proving 1-to-1 parity with 1.7.10.
 6. [[06_Migration_Checklist]] — Step-by-step implementation & verification checklist.
+7. [[07_Vanilla_Quirks]] — Bugs and oddities in the vanilla code, and whether the rewrite keeps or fixes each.
 
 ---
 

@@ -1,0 +1,59 @@
+# 07 — Known Bugs and Quirks in the Vanilla 1.7.10 Code
+
+Bugs, oddities and dead code found in the vanilla 1.7.10 server while porting it. Each entry says what this rewrite does about it.
+
+- **Kept:** reproduced on purpose. A vanilla client or save can observe the difference, so 1-to-1 parity wins over the cleaner behaviour.
+- **Fixed:** the vanilla behaviour corrupts data, crashes, or lets untrusted input through. It is replaced, and the deviation is also noted in [[06_Migration_Checklist]].
+
+Add an entry whenever a port turns up a new one. Cite the Java class and method, as in the entries below.
+
+---
+
+## Network and protocol
+
+| Quirk | Where | Status |
+|---|---|---|
+| `S3F` payloads over 65535 bytes: the length is written as a `short` and truncated, so the client desynchronises. | `S3FPacketCustomPayload` | **Fixed:** such payloads are rejected. |
+| `NetHandlerPlayServer.processPlayer` checks `Math.abs(x) > 3.2E7`. That comparison is false for NaN, so NaN and infinite positions get through. | `NetHandlerPlayServer` | **Fixed:** non-finite coordinates kick with "Illegal position". |
+| The tracker uses Java `int` arithmetic. A client can send infinite rotations, after which `Math.abs(Integer.MIN_VALUE)` stays negative and the deltas wrap. | `EntityTrackerEntry.updatePlayerList` | **Kept:** wrapping arithmetic, so the same packets come out. |
+| The tracker's range check divides first: `(double) (encodedPosX / 32)`. Integer division truncates toward zero, not down. | `EntityTrackerEntry.updatePlayerEntity` | **Kept.** |
+| `S0C` truncates the rotation (`(byte) (int) (yaw * 256 / 360)`), while the move packets floor it (`floor_float`). | `S0CPacketSpawnPlayer` vs `EntityTrackerEntry` | **Kept.** |
+| `DataWatcher` objects start as *watched*. The first `getChanged` after any update therefore also carries every object never sent that way. | `DataWatcher.addObject` | **Kept.** |
+| `DataWatcher` writes objects in `HashMap` iteration order (by bucket), not by id. | `DataWatcher` | **Kept.** |
+| `DataWatcher.updateObject` compares with `equals`. `ItemStack` does not override it, so setting any stack always counts as a change. | `DataWatcher` | **Kept.** |
+| A stack whose size changes in place (pickup) is not re-sent. The watcher holds the same object, and nothing marks it changed. | `EntityItem.onCollideWithPlayer` | **Kept:** the new size goes out with the next metadata update. |
+
+## Server loop and players
+
+| Quirk | Where | Status |
+|---|---|---|
+| The 2000 ms catch-up clamp only applies together with the rate-limited "Can't keep up" warning (every 15 s). | `MinecraftServer.run` | **Kept.** |
+| A second login reads the player file *before* the old session is saved and removed. The new session can see stale data, and the old session's later save can overwrite the new one. | `ServerConfigurationManager.createPlayerForUser` | **Fixed:** the old session is saved and removed first. |
+| `onUpdateEntity` (item pickup and similar) runs at the position from *before* the movement packet applies, so pickup happens one packet late. | `NetHandlerPlayServer.processPlayer` | **Kept.** |
+| `InventoryPlayer.decrStackSize` throws `ArrayIndexOutOfBoundsException` for an index past the armour, and so do Q drops with an out-of-range `currentItem` loaded from a save. | `InventoryPlayer` | **Fixed:** the action is ignored instead of crashing. |
+
+## Storage
+
+| Quirk | Where | Status |
+|---|---|---|
+| When a region file's length is not a multiple of 4 KiB, the padding zeros are written at the *start* of the file, over the offset table. | `RegionFile` constructor | **Fixed:** padding goes at the end. |
+| A chunk record stored at the wrong location gets its fix written into the wrong compound. | `AnvilChunkLoader.checkedReadChunkFromNBT` | **Fixed:** the record is relocated properly. |
+| Banned IPs keyed by socket text are cut at the first `:`, which breaks IPv6 addresses. | `ServerConfigurationManager` / `BanList` | **Fixed:** the full IP text is the key. |
+| A renamed player keeps the old name in the by-id map of the profile cache. | `PlayerProfileCache` | **Fixed:** both maps are updated. |
+| An item entity whose stack fails to load (unknown item id) is never removed. `getEntityItem()` substitutes a stone, so the `null` checks in `onUpdate` and `readEntityFromNBT` are dead code. The entity lives on as one stone, and picking it up gives stone. | `EntityItem` | **Kept.** |
+
+## World
+
+| Quirk | Where | Status |
+|---|---|---|
+| `queuedLightChecks` starts at 4096 and only the Nether generator resets it, so overworld chunks never run the gradual relight. | `Chunk.func_150804_b` | **Kept.** |
+| Superflat chunks: the `yBase` offset of the layer list is applied in a way that differs from the preset's meaning. | `ChunkProviderFlat` / `FlatGeneratorInfo` | **Kept:** same terrain and spawn as vanilla for a given seed. |
+| Blocks keep their bounds in mutable fields of the *shared* block instance. A collision box or `isBlockFullCube` can read bounds left there by an unrelated block of the same type: chests, anvils, fences, slabs, panes, stairs, hoppers, cauldrons, piston heads, brewing stands, end portal frames, and ladders with metadata outside 2..5. The result depends on call history. | `Block.getCollisionBoundingBoxFromPool` | **Kept where deterministic:** each class uses the bounds its own `addCollisionBoxesToList` leaves (or its constructor bounds), which is what a server that never ray-traces those blocks holds. |
+| `BlockEndPortal` has an empty `addCollisionBoxesToList` but full-cube bounds, so `isBlockFullCube` says true for a block you fall through. | `BlockEndPortal` | **Kept.** |
+| `updateNeighborsAboutBlockChange` only tells comparators, not repeaters, despite the name of the helper it uses. | `World.updateNeighborsAboutBlockChange` | **Kept.** |
+| `pushOutOfBlocks` computes whether the side below is open, but never chooses it. Its starting choice is "up". | `Entity.pushOutOfBlocks` | **Kept.** |
+| `field_70135_K` is set to true in the `Entity` constructor and never changed. The branches of `moveEntity` that zero the whole move when it is false are dead code. | `Entity.moveEntity` | Not ported (dead). |
+| A fresh entity has `fire = 0`, so its first tick in fire only sets `fire` to 1 instead of setting it alight for 8 seconds. That only happens once `fire` has dropped to -1 after a tick out of fire. | `Entity.moveEntity` | **Kept.** |
+| `chunkCoordY` is stored clamped to 0..15 but compared unclamped. An entity below y=0 or above y=255 is removed and re-added to its chunk list every tick, which moves it to the end of the list (and changes merge and pickup order). | `World.updateEntityWithOptionalForce` / `Chunk.addEntity` | **Kept.** |
+| `getEntitiesWithinAABB(EntityItem.class, ...)` includes the item itself; `combineItems` relies on its `this == other` check. | `EntityItem.searchForOtherItemsNearby` | **Kept** (same result). |
+| `EntityItem.handleWaterMovement` never sets `inWater`, so for items `isWet()` only sees rain. | `EntityItem` | **Kept.** |
