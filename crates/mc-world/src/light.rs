@@ -219,6 +219,20 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
         }
     }
 
+    /// `World.getFullBlockLightValue(x, y, z)`: the brighter of sky and
+    /// block light, without the time of day (0 below the world, the top
+    /// layer above it, 0 where no chunk is loaded).
+    #[must_use]
+    pub fn full_block_light_value(&self, x: i32, y: i32, z: i32) -> i32 {
+        if y < 0 {
+            return 0;
+        }
+        let y = y.min(255);
+        self.chunk_at(x, z).map_or(0, |c| {
+            c.block_light_value(self.has_sky, (x & 15) as usize, y, (z & 15) as usize, 0)
+        })
+    }
+
     /// `setLightValue(type, x, y, z, value)`: ignored outside `0..256` or
     /// in a chunk that is not loaded.
     pub fn set_light(&mut self, ty: LightType, x: i32, y: i32, z: i32, value: i32) {

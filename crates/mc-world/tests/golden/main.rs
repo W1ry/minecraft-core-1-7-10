@@ -230,6 +230,14 @@ fn lighting_matches_vanilla() {
                     "step {step}: {name} {a:?}"
                 );
             }
+            "update_tick" => {
+                let id = light.block_id(a[0], a[1], a[2]);
+                let b = blocks.behavior(id).cloned().expect("a ported block");
+                assert!(b.ports("updateTick"), "step {step}: updateTick of {id}");
+                for _ in 0..a[3] {
+                    b.update_tick(&mut light, a[0], a[1], a[2]);
+                }
+            }
             "activate" => {
                 let id = light.block_id(a[0], a[1], a[2]);
                 let used = blocks

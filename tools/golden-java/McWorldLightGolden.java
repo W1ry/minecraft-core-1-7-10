@@ -228,6 +228,13 @@ public class McWorldLightGolden {
         op("use", item, damage, x, y, z, side, hx, hy, hz, bits(yaw), r ? 1 : 0, stack.stackSize);
     }
 
+    /** Block.updateTick (the random tick) n times with World.rand. */
+    static void updateTick(int x, int y, int z, int n) {
+        op("update_tick", x, y, z, n);
+        Block b = world.getBlock(x, y, z);
+        for (int i = 0; i < n; i++) b.updateTick(world, x, y, z, world.rand);
+    }
+
     /** Block.onBlockActivated by the player (side 1, hit in the middle). */
     static void activate(int x, int y, int z) {
         boolean r = world.getBlock(x, y, z).onBlockActivated(world, x, y, z, player, 1, 0.5F, 0.5F, 0.5F);
@@ -699,6 +706,61 @@ public class McWorldLightGolden {
         ticks(60);
         snapshot();
         harvest(8, 10, 8);
+        ticks(40);
+        snapshot();
+
+        // Plants (chunk (1, -2)): flowers, saplings, tall grass and ferns
+        // on grass and dirt, dead bushes on sand, clay and dirt, mushrooms
+        // on mycelium and podzol; losing their ground; mushrooms spreading;
+        // water washing them away.
+        seed(4321);
+        fill(18, 4, -28, 30, 4, -28, 12, 0);
+        fill(18, 4, -26, 30, 4, -26, 172, 0);
+        fill(18, 4, -24, 30, 4, -24, 110, 0);
+        fill(18, 4, -22, 30, 4, -22, 3, 2);
+        fill(18, 4, -20, 30, 4, -20, 1, 0);
+        fill(18, 4, -18, 30, 4, -18, 3, 0);
+        use(37, 0, 18, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(38, 3, 19, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(38, 8, 20, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(6, 0, 21, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(6, 13, 22, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(31, 1, 23, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(31, 2, 24, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(32, 0, 25, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(39, 0, 26, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 18, 5, -30, 1, 8, 16, 8, 0.0F);
+        use(32, 0, 18, 4, -28, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 19, 4, -28, 1, 8, 16, 8, 0.0F);
+        use(6, 0, 20, 4, -28, 1, 8, 16, 8, 0.0F);
+        use(32, 0, 18, 4, -26, 1, 8, 16, 8, 0.0F);
+        use(39, 0, 18, 4, -24, 1, 8, 16, 8, 0.0F);
+        use(40, 0, 19, 4, -24, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 20, 4, -24, 1, 8, 16, 8, 0.0F);
+        use(40, 0, 18, 4, -22, 1, 8, 16, 8, 0.0F);
+        use(31, 1, 19, 4, -22, 1, 8, 16, 8, 0.0F);
+        use(39, 0, 18, 4, -20, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 18, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(32, 0, 19, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 23, 5, -30, 1, 8, 16, 8, 0.0F);
+        snapshot();
+        for (int x = 18; x <= 24; x++) harvest(x, 4, -30);
+        harvest(18, 4, -28);
+        setBlock(18, 4, -24, 1, 0);
+        setBlock(19, 4, -22, 2, 0);
+        snapshot();
+        updateTick(19, 5, -24, 400);
+        updateTick(18, 5, -22, 400);
+        snapshot();
+        fill(20, 5, -19, 26, 5, -19, 1, 0);
+        fill(20, 5, -17, 26, 5, -17, 1, 0);
+        fill(20, 5, -18, 20, 5, -18, 1, 0);
+        fill(26, 5, -18, 26, 5, -18, 1, 0);
+        use(31, 1, 21, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(31, 2, 22, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(38, 1, 23, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(6, 2, 24, 4, -18, 1, 8, 16, 8, 0.0F);
+        setBlock(25, 5, -18, 8, 0);
         ticks(40);
         snapshot();
 

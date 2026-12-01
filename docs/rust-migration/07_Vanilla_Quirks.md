@@ -66,4 +66,6 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | `EntityFallingBlock.onUpdate` never calls `super.onUpdate()`: a falling block is not pushed by water, does not burn or count fire down, and is not killed below y = -64 (it drops after 100 ticks outside 1..256 instead). | `EntityFallingBlock` | **Kept.** |
 | A falling block loaded from a save keeps `Entity`'s default 0.6 x 1.8 box and `yOffset` 0: only the spawning constructor calls `setSize(0.98, 0.98)`. | `EntityFallingBlock(World)` | **Kept.** |
 | A falling block removes its block on its first tick, not when it spawns, so for one tick both exist. | `EntityFallingBlock.onUpdate` | **Kept.** |
+| A plant that loses its ground is cleared with flag 2: its neighbours are not told, so a plant on top of it (or anything else around) does not react until something else changes. | `BlockBush.checkAndDropBlock` | **Kept.** |
+| A sapling placed with item damage above 7 keeps the high bits in its metadata; it drops `clamp(meta & 7, 0, 5)`. | `BlockSapling.damageDropped` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

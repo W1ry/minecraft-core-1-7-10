@@ -72,6 +72,8 @@ pub trait BlockWorld {
     /// Why `setBlock(x, y, z, block, 3)` would need behaviour that is not
     /// ported (`None`: it would not).
     fn check_edit(&self, x: i32, y: i32, z: i32, block: u16) -> Option<&'static str>;
+    /// `getFullBlockLightValue(x, y, z)`.
+    fn full_block_light(&self, x: i32, y: i32, z: i32) -> i32;
 }
 
 /// The entity placing a block (`EntityLivingBase` in `onBlockPlacedBy`).
@@ -1094,6 +1096,186 @@ impl BlockBehavior for Falling {
     }
 }
 
+/// What a `BlockBush` subclass grows on and drops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlantKind {
+    /// `BlockFlower`: drops itself with its variant.
+    Flower,
+    /// `BlockSapling`: drops itself with its type (`meta & 7`, at most 5).
+    Sapling,
+    /// `BlockTallGrass`: sometimes seeds.
+    TallGrass,
+    /// `BlockDeadBush`: on sand, clay or dirt; drops nothing.
+    DeadBush,
+    /// `BlockMushroom`: on mycelium, podzol, or a full block in the dark.
+    Mushroom,
+}
+
+/// `BlockBush` and the plants built on it: they need the right ground
+/// below and drop (removed with flag 2, so without telling the
+/// neighbours) when it goes.
+#[derive(Debug)]
+struct Plant {
+    id: u16,
+    kind: PlantKind,
+}
+
+impl Plant {
+    fn named(w: &dyn BlockWorld, id: u16, name: &str) -> bool {
+        w.blocks().id_from_name(name) == Some(id)
+    }
+
+    /// `canPlaceBlockOn(ground)`.
+    fn can_place_on(&self, w: &dyn BlockWorld, ground: u16) -> bool {
+        match self.kind {
+            PlantKind::DeadBush => ["sand", "hardened_clay", "stained_hardened_clay", "dirt"]
+                .iter()
+                .any(|n| Self::named(w, ground, n)),
+            PlantKind::Mushroom => w.blocks().def(ground).is_some_and(|d| d.info.full_block),
+            _ => ["grass", "dirt", "farmland"]
+                .iter()
+                .any(|n| Self::named(w, ground, n)),
+        }
+    }
+
+    /// `canBlockStay`.
+    fn can_stay(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let ground = w.block(x, y - 1, z);
+        if self.kind == PlantKind::Mushroom {
+            if !(0..256).contains(&y) {
+                return false;
+            }
+            return Self::named(w, ground, "mycelium")
+                || (Self::named(w, ground, "dirt") && w.metadata(x, y - 1, z) == 2)
+                || (w.full_block_light(x, y, z) < 13 && self.can_place_on(w, ground));
+        }
+        self.can_place_on(w, ground)
+    }
+
+    /// `checkAndDropBlock`.
+    fn check_and_drop(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if !self.can_stay(w, x, y, z) {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            w.set_block_with_flags(x, y, z, 0, 0, 2);
+        }
+    }
+
+    /// `BlockMushroom.updateTick`: now and then a mushroom spreads to a
+    /// dark spot nearby, unless five already grow around it.
+    fn spread(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.rand().next_int_bounded(25) != 0 {
+            return;
+        }
+        let mut left = 5;
+        for bx in x - 4..=x + 4 {
+            for bz in z - 4..=z + 4 {
+                for by in y - 1..=y + 1 {
+                    if w.block(bx, by, bz) == self.id {
+                        left -= 1;
+                        if left <= 0 {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let (mut x, mut y, mut z) = (x, y, z);
+        let step = |w: &mut dyn BlockWorld, x: i32, y: i32, z: i32| {
+            let nx = x + w.rand().next_int_bounded(3) - 1;
+            let a = w.rand().next_int_bounded(2);
+            let ny = y + a - w.rand().next_int_bounded(2);
+            let nz = z + w.rand().next_int_bounded(3) - 1;
+            (nx, ny, nz)
+        };
+        let (mut nx, mut ny, mut nz) = step(w, x, y, z);
+        for _ in 0..4 {
+            if w.blocks().fast(w.block(nx, ny, nz)).is_air && self.can_stay(w, nx, ny, nz) {
+                (x, y, z) = (nx, ny, nz);
+            }
+            (nx, ny, nz) = step(w, x, y, z);
+        }
+        if w.blocks().fast(w.block(nx, ny, nz)).is_air && self.can_stay(w, nx, ny, nz) {
+            w.set_block_with_flags(nx, ny, nz, self.id, 0, 2);
+        }
+    }
+}
+
+impl BlockBehavior for Plant {
+    fn ports(&self, hook: &str) -> bool {
+        match hook {
+            "onNeighborBlockChange"
+            | "canPlaceBlockAt"
+            | "canBlockStay"
+            | "getCollisionBoundingBoxFromPool" => true,
+            // A sapling's update grows trees (world generation).
+            "updateTick" => self.kind != PlantKind::Sapling,
+            "damageDropped" => matches!(self.kind, PlantKind::Flower | PlantKind::Sapling),
+            "getItemDropped" => matches!(self.kind, PlantKind::TallGrass | PlantKind::DeadBush),
+            "quantityDroppedWithBonus" => self.kind == PlantKind::TallGrass,
+            _ => false,
+        }
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let base = default_can_place(w, x, y, z) && self.can_place_on(w, w.block(x, y - 1, z));
+        if self.kind == PlantKind::Mushroom {
+            base && self.can_stay(w, x, y, z)
+        } else {
+            base
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        self.check_and_drop(w, x, y, z);
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if self.kind == PlantKind::Mushroom {
+            self.spread(w, x, y, z);
+        } else {
+            self.check_and_drop(w, x, y, z);
+        }
+    }
+
+    fn quantity_dropped(&self, w: &mut dyn BlockWorld, _metadata: u8, fortune: i32) -> i32 {
+        if self.kind == PlantKind::TallGrass {
+            1 + w.rand().next_int_bounded(fortune * 2 + 1)
+        } else {
+            1
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        match self.kind {
+            PlantKind::TallGrass => (w.rand().next_int_bounded(8) == 0).then_some(295),
+            PlantKind::DeadBush => None,
+            _ => item_from_block(w.blocks(), own),
+        }
+    }
+
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        match self.kind {
+            PlantKind::Flower => i32::from(metadata),
+            PlantKind::Sapling => i32::from(metadata & 7).clamp(0, 5),
+            _ => 0,
+        }
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -1117,6 +1299,26 @@ pub(crate) fn vanilla_behavior(
         "BlockPumpkin" => Arc::new(Pumpkin),
         "BlockTorch" => Arc::new(Torch { id }),
         "BlockLadder" => Arc::new(Ladder { id }),
+        "BlockFlower" => Arc::new(Plant {
+            id,
+            kind: PlantKind::Flower,
+        }),
+        "BlockSapling" => Arc::new(Plant {
+            id,
+            kind: PlantKind::Sapling,
+        }),
+        "BlockTallGrass" => Arc::new(Plant {
+            id,
+            kind: PlantKind::TallGrass,
+        }),
+        "BlockDeadBush" => Arc::new(Plant {
+            id,
+            kind: PlantKind::DeadBush,
+        }),
+        "BlockMushroom" => Arc::new(Plant {
+            id,
+            kind: PlantKind::Mushroom,
+        }),
         "BlockSand" | "BlockGravel" => Arc::new(Falling {
             id,
             sand: class == "BlockSand",
