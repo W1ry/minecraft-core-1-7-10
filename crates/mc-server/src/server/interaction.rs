@@ -24,7 +24,8 @@ use mc_protocol::packets::play::clientbound::{self, BlockChange, Effect, SoundEf
 use mc_protocol::packets::play::serverbound::{PlayerBlockPlacement, PlayerDigging};
 use mc_protocol::types::GameType;
 use mc_world::ItemStack;
-use mc_world::edit::{PlaceOutcome, item_block_metadata};
+use mc_world::block::behavior::Placer;
+use mc_world::edit::{PlaceOutcome, User, places_blocks};
 use mc_world::inventory::{HOTBAR_SIZE, MAIN_SIZE, PLAYER_WINDOW_SLOTS};
 use tracing::debug;
 
@@ -271,9 +272,7 @@ impl Server {
             return true;
         }
         self.play_aux_sfx(None, 1004, x, y, z, 0);
-        if self.world.view().set_block(x, y, z, 0, 0) {
-            self.world.mark_block_for_update(x, y, z);
-        }
+        self.world.edit(|w| w.set_block(x, y, z, 0, 0));
         true
     }
 
@@ -296,9 +295,8 @@ impl Server {
         let change = self.world.block_change(x, y, z);
         let data = change.block_id + (i32::from(change.metadata) << 12);
         self.play_aux_sfx(Some(index), 2001, x, y, z, data);
-        if self.world.view().set_block(x, y, z, 0, 0) {
-            self.world.mark_block_for_update(x, y, z);
-        }
+        // check_harvest passed above, so this cannot be refused.
+        let _ = self.world.edit(|w| w.harvest_block(x, y, z));
         self.send_block(index, x, y, z);
     }
 
@@ -336,7 +334,15 @@ impl Server {
                 && dx * dx + dy * dy + dz * dz < 64.0
                 && !self.is_block_protected(index, x, z)
             {
-                self.activate_block_or_use_item(index, held, x, y, z, side);
+                self.activate_block_or_use_item(
+                    index,
+                    held,
+                    x,
+                    y,
+                    z,
+                    side,
+                    (p.facing_x, p.facing_y, p.facing_z),
+                );
             }
             resync = true;
         }
@@ -382,6 +388,7 @@ impl Server {
     }
 
     /// `ItemInWorldManager.activateBlockOrUseItem`.
+    #[allow(clippy::too_many_arguments)]
     fn activate_block_or_use_item(
         &mut self,
         index: usize,
@@ -390,23 +397,33 @@ impl Server {
         y: i32,
         z: i32,
         side: i32,
+        hit: (f32, f32, f32),
     ) {
         let player = &self.players[index];
         let clicked = self.world.view().block_id(x, y, z);
-        let activates = self
-            .world
-            .blocks()
-            .def(clicked)
-            .is_some_and(|d| d.info.overrides("onBlockActivated"));
-        if (!player.entity.sneaking() || held.is_none()) && activates {
-            debug!("onBlockActivated of block {clicked} is not ported");
-            return;
+        if !player.entity.sneaking() || held.is_none() {
+            let blocks = self.world.blocks();
+            let overrides = blocks
+                .def(clicked)
+                .is_some_and(|d| d.info.overrides("onBlockActivated"));
+            match blocks.behavior(clicked).cloned() {
+                Some(b) if b.ports("onBlockActivated") => {
+                    if self.world.edit(|w| b.on_block_activated(w, x, y, z)) {
+                        return;
+                    }
+                }
+                _ if overrides => {
+                    debug!("onBlockActivated of block {clicked} is not ported");
+                    return;
+                }
+                _ => {}
+            }
         }
         let Some(mut stack) = held else { return };
         let Some(item) = self.items.get(i32::from(stack.item)) else {
             return;
         };
-        if item_block_metadata(item, stack.damage()).is_none() {
+        if !places_blocks(item) {
             // Item.onItemUse is a no-op unless the item overrides it; those
             // overrides are not ported.
             return;
@@ -420,10 +437,16 @@ impl Server {
             .map(|(_, p)| player_box(p.pos))
             .collect();
         let (damage, size) = (stack.damage(), stack.size);
+        let user = User {
+            placer: Placer {
+                yaw: player.rotation.0,
+                pitch: player.rotation.1,
+            },
+            bounding_box: player_box(player.pos),
+        };
         let outcome = self
             .world
-            .view()
-            .use_item_block(item, &mut stack, x, y, z, side, &entities);
+            .edit(|w| w.use_item(item, &mut stack, (x, y, z), side, hit, user, &entities));
         if creative {
             // Creative placement keeps the stack as it was.
             stack.set_damage(damage);
@@ -432,7 +455,6 @@ impl Server {
         match outcome {
             PlaceOutcome::Used(Some(placed)) => {
                 let (px, py, pz) = placed.pos;
-                self.world.mark_block_for_update(px, py, pz);
                 if let Some(def) = self.world.blocks().def(placed.block) {
                     let sound = def.info.sound;
                     let volume = (sound.volume + 1.0) / 2.0;

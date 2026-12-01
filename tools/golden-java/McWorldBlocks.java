@@ -145,6 +145,26 @@ public class McWorldBlocks {
             line("    },");
         }
         line("];");
+        // Behaviour data: the block stairs delegate to, and full (double) slabs.
+        StringBuilder stairs = new StringBuilder();
+        StringBuilder slabs = new StringBuilder();
+        Field model = net.minecraft.block.BlockStairs.class.getDeclaredField("field_150149_b");
+        model.setAccessible(true);
+        Field full = net.minecraft.block.BlockSlab.class.getDeclaredField("isFullBlock");
+        full.setAccessible(true);
+        TreeMap<Integer, Block> sorted = new TreeMap<>();
+        for (Object o : Block.blockRegistry) sorted.put(Block.getIdFromBlock((Block) o), (Block) o);
+        for (Map.Entry<Integer, Block> e : sorted.entrySet()) {
+            if (e.getValue() instanceof net.minecraft.block.BlockStairs)
+                stairs.append("(").append(e.getKey()).append(", ").append(Block.getIdFromBlock((Block) model.get(e.getValue()))).append("), ");
+            if (e.getValue() instanceof net.minecraft.block.BlockSlab)
+                slabs.append("(").append(e.getKey()).append(", ").append(full.getBoolean(e.getValue())).append("), ");
+        }
+        line("");
+        line("/// `BlockStairs`: (stairs id, model block id it delegates to).");
+        line("pub const STAIR_MODELS: &[(u16, u16)] = &[" + stairs + "];");
+        line("/// `BlockSlab`: (id, `isFullBlock`).");
+        line("pub const SLABS: &[(u16, bool)] = &[" + slabs + "];");
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
             w.write(out.toString());
         }

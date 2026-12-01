@@ -17,6 +17,11 @@ import java.util.*;
 import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EnumCreatureType;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.ChunkCoordinates;
+import net.minecraft.util.IChatComponent;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.profiler.Profiler;
 import net.minecraft.util.IProgressUpdate;
@@ -80,9 +85,9 @@ public class McWorldLightGolden {
     static Field gapUpdated, queuedChecks;
 
     static void op(String name, int... args) {
-        int[] a = Arrays.copyOf(args, 9);
+        int[] a = Arrays.copyOf(args, 12);
         StringBuilder s = new StringBuilder("    (\"" + name + "\", [");
-        for (int i = 0; i < 9; i++) s.append(i == 0 ? "" : ", ").append(a[i]);
+        for (int i = 0; i < 12; i++) s.append(i == 0 ? "" : ", ").append(a[i]);
         ops.append(s).append("]),\n");
     }
 
@@ -123,6 +128,28 @@ public class McWorldLightGolden {
     static void setBlock(int x, int y, int z, int id, int meta) {
         boolean r = world.setBlock(x, y, z, Block.getBlockById(id), meta, 3);
         op("set_block", x, y, z, id, meta, r ? 1 : 0);
+    }
+
+    static EntityPlayer player;
+
+    static int bits(float f) { return Float.floatToRawIntBits(f); }
+
+    /** ItemStack.tryPlaceItemIntoWorld with a fresh 64-stack; hit in 1/16 block. */
+    static void use(int item, int damage, int x, int y, int z, int side, int hx, int hy, int hz, float yaw) {
+        ItemStack stack = new ItemStack(Item.getItemById(item), 64, damage);
+        player.rotationYaw = yaw;
+        boolean r = stack.tryPlaceItemIntoWorld(player, world, x, y, z, side, hx / 16.0F, hy / 16.0F, hz / 16.0F);
+        op("use", item, damage, x, y, z, side, hx, hy, hz, bits(yaw), r ? 1 : 0, stack.stackSize);
+    }
+
+    /** ItemInWorldManager.removeBlock. */
+    static void harvest(int x, int y, int z) {
+        Block b = world.getBlock(x, y, z);
+        int meta = world.getBlockMetadata(x, y, z);
+        b.onBlockHarvested(world, x, y, z, meta, player);
+        boolean r = world.setBlockToAir(x, y, z);
+        if (r) b.onBlockDestroyedByPlayer(world, x, y, z, meta);
+        op("harvest", x, y, z, r ? 1 : 0);
     }
 
     static void populate(int cx, int cz) {
@@ -213,6 +240,13 @@ public class McWorldLightGolden {
         queuedChecks.setAccessible(true);
 
         world = new TestWorld();
+        player = new EntityPlayer(world, new com.mojang.authlib.GameProfile(UUID.fromString("069a79f4-44e9-4726-a5be-fca90e38aaf5"), "Notch")) {
+            public void addChatMessage(IChatComponent message) {}
+            public boolean canCommandSenderUseCommand(int level, String command) { return false; }
+            public ChunkCoordinates getCommandSenderPosition() { return new ChunkCoordinates(0, 0, 0); }
+        };
+        // Far away and not spawned in the world: never in the way.
+        player.setLocationAndAngles(1000.5, 100.0, 1000.5, 0.0F, 0.0F);
         for (int cx = -2; cx <= 2; cx++)
             for (int cz = -2; cz <= 2; cz++)
                 world.provider().chunks.put(Provider.key(cx, cz), new Chunk(world, cx, cz));
@@ -326,6 +360,95 @@ public class McWorldLightGolden {
         setBlock(5, 200, 5, 0, 0);
         snapshot();
 
+        // Block behaviours: items placed with tryPlaceItemIntoWorld by a
+        // player, and blocks removed as ItemInWorldManager.removeBlock does.
+        // Chunk (1, -1) holds only the ground so far.
+        int gy = 4;
+        // Logs, hay and quartz pillars along the clicked axis.
+        use(17, 0, 18, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(17, 1, 18, gy + 1, -14, 4, 0, 8, 8, 0.0F);
+        use(17, 2, 18, gy + 1, -14, 5, 16, 8, 8, 0.0F);
+        use(17, 3, 18, gy + 1, -14, 2, 8, 8, 0, 0.0F);
+        use(162, 1, 18, gy + 1, -14, 3, 8, 8, 16, 0.0F);
+        use(170, 0, 20, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(170, 0, 20, gy + 1, -14, 2, 8, 8, 0, 0.0F);
+        use(155, 2, 22, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(155, 2, 22, gy + 1, -14, 4, 0, 8, 8, 0.0F);
+        use(155, 2, 22, gy + 1, -14, 3, 8, 8, 16, 0.0F);
+        use(155, 1, 22, gy + 1, -14, 5, 16, 8, 8, 0.0F);
+        snapshot();
+
+        // Stairs: facing from the yaw, upside down from the click.
+        float[] yaws = {0.0F, 90.0F, 180.0F, 270.0F, -45.0F, 405.0F, 44.9F, -135.1F};
+        for (int i = 0; i < yaws.length; i++) use(53, 0, 17 + i, gy, -11, 1, 8, 16, 8, yaws[i]);
+        use(1, 0, 17, gy, -9, 1, 8, 16, 8, 0.0F);
+        use(1, 0, 17, gy + 1, -9, 1, 8, 16, 8, 0.0F);
+        use(1, 0, 17, gy + 2, -9, 1, 8, 16, 8, 0.0F);
+        use(1, 0, 17, gy + 3, -9, 1, 8, 16, 8, 0.0F);
+        use(67, 0, 17, gy + 3, -9, 5, 16, 12, 8, 30.0F);
+        use(67, 0, 17, gy + 3, -9, 3, 8, 4, 16, 200.0F);
+        use(108, 0, 17, gy + 2, -9, 4, 0, 8, 8, 100.0F);
+        use(156, 0, 17, gy + 1, -9, 2, 8, 9, 0, 300.0F);
+        use(156, 0, 17, gy + 1, -9, 5, 16, 7, 8, 300.0F);
+        snapshot();
+
+        // Slabs: bottom, top, and merging into double slabs.
+        use(44, 0, 17, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(44, 0, 17, gy + 1, -6, 1, 8, 8, 8, 0.0F);
+        use(44, 3, 18, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(44, 0, 18, gy + 1, -6, 1, 8, 8, 8, 0.0F);
+        use(44, 5, 19, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(44, 5, 19, gy + 1, -6, 5, 16, 12, 8, 0.0F);
+        use(44, 5, 20, gy + 1, -6, 0, 8, 0, 8, 0.0F);
+        use(126, 2, 21, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(126, 2, 20, gy + 1, -6, 5, 16, 8, 8, 0.0F);
+        use(126, 2, 22, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(126, 2, 21, gy + 1, -6, 5, 16, 8, 8, 0.0F);
+        use(43, 7, 23, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(125, 4, 24, gy, -6, 1, 8, 16, 8, 0.0F);
+        snapshot();
+
+        // Pumpkins: facing from the yaw; only on solid tops.
+        for (int i = 0; i < 4; i++) use(86, 0, 17 + i, gy, -3, 1, 8, 16, 8, 45.0F + 90.0F * i);
+        use(91, 0, 21, gy, -3, 1, 8, 16, 8, 10.0F);
+        use(20, 0, 22, gy, -3, 1, 8, 16, 8, 0.0F);
+        use(86, 0, 22, gy + 1, -3, 1, 8, 16, 8, 0.0F);
+        use(44, 0, 23, gy, -3, 1, 8, 16, 8, 0.0F);
+        use(86, 0, 23, gy + 1, -3, 1, 8, 16, 8, 0.0F);
+        use(44, 0, 24, gy + 1, -3, 1, 8, 12, 8, 0.0F);
+        use(86, 0, 24, gy + 1, -3, 1, 8, 16, 8, 0.0F);
+        use(53, 0, 25, gy, -3, 0, 8, 0, 8, 0.0F);
+        use(1, 0, 25, gy, -2, 1, 8, 16, 8, 0.0F);
+        use(1, 0, 25, gy + 1, -2, 1, 8, 16, 8, 0.0F);
+        use(53, 0, 25, gy + 2, -2, 2, 8, 12, 0, 0.0F);
+        use(86, 0, 25, gy + 2, -3, 1, 8, 16, 8, 0.0F);
+        snapshot();
+
+        // Fences, panes, leaves.
+        use(85, 0, 27, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(85, 0, 28, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(113, 0, 27, gy + 1, -14, 1, 8, 16, 8, 0.0F);
+        use(102, 0, 27, gy, -12, 1, 8, 16, 8, 0.0F);
+        use(101, 0, 28, gy, -12, 1, 8, 16, 8, 0.0F);
+        use(160, 5, 29, gy, -12, 1, 8, 16, 8, 0.0F);
+        use(18, 2, 27, gy, -10, 1, 8, 16, 8, 0.0F);
+        use(161, 1, 28, gy, -10, 1, 8, 16, 8, 0.0F);
+        fill(26, 5, -8, 30, 7, -4, 18, 1);
+        fill(28, 5, -6, 28, 9, -6, 17, 0);
+        snapshot();
+
+        // Harvesting: logs and leaves flag the leaves around for decay.
+        harvest(28, 7, -6);
+        harvest(27, 6, -5);
+        harvest(28, gy + 1, -10);
+        harvest(17, gy + 1, -11);
+        harvest(17, gy + 1, -6);
+        harvest(23, gy + 1, -6);
+        harvest(17, gy + 1, -3);
+        harvest(27, gy + 1, -14);
+        harvest(18, gy + 1, -14);
+        harvest(30, gy + 1, -14);
+        snapshot();
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) setPopulated(cx, cz);
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) tick(cx, cz);
         snapshot();
@@ -333,8 +456,8 @@ public class McWorldLightGolden {
         StringBuilder out = new StringBuilder();
         out.append("// Generated by tools/golden-java/McWorldLightGolden.java from the vanilla 1.7.10\n");
         out.append("// World/Chunk lighting code. Do not edit.\n\n");
-        out.append("/// The script: operation name and up to 9 integer arguments.\n");
-        out.append("pub const OPS: &[(&str, [i32; 9])] = &[\n").append(ops).append("];\n\n");
+        out.append("/// The script: operation name and up to 12 integer arguments.\n");
+        out.append("pub const OPS: &[(&str, [i32; 12])] = &[\n").append(ops).append("];\n\n");
         out.append("/// Per snapshot, the state hash of chunks (-2..=2) x (-2..=2), x-major.\n");
         out.append("pub const SNAPSHOTS: &[[u64; 25]] = &[\n").append(snaps).append("];\n");
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));

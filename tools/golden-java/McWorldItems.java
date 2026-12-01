@@ -106,6 +106,25 @@ public class McWorldItems {
                 + " },");
         }
         line("];");
+        // ItemSlab: (item id, single slab, double slab, the item is the double slab).
+        StringBuilder slabs = new StringBuilder();
+        Field single = net.minecraft.item.ItemSlab.class.getDeclaredField("field_150949_c");
+        Field dbl = net.minecraft.item.ItemSlab.class.getDeclaredField("field_150947_d");
+        Field isDouble = net.minecraft.item.ItemSlab.class.getDeclaredField("field_150948_b");
+        single.setAccessible(true);
+        dbl.setAccessible(true);
+        isDouble.setAccessible(true);
+        for (Map.Entry<Integer, Item> e : items.entrySet()) {
+            if (e.getValue() instanceof net.minecraft.item.ItemSlab) {
+                slabs.append("(").append(e.getKey()).append(", ")
+                    .append(Block.getIdFromBlock((Block) single.get(e.getValue()))).append(", ")
+                    .append(Block.getIdFromBlock((Block) dbl.get(e.getValue()))).append(", ")
+                    .append(isDouble.getBoolean(e.getValue())).append("), ");
+            }
+        }
+        line("");
+        line("/// `ItemSlab`: (item id, single slab block, double slab block, the item places the double slab).");
+        line("pub const ITEM_SLABS: &[(u16, u16, u16, bool)] = &[" + slabs + "];");
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
             w.write(out.toString());
         }

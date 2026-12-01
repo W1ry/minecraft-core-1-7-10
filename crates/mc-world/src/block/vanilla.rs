@@ -1926,3 +1926,8 @@ pub const BLOCKS: &[VanillaBlock] = &[
         overrides: &["updateTick", "onNeighborBlockChange", "getItemDropped", "damageDropped", "canPlaceBlockAt", "onBlockPlacedBy", "canBlockStay", "harvestBlock", "getCollisionBoundingBoxFromPool", "setBlockBoundsBasedOnState", "onBlockHarvested", "getDamageValue", ],
     },
 ];
+
+/// `BlockStairs`: (stairs id, model block id it delegates to).
+pub const STAIR_MODELS: &[(u16, u16)] = &[(53, 5), (67, 4), (108, 45), (109, 98), (114, 112), (128, 24), (134, 5), (135, 5), (136, 5), (156, 155), (163, 5), (164, 5), ];
+/// `BlockSlab`: (id, `isFullBlock`).
+pub const SLABS: &[(u16, bool)] = &[(43, true), (44, false), (125, true), (126, false), ];

@@ -8,6 +8,7 @@
 //! paths (collision, lighting, chunk sending, random ticks) index
 //! [`BlockRegistry::fast`] by id instead of matching on block kinds.
 
+pub mod behavior;
 pub mod lookup;
 #[rustfmt::skip]
 pub mod vanilla;
@@ -201,6 +202,8 @@ pub struct BlockRegistry {
     registry: NamespacedRegistry<BlockDef>,
     fast: Box<[BlockFastProps]>,
     materials: Vec<VanillaMaterial>,
+    /// Cold-path behaviour per id (`None` = `Block`'s defaults).
+    behaviors: Vec<Option<std::sync::Arc<dyn behavior::BlockBehavior>>>,
 }
 
 impl BlockRegistry {
@@ -210,6 +213,7 @@ impl BlockRegistry {
         Self {
             registry: NamespacedRegistry::with_default("air"),
             fast: vec![BlockFastProps::AIR; usize::from(MAX_BLOCK_ID) + 1].into_boxed_slice(),
+            behaviors: Vec::new(),
             materials,
         }
     }
@@ -221,6 +225,10 @@ impl BlockRegistry {
         for b in vanilla::BLOCKS {
             reg.register(b.clone())
                 .expect("the extracted vanilla table is consistent");
+        }
+        for b in vanilla::BLOCKS {
+            let behavior = behavior::vanilla_behavior(b.id, b.class, &reg);
+            reg.set_behavior(b.id, behavior);
         }
         reg
     }
@@ -255,6 +263,25 @@ impl BlockRegistry {
             .register(id, name, BlockDef { info, material })?;
         self.fast[id as usize] = fast;
         Ok(())
+    }
+
+    /// The behaviour of `id` (`None`: `Block`'s defaults).
+    #[must_use]
+    pub fn behavior(&self, id: u16) -> Option<&std::sync::Arc<dyn behavior::BlockBehavior>> {
+        self.behaviors.get(usize::from(id))?.as_ref()
+    }
+
+    /// Sets (or clears) the behaviour of `id` (vanilla or mod).
+    pub fn set_behavior(
+        &mut self,
+        id: u16,
+        behavior: Option<std::sync::Arc<dyn behavior::BlockBehavior>>,
+    ) {
+        let i = usize::from(id);
+        if self.behaviors.len() <= i {
+            self.behaviors.resize_with(i + 1, || None);
+        }
+        self.behaviors[i] = behavior;
     }
 
     /// Hot properties of `id`; unregistered ids read as air.

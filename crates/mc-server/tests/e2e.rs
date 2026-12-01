@@ -1022,6 +1022,29 @@ async fn creative_players_place_and_break_blocks() {
         .await;
     assert_eq!(block_change_at(&mut steve, torch_spot).await.block_id, 0);
 
+    // Oak stairs face the player (yaw 90 from walk_east -> metadata 1).
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 38,
+            stack: Some(stack(53)),
+        })
+        .await;
+    steve.play(serverbound::HeldItemChange { slot: 2 }).await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: above.0,
+            y: 4,
+            z: above.2,
+            direction: 1,
+            stack: Some(stack(53)),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let stairs = block_change_at(&mut steve, torch_spot).await;
+    assert_eq!((stairs.block_id, stairs.metadata), (53, 1));
+
     // Creative break: Alex sees the 2001 effect and the change.
     steve
         .play(serverbound::PlayerDigging {

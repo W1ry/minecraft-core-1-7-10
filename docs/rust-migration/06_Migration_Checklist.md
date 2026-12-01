@@ -253,7 +253,13 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
       - on any neighbour: `onNeighborBlockChange`, or the neighbour's chunk is not loaded.
 
       The callers then re-send the block, so the world never reaches a state vanilla could not.
-- [ ] Port block behaviours behind `edit::Unsupported` (torches, slabs, stairs, doors, liquids, falling blocks, plants, redstone, tile-entity blocks, `onBlockActivated`) and lift the refusals one block class at a time
+- [x] Block behaviour framework and first batch: `mc-world::block::behavior` (`BlockBehavior` per Java class with `ports(hook)`, `BlockWorld`, per-id registration open to mods), `setBlockMetadataWithNotify`, behaviour calls in `setBlock` (`breakBlock` of the old block, `refuse_add` before `onBlockAdded`), `onBlockPlaced`/`onBlockPlacedBy`/`canPlaceBlockAt` in placement, `ItemSlab.onItemUse` (both merging paths) and the generic `use_item`; behaviours for logs (axis + leaf decay flags), hay, quartz pillars, leaves (decay flags), all 12 stairs (facing, upside down, model-block delegation), stone/wood slabs (top/bottom), pumpkins/jack-o'-lanterns (facing, solid-top rule, golem shapes refused), fences, panes
+  - *Notes:*
+    - **Golden:** `McWorldLightGolden` now also places items with `ItemStack.tryPlaceItemIntoWorld` and removes blocks like `ItemInWorldManager.removeBlock` on the real `World`. It covers 75 placements and removals across every behaviour above, including refused ones. Return values, stack sizes and 15 snapshots (blocks, metadata, light) all match vanilla.
+    - **Data:** the stairs' model blocks, `isFullBlock` of slabs and the `ItemSlab` parameters are extracted by `McWorldBlocks` / `McWorldItems`.
+    - **Bounds:** for slabs, fences and panes, `getCollisionBoundingBoxFromPool` uses the class's default bounds. Vanilla uses whatever bounds the shared block instance was last left with by `setBlockBoundsBasedOnState`, which depends on earlier collision checks.
+    - **Golems:** a pumpkin that would complete a snow or iron golem is refused, because golems are not ported.
+- [ ] Port the remaining block behaviours behind `edit::Unsupported` (torches, doors, ladders, trapdoors, liquids, falling blocks, plants, snow, redstone, tile-entity blocks, `onBlockActivated` of the rest), lifting the refusals one block class at a time; many need scheduled ticks and dropped items first
 - [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), `NextTickListEntry`, `3` random ticks/section, `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
 - [ ] Pass `GenLayer` and `Bootstrap` golden tests
 

@@ -322,3 +322,6 @@ pub const ITEMS: &[VanillaItem] = &[
     VanillaItem { id: 2266, name: "minecraft:record_11", unlocalized: "item.record", class: "ItemRecord", max_stack_size: 1, max_damage: 0, has_subtypes: false, damageable: false, share_tag: true, max_use_duration: 0, block: None, armor_type: None, container_item: None, overrides: &["onItemUse"] },
     VanillaItem { id: 2267, name: "minecraft:record_wait", unlocalized: "item.record", class: "ItemRecord", max_stack_size: 1, max_damage: 0, has_subtypes: false, damageable: false, share_tag: true, max_use_duration: 0, block: None, armor_type: None, container_item: None, overrides: &["onItemUse"] },
 ];
+
+/// `ItemSlab`: (item id, single slab block, double slab block, the item places the double slab).
+pub const ITEM_SLABS: &[(u16, u16, u16, bool)] = &[(43, 44, 43, true), (44, 44, 43, false), (125, 126, 125, true), (126, 126, 125, false), ];

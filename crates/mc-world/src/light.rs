@@ -103,6 +103,9 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub has_sky: bool,
     /// The reusable update queue.
     pub queue: &'a mut LightQueue,
+    /// Positions changed with flag 2 (`markBlockForUpdate`) for the caller
+    /// to send to watching players.
+    pub marks: Vec<(i32, i32, i32)>,
 }
 
 impl<M: ChunkMap + ?Sized> std::fmt::Debug for Lighting<'_, M> {
@@ -126,6 +129,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             blocks,
             has_sky,
             queue,
+            marks: Vec::new(),
         }
     }
 

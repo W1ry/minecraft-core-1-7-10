@@ -304,6 +304,25 @@ impl World {
         )
     }
 
+    /// Runs block edits on the world view, then flags every position the
+    /// edits marked (`markBlockForUpdate`) for the watching players.
+    pub fn edit<R>(&mut self, f: impl FnOnce(&mut Lighting<'_, Columns>) -> R) -> R {
+        let (result, marks) = {
+            let mut view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            );
+            let result = f(&mut view);
+            (result, std::mem::take(&mut view.marks))
+        };
+        for (x, y, z) in marks {
+            self.mark_block_for_update(x, y, z);
+        }
+        result
+    }
+
     /// `World.markBlockForUpdate` -> `PlayerManager.markBlockForUpdate` ->
     /// `PlayerInstance.flagChunkForUpdate`.
     ///

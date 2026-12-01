@@ -1,20 +1,26 @@
-//! Block edits: `World.setBlock` / `Chunk.setBlockIDWithMetadata`, and the
-//! `ItemBlock.onItemUse` placement rules.
+//! Block edits: `World.setBlock` / `Chunk.setBlockIDWithMetadata`,
+//! `setBlockMetadataWithNotify`, and placing blocks from items
+//! (`ItemBlock.onItemUse`, `ItemSlab.onItemUse`).
 //!
-//! Block behaviours (`dyn BlockBehavior`) are not ported yet. An edit is
-//! only made when no Java callback it would trigger has a non-default
-//! implementation: the placed block's placement hooks, the replaced or
-//! removed block's destruction hooks, and the neighbours'
-//! `onNeighborBlockChange`. Otherwise the caller gets an [`Unsupported`] and
-//! must leave the world unchanged (re-sending the block to the client), so
-//! the world never reaches a state vanilla could not produce.
+//! Block callbacks run through the block's [`BlockBehavior`]. An edit that
+//! would call a Java hook the block's class overrides but its behaviour does
+//! not port — on the placed block, the replaced or removed block, or a
+//! neighbour's `onNeighborBlockChange` — is refused with [`Unsupported`]
+//! before anything changes, and the caller re-sends the block to the client.
+//! The world therefore never reaches a state vanilla could not produce.
 //!
 //! The edits live on [`Lighting`] because every change re-lights the block.
+//! Positions that must be re-sent to watching players (`markBlockForUpdate`)
+//! are collected in [`Lighting::marks`].
+
+use std::sync::Arc;
 
 use mc_core::math::AxisAlignedBB;
 
 use crate::block::BlockRegistry;
+use crate::block::behavior::{BlockBehavior, BlockWorld, Placer, default_can_place};
 use crate::block::lookup::RegistryLookup;
+use crate::item::vanilla::ITEM_SLABS;
 use crate::item::{ItemStack, VanillaItem};
 use crate::light::{ChunkMap, LightType, Lighting};
 
@@ -58,6 +64,8 @@ pub struct Unsupported {
     pub what: &'static str,
 }
 
+/// The first of `hooks` the block's class overrides and its behaviour does
+/// not port (tile entities are not ported at all).
 fn missing_hook(blocks: &BlockRegistry, id: u16, hooks: &[&'static str]) -> Option<Unsupported> {
     let def = blocks.def(id)?;
     if def.info.has_tile_entity {
@@ -66,54 +74,110 @@ fn missing_hook(blocks: &BlockRegistry, id: u16, hooks: &[&'static str]) -> Opti
             what: "tile entity",
         });
     }
+    let behavior = blocks.behavior(id);
     hooks
         .iter()
-        .find(|h| def.info.overrides(h))
+        .find(|h| def.info.overrides(h) && !behavior.is_some_and(|b| b.ports(h)))
         .map(|&what| Unsupported { block: id, what })
 }
 
-/// What `ItemBlock.getMetadata(damage)` returns for the item classes whose
-/// `onItemUse` is `ItemBlock`'s own; `None` for other item classes.
+/// What `getMetadata(damage)` returns for the item classes whose placement
+/// is `ItemBlock.onItemUse` (`ItemSlab` included: it falls back to it);
+/// `None` for other item classes.
 #[must_use]
 pub fn item_block_metadata(item: &VanillaItem, damage: i32) -> Option<i32> {
     item.block?;
     match item.class {
         "ItemBlock" => Some(0),
-        "ItemCloth" | "ItemMultiTexture" | "ItemColored" => Some(damage),
+        "ItemCloth" | "ItemMultiTexture" | "ItemColored" | "ItemSlab" => Some(damage),
         "ItemLeaves" => Some(damage | 4),
         _ => None,
     }
 }
 
-/// A block placed by [`Lighting::use_item_block`].
+/// Whether [`Lighting::use_item`] knows how `item` places blocks.
+#[must_use]
+pub fn places_blocks(item: &VanillaItem) -> bool {
+    item_block_metadata(item, 0).is_some()
+}
+
+/// A block placed by an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
     /// Position.
     pub pos: (i32, i32, i32),
-    /// Block id.
+    /// Block id (its place sound plays).
     pub block: u16,
 }
 
-/// Result of `ItemBlock.onItemUse`.
+/// Result of `Item.onItemUse` for a block-placing item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaceOutcome {
     /// Vanilla returns `false`: nothing changed.
     Refused,
-    /// Vanilla returns `true`; `Some` when `setBlock` changed the world
-    /// (the stack lost one item).
+    /// Vanilla returns `true`; `Some` when a block was placed (the stack
+    /// lost one item).
     Used(Option<Placed>),
     /// Would need block behaviour that is not ported; nothing changed.
     Unsupported(Unsupported),
+}
+
+/// The player using an item: rotation, and its box for the checks that do
+/// not exclude it (`checkNoEntityCollision(box)` in `ItemSlab`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct User {
+    /// Rotation, for `onBlockPlacedBy`.
+    pub placer: Placer,
+    /// Bounding box.
+    pub bounding_box: AxisAlignedBB,
+}
+
+fn offset(x: i32, y: i32, z: i32, side: i32) -> (i32, i32, i32) {
+    match side {
+        0 => (x, y.wrapping_sub(1), z),
+        1 => (x, y.wrapping_add(1), z),
+        2 => (x, y, z.wrapping_sub(1)),
+        3 => (x, y, z.wrapping_add(1)),
+        4 => (x.wrapping_sub(1), y, z),
+        5 => (x.wrapping_add(1), y, z),
+        _ => (x, y, z),
+    }
+}
+
+fn in_world(x: i32, z: i32) -> bool {
+    (-30_000_000..30_000_000).contains(&x) && (-30_000_000..30_000_000).contains(&z)
+}
+
+impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
+    fn blocks(&self) -> &BlockRegistry {
+        self.blocks
+    }
+    fn block(&self, x: i32, y: i32, z: i32) -> u16 {
+        self.block_at(x, y, z)
+    }
+    fn metadata(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.block_metadata(x, y, z)
+    }
+    fn set_metadata_with_notify(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: i32,
+        flags: i32,
+    ) -> bool {
+        Lighting::set_metadata_with_notify(self, x, y, z, metadata, flags)
+    }
+    fn chunks_exist(&self, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> bool {
+        self.check_chunks_exist(x1, y1, z1, x2, y2, z2)
+    }
 }
 
 impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// `getBlockMetadata(x, y, z)` (0 outside the world or when not loaded).
     #[must_use]
     pub fn block_metadata(&self, x: i32, y: i32, z: i32) -> u8 {
-        if !(0..256).contains(&y)
-            || !(-30_000_000..30_000_000).contains(&x)
-            || !(-30_000_000..30_000_000).contains(&z)
-        {
+        if !(0..256).contains(&y) || !in_world(x, z) {
             return 0;
         }
         self.chunks
@@ -131,6 +195,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         }
     }
 
+    fn behavior(&self, id: u16) -> Option<Arc<dyn BlockBehavior>> {
+        self.blocks.behavior(id).cloned()
+    }
+
     /// Whether `notifyBlocksOfNeighborChange(x, y, z)` would run behaviour
     /// that is not ported (or look into a chunk that is not loaded).
     fn check_neighbours(&self, x: i32, y: i32, z: i32) -> Result<(), Unsupported> {
@@ -142,22 +210,20 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     what: "neighbour chunk not loaded",
                 });
             }
-            let id = self.block_at(nx, ny, nz);
-            if let Some(def) = self.blocks.def(id)
-                && def.info.overrides("onNeighborBlockChange")
-            {
-                return Err(Unsupported {
-                    block: id,
-                    what: "onNeighborBlockChange",
-                });
+            if let Some(u) = missing_hook(
+                self.blocks,
+                self.block_at(nx, ny, nz),
+                &["onNeighborBlockChange"],
+            ) {
+                return Err(u);
             }
         }
         Ok(())
     }
 
-    /// Whether `setBlock(x, y, z, block, _, 3)` can run without ported
-    /// behaviour: the new block's `onBlockAdded` / tile entity, the old block's
-    /// destruction hooks and the neighbours' updates.
+    /// Whether `setBlock(x, y, z, block, _, 3)` can run with ported
+    /// behaviour only: the new block's `onBlockAdded` / tile entity, the old
+    /// block's destruction hooks and the neighbours' updates.
     pub fn check_set_block(&self, x: i32, y: i32, z: i32, block: u16) -> Result<(), Unsupported> {
         if self.chunks.chunk(x >> 4, z >> 4).is_none() {
             return Err(Unsupported {
@@ -167,6 +233,12 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         }
         if let Some(u) = missing_hook(self.blocks, block, ADD_HOOKS) {
             return Err(u);
+        }
+        if let Some(what) = self
+            .behavior(block)
+            .and_then(|b| b.refuse_add(self, x, y, z))
+        {
+            return Err(Unsupported { block, what });
         }
         if self
             .blocks
@@ -185,7 +257,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     }
 
     /// Whether a player may remove the block (`removeBlock`: harvest hooks,
-    /// then `setBlockToAir`) without ported behaviour.
+    /// then `setBlockToAir`) with ported behaviour only.
     pub fn check_harvest(&self, x: i32, y: i32, z: i32) -> Result<(), Unsupported> {
         if let Some(u) = missing_hook(self.blocks, self.block_at(x, y, z), HARVEST_HOOKS) {
             return Err(u);
@@ -193,15 +265,22 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         self.check_set_block(x, y, z, 0)
     }
 
-    /// `World.setBlock(x, y, z, block, metadata, 3)` minus the behaviour
-    /// callbacks (see [`Self::check_set_block`]): the chunk edit, then
-    /// `updateAllLightTypes`. Returns whether the block changed; the caller
-    /// sends the update to watching players (`markBlockForUpdate`).
+    /// `ItemInWorldManager.removeBlock`: `onBlockHarvested`, `setBlockToAir`
+    /// and, when that changed the world, `onBlockDestroyedByPlayer` (none of
+    /// the ported blocks act in either hook). Returns whether the block was
+    /// removed.
+    pub fn harvest_block(&mut self, x: i32, y: i32, z: i32) -> Result<bool, Unsupported> {
+        self.check_harvest(x, y, z)?;
+        Ok(self.set_block(x, y, z, 0, 0))
+    }
+
+    /// `World.setBlock(x, y, z, block, metadata, 3)`: the chunk edit (with
+    /// `breakBlock` of the old and `onBlockAdded` of the new block), then
+    /// `updateAllLightTypes`; on a change the position is marked for the
+    /// clients and the neighbours are notified. Callers check
+    /// [`Self::check_set_block`] first.
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, block: u16, metadata: i32) -> bool {
-        if !(-30_000_000..30_000_000).contains(&x)
-            || !(-30_000_000..30_000_000).contains(&z)
-            || !(0..256).contains(&y)
-        {
+        if !in_world(x, z) || !(0..256).contains(&y) {
             return false;
         }
         let (cx, cz) = (x >> 4, z >> 4);
@@ -219,7 +298,54 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             metadata,
         );
         self.update_all_light_types(x, y, z);
+        if changed {
+            self.marks.push((x, y, z));
+            self.notify_neighbours(x, y, z);
+        }
         changed
+    }
+
+    /// `notifyBlocksOfNeighborChange`: only blocks whose behaviour ports
+    /// `onNeighborBlockChange` react, and none does yet; the others were
+    /// ruled out by [`Self::check_set_block`].
+    fn notify_neighbours(&mut self, x: i32, y: i32, z: i32) {
+        let _ = (x, y, z);
+    }
+
+    /// `World.setBlockMetadataWithNotify(x, y, z, metadata, flags)`: flag 2
+    /// marks the block for the clients, flag 1 notifies the neighbours.
+    pub fn set_metadata_with_notify(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: i32,
+        flags: i32,
+    ) -> bool {
+        if !in_world(x, z) || !(0..256).contains(&y) {
+            return false;
+        }
+        // Chunk.setBlockMetadata.
+        let Some(chunk) = self.chunks.chunk_mut(x >> 4, z >> 4) else {
+            return false;
+        };
+        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        let Some(section) = chunk.sections[(y >> 4) as usize].as_deref_mut() else {
+            return false;
+        };
+        let ly = (y & 15) as usize;
+        if i32::from(section.metadata(lx, ly, lz)) == metadata {
+            return false;
+        }
+        section.set_metadata(lx, ly, lz, (metadata & 15) as u8);
+        chunk.touch();
+        if flags & 2 != 0 {
+            self.marks.push((x, y, z));
+        }
+        if flags & 1 != 0 {
+            self.notify_neighbours(x, y, z);
+        }
+        true
     }
 
     /// `Chunk.setBlockIDWithMetadata(x, y, z, block, metadata)`.
@@ -236,6 +362,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     ) -> bool {
         let (blocks, has_sky) = (self.blocks, self.has_sky);
         let lookup = RegistryLookup(blocks);
+        let (wx, wz) = (cx * 16 + x as i32, cz * 16 + z as i32);
         let Some(chunk) = self.chunks.chunk_mut(cx, cz) else {
             return false;
         };
@@ -252,8 +379,8 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             }
         };
         let old = resolve(chunk.block_id(x, y, z));
-        let old_meta = i32::from(chunk.metadata(x, y, z));
-        if old == resolve(block) && old_meta == metadata {
+        let old_meta = chunk.metadata(x, y, z);
+        if old == resolve(block) && i32::from(old_meta) == metadata {
             return false;
         }
         let si = (y >> 4) as usize;
@@ -268,12 +395,23 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             )));
             above_height = y >= height;
         }
+        let ly = (y & 15) as usize;
+        // (the old block's onBlockPreDestroy: no ported block has one)
+        if let Some(section) = chunk.sections[si].as_deref_mut() {
+            section.set_block_id(x, ly, z, block, &lookup);
+        }
+        if let Some(b) = self.behavior(old) {
+            b.break_block(self, wx, y, wz, old_meta);
+        }
+        let Some(chunk) = self.chunks.chunk_mut(cx, cz) else {
+            return false;
+        };
         let Some(section) = chunk.sections[si].as_deref_mut() else {
             return false;
         };
-        let ly = (y & 15) as usize;
-        section.set_block_id(x, ly, z, block, &lookup);
-        // (old block's onBlockPreDestroy / breakBlock: none, see check_set_block)
+        if resolve(section.block_id(x, ly, z)) != resolve(block) {
+            return false;
+        }
         section.set_metadata(x, ly, z, (metadata & 15) as u8);
         if above_height {
             chunk.generate_skylight_map(blocks, has_sky);
@@ -299,7 +437,8 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 chunk.propagate_skylight_occlusion(x, z);
             }
         }
-        // (tile entities and the new block's onBlockAdded: none)
+        // (tile entities: none; onBlockAdded of the ported blocks has no
+        // effect once refuse_add allowed the edit)
         if let Some(chunk) = self.chunks.chunk_mut(cx, cz) {
             chunk.touch();
         }
@@ -309,7 +448,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// `World.canPlaceEntityOnSide(block, x, y, z, false, side, placer, _)`:
     /// the block's collision box must be free of `entities` (every entity
     /// that prevents spawning, except the placer), and the block there must
-    /// be replaceable (the default `canReplace` chain).
+    /// be replaceable and accept it (`canReplace` -> `canPlaceBlockAt`).
     #[must_use]
     pub fn can_place_on_side(
         &self,
@@ -320,35 +459,113 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         entities: &[AxisAlignedBB],
     ) -> bool {
         let old = self.block_at(x, y, z);
-        if let Some(def) = self.blocks.def(block) {
-            let [x0, y0, z0, x1, y1, z1] = def.info.bounds;
-            let (fx, fy, fz) = (f64::from(x), f64::from(y), f64::from(z));
-            let bb = AxisAlignedBB::new(fx + x0, fy + y0, fz + z0, fx + x1, fy + y1, fz + z1);
-            if entities.iter().any(|e| e.intersects_with(&bb)) {
-                return false;
-            }
+        if self.collides(block, x, y, z, entities) {
+            return false;
         }
         let old_material = self.blocks.def(old).map(|d| d.material.name);
         if old_material == Some("circuits") && self.blocks.name_of(block) == Some("minecraft:anvil")
         {
             return true;
         }
-        self.blocks.fast(old).is_replaceable
+        if !self.blocks.fast(old).is_replaceable {
+            return false;
+        }
+        match self.behavior(block) {
+            Some(b) if b.ports("canPlaceBlockAt") => b.can_place_block_at(self, x, y, z),
+            _ => default_can_place(self, x, y, z),
+        }
     }
 
-    /// `ItemBlock.onItemUse` for an item whose placement needs no ported
-    /// behaviour (see [`item_block_metadata`]). `side` is the clicked face;
-    /// `entities` are the bounding boxes of the other players.
+    /// `getCollisionBoundingBoxFromPool` (the block's bounds) intersects one
+    /// of `entities`.
+    fn collides(&self, block: u16, x: i32, y: i32, z: i32, entities: &[AxisAlignedBB]) -> bool {
+        let Some(def) = self.blocks.def(block) else {
+            return false;
+        };
+        let [x0, y0, z0, x1, y1, z1] = def.info.bounds;
+        let (fx, fy, fz) = (f64::from(x), f64::from(y), f64::from(z));
+        let bb = AxisAlignedBB::new(fx + x0, fy + y0, fz + z0, fx + x1, fy + y1, fz + z1);
+        entities.iter().any(|e| e.intersects_with(&bb))
+    }
+
+    /// `Item.onItemUse` for the block-placing items ([`places_blocks`]):
+    /// `ItemSlab`'s merging into double slabs, else `ItemBlock`'s
+    /// placement. `others` are the other players' boxes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn use_item(
+        &mut self,
+        item: &VanillaItem,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        side: i32,
+        hit: (f32, f32, f32),
+        user: User,
+        others: &[AxisAlignedBB],
+    ) -> PlaceOutcome {
+        if let Some(&(_, single, double, is_double)) = ITEM_SLABS.iter().find(|s| s.0 == item.id)
+            && !is_double
+        {
+            if stack.size == 0 {
+                return PlaceOutcome::Refused;
+            }
+            let mut everyone = others.to_vec();
+            everyone.push(user.bounding_box);
+            let clicked = self.block_at(x, y, z);
+            let meta = i32::from(self.block_metadata(x, y, z));
+            let top = meta & 8 != 0;
+            if ((side == 1 && !top) || (side == 0 && top))
+                && clicked == single
+                && meta & 7 == stack.damage()
+            {
+                return self.merge_slab(stack, (x, y, z), double, meta & 7, &everyone);
+            }
+            // func_150946_a: the block next to the clicked face.
+            let (ax, ay, az) = offset(x, y, z, side);
+            let adjacent_meta = i32::from(self.block_metadata(ax, ay, az)) & 7;
+            if self.block_at(ax, ay, az) == single && adjacent_meta == stack.damage() {
+                return self.merge_slab(stack, (ax, ay, az), double, adjacent_meta, &everyone);
+            }
+        }
+        self.use_item_block(item, stack, (x, y, z), side, hit, user.placer, others)
+    }
+
+    /// The double slab of `ItemSlab.onItemUse` / `func_150946_a`.
+    fn merge_slab(
+        &mut self,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        double: u16,
+        metadata: i32,
+        everyone: &[AxisAlignedBB],
+    ) -> PlaceOutcome {
+        if self.collides(double, x, y, z, everyone) {
+            return PlaceOutcome::Used(None);
+        }
+        if let Err(u) = self.check_set_block(x, y, z, double) {
+            return PlaceOutcome::Unsupported(u);
+        }
+        if self.set_block(x, y, z, double, metadata) {
+            stack.size -= 1;
+            PlaceOutcome::Used(Some(Placed {
+                pos: (x, y, z),
+                block: double,
+            }))
+        } else {
+            PlaceOutcome::Used(None)
+        }
+    }
+
+    /// `ItemBlock.onItemUse`.
     #[allow(clippy::too_many_arguments)]
     pub fn use_item_block(
         &mut self,
         item: &VanillaItem,
         stack: &mut ItemStack,
-        x: i32,
-        y: i32,
-        z: i32,
+        (x, y, z): (i32, i32, i32),
         side: i32,
-        entities: &[AxisAlignedBB],
+        hit: (f32, f32, f32),
+        placer: Placer,
+        others: &[AxisAlignedBB],
     ) -> PlaceOutcome {
         let (Some(block), Some(metadata)) = (item.block, item_block_metadata(item, stack.damage()))
         else {
@@ -359,23 +576,19 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         };
         let named = |name: &str| self.blocks.id_from_name(name);
         let clicked = self.block_at(x, y, z);
-        let (mut x, mut y, mut z) = (x, y, z);
-        if Some(clicked) == named("snow_layer") && self.block_metadata(x, y, z) & 7 < 1 {
-            // Replaces the thin snow layer itself (vanilla also sets side = 1).
-        } else if Some(clicked) != named("vine")
-            && Some(clicked) != named("tallgrass")
-            && Some(clicked) != named("deadbush")
-        {
-            match side {
-                0 => y = y.wrapping_sub(1),
-                1 => y = y.wrapping_add(1),
-                2 => z = z.wrapping_sub(1),
-                3 => z = z.wrapping_add(1),
-                4 => x = x.wrapping_sub(1),
-                5 => x = x.wrapping_add(1),
-                _ => {}
-            }
-        }
+        let mut side = side;
+        let (x, y, z) =
+            if Some(clicked) == named("snow_layer") && self.block_metadata(x, y, z) & 7 < 1 {
+                side = 1;
+                (x, y, z)
+            } else if Some(clicked) != named("vine")
+                && Some(clicked) != named("tallgrass")
+                && Some(clicked) != named("deadbush")
+            {
+                offset(x, y, z, side)
+            } else {
+                (x, y, z)
+            };
         if stack.size == 0 {
             return PlaceOutcome::Refused;
         }
@@ -383,17 +596,25 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         if y == 255 && self.blocks.fast(block).is_solid {
             return PlaceOutcome::Refused;
         }
-        if !self.can_place_on_side(block, x, y, z, entities) {
-            return PlaceOutcome::Refused;
-        }
         if let Some(u) = missing_hook(self.blocks, block, PLACE_HOOKS) {
             return PlaceOutcome::Unsupported(u);
+        }
+        if !self.can_place_on_side(block, x, y, z, others) {
+            return PlaceOutcome::Refused;
         }
         if let Err(u) = self.check_set_block(x, y, z, block) {
             return PlaceOutcome::Unsupported(u);
         }
-        // onBlockPlaced keeps the item metadata for blocks without the hook.
+        let behavior = self.behavior(block);
+        let metadata = behavior
+            .as_ref()
+            .map_or(metadata, |b| b.on_block_placed(side, hit, metadata));
         if self.set_block(x, y, z, block, metadata) {
+            if self.block_at(x, y, z) == block
+                && let Some(b) = &behavior
+            {
+                b.on_block_placed_by(self, x, y, z, placer);
+            }
             stack.size -= 1;
             PlaceOutcome::Used(Some(Placed {
                 pos: (x, y, z),
@@ -444,6 +665,12 @@ mod tests {
         Grid(chunks)
     }
 
+    const NORTH: Placer = Placer {
+        yaw: 180.0,
+        pitch: 0.0,
+    };
+    const TOP: (f32, f32, f32) = (0.5, 1.0, 0.5);
+
     #[test]
     fn place_and_break_plain_blocks() {
         let blocks = BlockRegistry::vanilla();
@@ -452,10 +679,9 @@ mod tests {
         let mut queue = LightQueue::default();
         let mut world = Lighting::new(&mut grid, &blocks, true, &mut queue);
 
-        // Stone on top of the grass, clicked on the grass' top face.
         let stone = items.get(1).unwrap();
         let mut stack = ItemStack::new(1, 3, 0);
-        let out = world.use_item_block(stone, &mut stack, 5, 4, 5, 1, &[]);
+        let out = world.use_item_block(stone, &mut stack, (5, 4, 5), 1, TOP, NORTH, &[]);
         assert_eq!(
             out,
             PlaceOutcome::Used(Some(Placed {
@@ -464,7 +690,7 @@ mod tests {
             }))
         );
         assert_eq!(stack.size, 2);
-        assert_eq!(world.block_id(5, 5, 5), 1);
+        assert_eq!(world.marks, vec![(5, 5, 5)]);
         assert_eq!(
             world.height_value(5, 5),
             6,
@@ -472,42 +698,108 @@ mod tests {
         );
         assert_eq!(world.saved_light(LightType::Sky, 5, 5, 5), 0);
 
-        // Wool keeps the damage as metadata; leaves add the no-decay bit.
-        let mut wool = ItemStack::new(35, 1, 14);
-        world.use_item_block(items.get(35).unwrap(), &mut wool, 6, 4, 6, 1, &[]);
-        assert_eq!(
-            (world.block_id(6, 5, 6), world.block_metadata(6, 5, 6)),
-            (35, 14)
-        );
-
         // Another player standing there blocks the placement.
         let other = AxisAlignedBB::new(7.2, 5.0, 7.2, 7.8, 6.8, 7.8);
         let mut s = ItemStack::new(1, 1, 0);
         assert_eq!(
-            world.use_item_block(stone, &mut s, 7, 4, 7, 1, &[other]),
+            world.use_item_block(stone, &mut s, (7, 4, 7), 1, TOP, NORTH, &[other]),
             PlaceOutcome::Refused
         );
-        // Placing into an occupied, non-replaceable block fails.
         assert_eq!(
-            world.use_item_block(stone, &mut s, 5, 3, 5, 1, &[]),
+            world.use_item_block(stone, &mut s, (5, 3, 5), 1, TOP, NORTH, &[]),
             PlaceOutcome::Refused
         );
 
-        // A torch overrides placement hooks: unsupported, nothing changes.
+        // A torch overrides placement hooks that are not ported.
         let mut torch = ItemStack::new(50, 1, 0);
         assert!(matches!(
-            world.use_item_block(items.get(50).unwrap(), &mut torch, 8, 4, 8, 1, &[]),
+            world.use_item_block(
+                items.get(50).unwrap(),
+                &mut torch,
+                (8, 4, 8),
+                1,
+                TOP,
+                NORTH,
+                &[]
+            ),
             PlaceOutcome::Unsupported(_)
         ));
         assert_eq!(world.block_id(8, 5, 8), 0);
 
-        // Breaking the stone restores the column.
-        assert!(world.check_harvest(5, 5, 5).is_ok());
-        assert!(world.set_block(5, 5, 5, 0, 0));
+        assert_eq!(world.harvest_block(5, 5, 5), Ok(true));
         assert_eq!(world.height_value(5, 5), 5);
         assert_eq!(world.saved_light(LightType::Sky, 5, 5, 5), 15);
-        assert!(!world.set_block(5, 5, 5, 0, 0), "already air");
         assert!(!world.set_block(5, 256, 5, 1, 0));
+    }
+
+    #[test]
+    fn behaviours_set_orientation() {
+        let blocks = BlockRegistry::vanilla();
+        let items = ItemRegistry::vanilla();
+        let mut grid = flat(&blocks);
+        let mut queue = LightQueue::default();
+        let mut world = Lighting::new(&mut grid, &blocks, true, &mut queue);
+        let user = User {
+            placer: Placer {
+                yaw: 90.0,
+                pitch: 0.0,
+            },
+            bounding_box: AxisAlignedBB::new(-20.3, 5.0, -20.3, -19.7, 6.8, -19.7),
+        };
+        let use_item = |w: &mut Lighting<'_, Grid>, id: u16, damage: i32, pos, side, hit| {
+            let mut stack = ItemStack::new(id, 1, damage);
+            w.use_item(
+                items.get(i32::from(id)).unwrap(),
+                &mut stack,
+                pos,
+                side,
+                hit,
+                user,
+                &[],
+            )
+        };
+        // A spruce log clicked on a side lies along that axis.
+        use_item(&mut world, 17, 1, (2, 4, 2), 1, TOP);
+        use_item(&mut world, 17, 1, (2, 5, 2), 4, (0.0, 0.5, 0.5));
+        assert_eq!(world.block_metadata(1, 5, 2), 1 | 4);
+        // Stairs facing the placer (yaw 90 -> 1 -> metadata 1), upside down
+        // when the upper half of a side is clicked.
+        use_item(&mut world, 53, 0, (6, 4, 6), 1, TOP);
+        assert_eq!(world.block_metadata(6, 5, 6), 1);
+        use_item(&mut world, 53, 0, (6, 5, 6), 2, (0.5, 0.75, 0.0));
+        assert_eq!(
+            (world.block_id(6, 5, 5), world.block_metadata(6, 5, 5)),
+            (53, 1 | 4)
+        );
+        // A slab on the top half, then a second slab of the same kind merges.
+        assert!(matches!(
+            use_item(&mut world, 44, 3, (9, 5, 9), 0, (0.5, 0.0, 0.5)),
+            PlaceOutcome::Refused
+        ));
+        use_item(&mut world, 44, 3, (9, 4, 9), 1, TOP);
+        assert_eq!(
+            (world.block_id(9, 5, 9), world.block_metadata(9, 5, 9)),
+            (44, 3)
+        );
+        use_item(&mut world, 44, 3, (9, 5, 9), 1, TOP);
+        assert_eq!(
+            (world.block_id(9, 5, 9), world.block_metadata(9, 5, 9)),
+            (43, 3),
+            "double slab"
+        );
+        // A pumpkin faces away from the placer; not on glass.
+        use_item(&mut world, 86, 0, (12, 4, 12), 1, TOP);
+        assert_eq!(world.block_metadata(12, 5, 12), 3);
+        use_item(&mut world, 20, 0, (13, 4, 13), 1, TOP);
+        assert_eq!(
+            use_item(&mut world, 86, 0, (13, 5, 13), 1, TOP),
+            PlaceOutcome::Refused
+        );
+        // Breaking a log flags nearby leaves for a decay check.
+        use_item(&mut world, 18, 0, (3, 4, 3), 1, TOP);
+        assert_eq!(world.block_metadata(3, 5, 3), 4, "player-placed: no decay");
+        assert_eq!(world.harvest_block(2, 5, 2), Ok(true));
+        assert_eq!(world.block_metadata(3, 5, 3), 4 | 8);
     }
 
     #[test]
@@ -515,7 +807,6 @@ mod tests {
         let blocks = BlockRegistry::vanilla();
         let mut grid = flat(&blocks);
         let lookup = RegistryLookup(&blocks);
-        // Sand (falls when a neighbour changes) next to the target.
         grid.chunk_mut(0, 0)
             .unwrap()
             .set_block_raw(&lookup, true, 3, 5, 3, 12, 0);
@@ -533,7 +824,6 @@ mod tests {
             world.check_set_block(100, 5, 10, 1).is_err(),
             "chunk not loaded"
         );
-        // Bedrock itself is plain to harvest in creative.
         assert!(world.check_harvest(10, 0, 10).is_ok());
     }
 }

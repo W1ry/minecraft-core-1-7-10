@@ -8,8 +8,12 @@ mod vectors;
 
 use std::collections::HashMap;
 
+use mc_core::math::AxisAlignedBB;
+use mc_world::block::behavior::Placer;
 use mc_world::block::lookup::RegistryLookup;
+use mc_world::edit::{PlaceOutcome, User};
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, LightType, Lighting};
+use mc_world::{ItemRegistry, ItemStack};
 
 #[derive(Default)]
 struct Chunks(HashMap<(i32, i32), Chunk>);
@@ -75,6 +79,7 @@ fn chunk_hash(c: &Chunk) -> u64 {
 #[test]
 fn lighting_matches_vanilla() {
     let blocks = BlockRegistry::vanilla();
+    let items = ItemRegistry::vanilla();
     let lookup = RegistryLookup(&blocks);
     let mut chunks = Chunks::default();
     for cx in -2..=2 {
@@ -136,6 +141,35 @@ fn lighting_matches_vanilla() {
             "set_block" => assert_eq!(
                 light.set_block(a[0], a[1], a[2], a[3] as u16, a[4]),
                 a[5] == 1,
+                "step {step}: {name} {a:?}"
+            ),
+            "use" => {
+                let item = items.get(a[0]).unwrap();
+                let mut stack = ItemStack::new(a[0] as u16, 64, a[1]);
+                let user = User {
+                    placer: Placer {
+                        yaw: f32::from_bits(a[9] as u32),
+                        pitch: 0.0,
+                    },
+                    bounding_box: AxisAlignedBB::new(1000.2, 100.0, 1000.2, 1000.8, 101.8, 1000.8),
+                };
+                let hit = (a[6] as f32 / 16.0, a[7] as f32 / 16.0, a[8] as f32 / 16.0);
+                let out =
+                    light.use_item(item, &mut stack, (a[2], a[3], a[4]), a[5], hit, user, &[]);
+                let used = match out {
+                    PlaceOutcome::Refused => false,
+                    PlaceOutcome::Used(_) => true,
+                    PlaceOutcome::Unsupported(u) => panic!("step {step}: {a:?} unsupported: {u:?}"),
+                };
+                assert_eq!(
+                    (used, stack.size),
+                    (a[10] == 1, a[11]),
+                    "step {step}: {name} {a:?}"
+                );
+            }
+            "harvest" => assert_eq!(
+                light.harvest_block(a[0], a[1], a[2]),
+                Ok(a[3] == 1),
                 "step {step}: {name} {a:?}"
             ),
             "populate" => light.populate_light(a[0], a[1]),

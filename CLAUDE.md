@@ -67,13 +67,13 @@ Done:
 - Storage: region files, `level.dat`, `playerdata`, lists.
 - Lighting.
 - Block and item registries and the player inventory.
-- Creative breaking and placing of plain blocks.
+- Creative breaking and placing of plain blocks, plus the first block behaviours: logs, hay, quartz, leaves, stairs, slabs (incl. double), pumpkins, fences, panes.
 - Player visibility: entity tracker, `DataWatcher`, spawn/move/look/metadata/attribute/equipment/animation packets.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
 Take the remaining work in this order, highest visible gameplay value first. Each one is split into checklist-sized steps:
-1. **Core block behaviours** — `dyn BlockBehavior` for torches, slabs, stairs, doors, liquids, falling blocks, plants and similar blocks, lifting `edit::Unsupported` refusals one block class at a time.
+1. **Core block behaviours** — the framework and the orientation-only blocks are done; next come scheduled ticks and dropped items, then torches, doors, ladders, liquids, falling blocks and plants, lifting `edit::Unsupported` refusals one block class at a time.
 2. **Survival** — digging with hardness and tools, `S25` break progress, `EntityItem` drops and pickup, health/damage/food, death and respawn, experience.
 3. **Crafting & containers** — `CraftingManager`, `FurnaceRecipes`, `C0E`/`C0D`/`C0F` window handling, tile-entity containers (chest, furnace, workbench).
 4. **World generation** — biomes, `GenLayer`, `ChunkProviderGenerate`, caves, ores, structures, population; then Nether/End and portals.
@@ -162,7 +162,7 @@ Start the server with `start-server.bat` (git-ignored, at the repo root). It bui
 
 Expected to work:
 1. Creative breaking (grass, dirt, stone, bedrock) is instant and permanent.
-2. Placing stone, dirt, planks, cobblestone, glass, coloured wool, leaves and glowstone with the right variant and place sound.
+2. Placing stone, dirt, planks, cobblestone, glass, coloured wool, leaves and glowstone with the right variant and place sound; logs and quartz pillars along the clicked axis; stairs facing the player (upside down from a high click); slabs top/bottom and merging into double slabs; pumpkins facing the player (only on solid tops); fences and panes.
 3. Lighting: shade under a roof and in a pit, light around glowstone.
 4. A block at y=255 gives the red "Height limit for building is 256".
 5. Inventory items and the selected hotbar slot survive a relog.
@@ -171,7 +171,7 @@ Expected to work:
 8. Two clients see each other: walking, looking around, sneaking, sprinting, arm swing, the held item and armour, and disappearing on logout.
 
 Expected limitations (not bugs at the current stage):
-- Torches, flowers, slabs, stairs, doors, chests, water and lava pop back after placing.
+- Torches, flowers, doors, ladders, chests, water and lava pop back after placing.
 - Edits next to sand, gravel or water are refused.
 - Damage, death and knockback between players do nothing.
 - Items dropped with Q vanish.
