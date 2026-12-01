@@ -519,6 +519,38 @@ fn expected_clientbound(name: &str) -> Clientbound {
             }
             .into(),
         ),
+        "s0d_collect" => play(
+            s::CollectItem {
+                collected_id: 77,
+                collector_id: -3,
+            }
+            .into(),
+        ),
+        "s0e_spawn_object" => play(
+            s::SpawnObject::new(
+                42,
+                2,
+                1,
+                [-12.34, 70.5, 1000.99],
+                123.4,
+                -45.6,
+                [0.1234, -4.5, 3.95],
+            )
+            .into(),
+        ),
+        "s0e_spawn_object_no_data" => play(
+            s::SpawnObject::new(
+                42,
+                60,
+                0,
+                [-12.34, 70.5, 1000.99],
+                123.4,
+                -45.6,
+                [0.1234, -4.5, 3.95],
+            )
+            .into(),
+        ),
+        "s12_velocity" => play(s::EntityVelocity::new(42, [-0.051, 9.0, -1.0e-5]).into()),
         "s13_destroy" => play(
             s::DestroyEntities {
                 ids: vec![3, -7, 1_000_000],

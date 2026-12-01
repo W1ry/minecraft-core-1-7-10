@@ -11,9 +11,12 @@ use mc_core::math::{EntitySize, floor_double, floor_float};
 use mc_protocol::packets::play::PlayClientbound;
 use mc_protocol::packets::play::clientbound::{
     DestroyEntities, EntityEquipment, EntityHeadLook, EntityLook, EntityLookMove, EntityMetadata,
-    EntityProperties, EntityRelMove, EntityTeleport, ProfilePropertyWire, SpawnPlayer,
+    EntityProperties, EntityRelMove, EntityTeleport, EntityVelocity, ProfilePropertyWire,
+    SpawnObject, SpawnPlayer,
 };
 use mc_world::ItemRegistry;
+use mc_world::entity::item::EntityItem;
+use mc_world::entity::list::EntityList;
 use rustc_hash::FxHashSet;
 
 use crate::entity::equipment;
@@ -50,10 +53,11 @@ struct Entry {
     tracking: FxHashSet<i32>,
 }
 
-/// The tracker of the overworld's players.
+/// The tracker of the overworld's players and item entities.
 #[derive(Debug, Default)]
 pub struct EntityTracker {
     entries: Vec<Entry>,
+    objects: Vec<ObjectEntry>,
 }
 
 fn find(players: &[Player], entity_id: i32) -> Option<usize> {
@@ -336,15 +340,273 @@ impl Entry {
     }
 }
 
+/// `trackEntity(item)`: `addEntityToTracker(entity, 64, 20, true)`.
+const ITEM_RANGE: i32 = 64;
+const ITEM_FREQUENCY: i32 = 20;
+
+/// `EntityTrackerEntry` of a non-player entity (an item entity).
+#[derive(Debug, Clone)]
+struct ObjectEntry {
+    entity_id: i32,
+    range: i32,
+    frequency: i32,
+    send_velocity: bool,
+    encoded: (i32, i32, i32),
+    yaw: i32,
+    pitch: i32,
+    last_motion: [f64; 3],
+    update_counter: i32,
+    last_pos: [f64; 3],
+    first_update_done: bool,
+    ticks_since_teleport: i32,
+    tracking: FxHashSet<i32>,
+}
+
+/// `S0EPacketSpawnObject(item, 2, 1)`.
+fn spawn_item_packet(e: &EntityItem) -> SpawnObject {
+    let b = &e.base;
+    SpawnObject::new(b.id, 2, 1, b.pos, b.yaw, b.pitch, b.motion)
+}
+
+impl ObjectEntry {
+    fn new(e: &EntityItem, range: i32, frequency: i32, send_velocity: bool) -> Self {
+        let b = &e.base;
+        Self {
+            entity_id: b.id,
+            range,
+            frequency,
+            send_velocity,
+            encoded: (
+                floor_double(b.pos[0] * 32.0),
+                floor_double(b.pos[1] * 32.0),
+                floor_double(b.pos[2] * 32.0),
+            ),
+            yaw: angle(b.yaw),
+            pitch: angle(b.pitch),
+            last_motion: [0.0; 3],
+            update_counter: 0,
+            last_pos: [0.0; 3],
+            first_update_done: false,
+            ticks_since_teleport: 0,
+            tracking: FxHashSet::default(),
+        }
+    }
+
+    fn send(&self, players: &[Player], packet: &PlayClientbound) {
+        for p in players {
+            if self.tracking.contains(&p.entity_id) {
+                p.connection.send(packet.clone());
+            }
+        }
+    }
+
+    /// `updatePlayerEntity(watcher)`.
+    fn update_player_entity(&mut self, players: &mut [Player], watcher: usize, e: &EntityItem) {
+        let w = &mut players[watcher];
+        let dx = w.pos.0 - f64::from(self.encoded.0 / 32);
+        let dz = w.pos.2 - f64::from(self.encoded.2 / 32);
+        let r = f64::from(self.range);
+        if dx >= -r && dx <= r && dz >= -r && dz <= r {
+            let (cx, _, cz) = e.base.chunk_coord;
+            if !self.tracking.contains(&w.entity_id) && has_chunk(w, (cx, cz)) {
+                self.tracking.insert(w.entity_id);
+                w.connection.send(spawn_item_packet(e));
+                w.connection.send(EntityMetadata {
+                    entity_id: e.base.id,
+                    metadata: e.base.watcher.all(),
+                });
+                self.last_motion = e.base.motion;
+                if self.send_velocity {
+                    w.connection
+                        .send(EntityVelocity::new(e.base.id, e.base.motion));
+                }
+            }
+        } else if self.tracking.remove(&w.entity_id) {
+            // func_152339_d: queued for the next player update.
+            w.destroyed.push(self.entity_id);
+        }
+    }
+
+    /// `updatePlayerList(players)` for an entity that rides nothing.
+    fn update_player_list(&mut self, players: &mut [Player], e: &mut EntityItem) {
+        let pos = e.base.pos;
+        let [lx, ly, lz] = self.last_pos;
+        let moved = (pos[0] - lx).powi(2) + (pos[1] - ly).powi(2) + (pos[2] - lz).powi(2);
+        if !self.first_update_done || moved > 16.0 {
+            self.last_pos = pos;
+            self.first_update_done = true;
+            for i in 0..players.len() {
+                self.update_player_entity(players, i, e);
+            }
+        }
+        if self.update_counter % self.frequency == 0 || e.base.watcher.has_changed() {
+            self.ticks_since_teleport += 1;
+            let b = &e.base;
+            let x = b.size.multiply_by_32_and_round(pos[0]);
+            let y = floor_double(pos[1] * 32.0);
+            let z = b.size.multiply_by_32_and_round(pos[2]);
+            let yaw = angle(b.yaw);
+            let pitch = angle(b.pitch);
+            let (dx, dy, dz) = (
+                x.wrapping_sub(self.encoded.0),
+                y.wrapping_sub(self.encoded.1),
+                z.wrapping_sub(self.encoded.2),
+            );
+            let moved = dx.wrapping_abs() >= 4
+                || dy.wrapping_abs() >= 4
+                || dz.wrapping_abs() >= 4
+                || self.update_counter % 60 == 0;
+            let looked = yaw.wrapping_sub(self.yaw).wrapping_abs() >= 4
+                || pitch.wrapping_sub(self.pitch).wrapping_abs() >= 4;
+            let id = self.entity_id;
+            let mut packet: Option<PlayClientbound> = None;
+            if self.update_counter > 0 {
+                let small = (-128..128).contains(&dx)
+                    && (-128..128).contains(&dy)
+                    && (-128..128).contains(&dz);
+                if small && self.ticks_since_teleport <= 400 {
+                    packet = match (moved, looked) {
+                        (true, true) => Some(
+                            EntityLookMove {
+                                entity_id: id,
+                                dx: dx as i8,
+                                dy: dy as i8,
+                                dz: dz as i8,
+                                yaw: yaw as i8,
+                                pitch: pitch as i8,
+                            }
+                            .into(),
+                        ),
+                        (true, false) => Some(
+                            EntityRelMove {
+                                entity_id: id,
+                                dx: dx as i8,
+                                dy: dy as i8,
+                                dz: dz as i8,
+                            }
+                            .into(),
+                        ),
+                        (false, true) => Some(
+                            EntityLook {
+                                entity_id: id,
+                                yaw: yaw as i8,
+                                pitch: pitch as i8,
+                            }
+                            .into(),
+                        ),
+                        (false, false) => None,
+                    };
+                } else {
+                    self.ticks_since_teleport = 0;
+                    packet = Some(
+                        EntityTeleport {
+                            entity_id: id,
+                            x,
+                            y,
+                            z,
+                            yaw: yaw as i8,
+                            pitch: pitch as i8,
+                        }
+                        .into(),
+                    );
+                }
+            }
+            if self.send_velocity {
+                let m = b.motion;
+                let d = [
+                    m[0] - self.last_motion[0],
+                    m[1] - self.last_motion[1],
+                    m[2] - self.last_motion[2],
+                ];
+                let change = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                if change > 0.02 * 0.02
+                    || (change > 0.0 && m[0] == 0.0 && m[1] == 0.0 && m[2] == 0.0)
+                {
+                    self.last_motion = m;
+                    self.send(players, &EntityVelocity::new(id, m).into());
+                }
+            }
+            if let Some(packet) = packet {
+                self.send(players, &packet);
+            }
+            // sendMetadataToAllAssociatedPlayers (an item is no player, so
+            // only the trackers get it).
+            if let Some(changed) = e.base.watcher.take_changed() {
+                self.send(
+                    players,
+                    &EntityMetadata {
+                        entity_id: id,
+                        metadata: changed,
+                    }
+                    .into(),
+                );
+            }
+            if moved {
+                self.encoded = (x, y, z);
+            }
+            if looked {
+                self.yaw = yaw;
+                self.pitch = pitch;
+            }
+            // An item's head yaw is always 0: no S19.
+        }
+        self.update_counter = self.update_counter.wrapping_add(1);
+        if e.base.velocity_changed {
+            self.send(
+                players,
+                &EntityVelocity::new(self.entity_id, e.base.motion).into(),
+            );
+            e.base.velocity_changed = false;
+        }
+    }
+}
+
 impl EntityTracker {
+    /// `trackEntity(item)` when it joins the world: an entry, offered to
+    /// every player.
+    pub fn track_item(
+        &mut self,
+        players: &mut [Player],
+        entities: &EntityList,
+        entity_id: i32,
+        view_distance: i32,
+    ) {
+        let Some(e) = entities.get(entity_id) else {
+            return;
+        };
+        if self.objects.iter().any(|o| o.entity_id == entity_id) {
+            return;
+        }
+        let range = ITEM_RANGE.min(view_distance * 16 - 16);
+        let mut entry = ObjectEntry::new(e, range, ITEM_FREQUENCY, true);
+        for i in 0..players.len() {
+            entry.update_player_entity(players, i, e);
+        }
+        self.objects.push(entry);
+    }
+
+    /// `removeEntityFromAllTrackingPlayers(entity)` when it leaves the
+    /// world: its watchers queue its destruction.
+    pub fn untrack_object(&mut self, players: &mut [Player], entity_id: i32) {
+        if let Some(pos) = self.objects.iter().position(|o| o.entity_id == entity_id) {
+            let entry = self.objects.remove(pos);
+            for p in players.iter_mut() {
+                if entry.tracking.contains(&p.entity_id) {
+                    p.destroyed.push(entity_id);
+                }
+            }
+        }
+    }
+
     /// `trackEntity(player)` when `players[index]` joins the world: its own
     /// entry, then the newcomer is offered to every other entry.
     pub fn track_player(
         &mut self,
-        players: &[Player],
+        players: &mut [Player],
         index: usize,
         view_distance: i32,
         items: &ItemRegistry,
+        entities: &EntityList,
     ) {
         let range = PLAYER_RANGE.min(view_distance * 16 - 16);
         let mut entry = Entry::new(&players[index], range);
@@ -356,6 +618,11 @@ impl EntityTracker {
         for e in &mut self.entries {
             if e.entity_id != newcomer {
                 e.update_player_entity(players, index, items);
+            }
+        }
+        for o in &mut self.objects {
+            if let Some(e) = entities.get(o.entity_id) {
+                o.update_player_entity(players, index, e);
             }
         }
     }
@@ -373,6 +640,9 @@ impl EntityTracker {
                 });
             }
         }
+        for o in &mut self.objects {
+            o.tracking.remove(&entity_id);
+        }
         if let Some(pos) = self.entries.iter().position(|e| e.entity_id == entity_id) {
             let entry = self.entries.remove(pos);
             for p in players {
@@ -387,12 +657,22 @@ impl EntityTracker {
 
     /// `updateTrackedEntities()`: every entry, then players whose entry
     /// re-checked its watchers are offered to the other entries.
-    pub fn update(&mut self, players: &mut [Player], items: &ItemRegistry) {
+    pub fn update(
+        &mut self,
+        players: &mut [Player],
+        items: &ItemRegistry,
+        entities: &mut EntityList,
+    ) {
         let mut moved = Vec::new();
         for e in &mut self.entries {
             e.update_player_list(players, items);
             if e.players_updated {
                 moved.push(e.entity_id);
+            }
+        }
+        for o in &mut self.objects {
+            if let Some(e) = entities.get_mut(o.entity_id) {
+                o.update_player_list(players, e);
             }
         }
         for id in moved {
@@ -404,6 +684,11 @@ impl EntityTracker {
                     e.update_player_entity(players, index, items);
                 }
             }
+            for o in &mut self.objects {
+                if let Some(e) = entities.get(o.entity_id) {
+                    o.update_player_entity(players, index, e);
+                }
+            }
         }
     }
 
@@ -411,12 +696,21 @@ impl EntityTracker {
     /// the players standing in them become visible.
     pub fn chunks_sent(
         &mut self,
-        players: &[Player],
+        players: &mut [Player],
         index: usize,
         chunks: &[ChunkPos],
         items: &ItemRegistry,
+        entities: &EntityList,
     ) {
         for &pos in chunks {
+            for o in &mut self.objects {
+                if let Some(e) = entities.get(o.entity_id) {
+                    let (cx, _, cz) = e.base.chunk_coord;
+                    if (cx, cz) == pos {
+                        o.update_player_entity(players, index, e);
+                    }
+                }
+            }
             for e in &mut self.entries {
                 if e.entity_id == players[index].entity_id {
                     continue;
@@ -434,6 +728,8 @@ impl EntityTracker {
     pub fn send_to_tracking(&self, players: &[Player], entity_id: i32, packet: &PlayClientbound) {
         if let Some(e) = self.entries.iter().find(|e| e.entity_id == entity_id) {
             e.send(players, packet);
+        } else if let Some(o) = self.objects.iter().find(|o| o.entity_id == entity_id) {
+            o.send(players, packet);
         }
     }
 

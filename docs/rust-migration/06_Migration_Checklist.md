@@ -123,7 +123,8 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [x] Implement `S22MultiBlockChange`, `S23BlockChange`, `S28Effect` and `S29SoundEffect` (byte-exact golden cases, including the sound pitch clamp and coordinate truncation)
 - [x] Implement `S2FSetSlot` and `S30WindowItems` (byte-exact golden cases in `McProtocolGolden`, including a negative stack size)
 - [x] Implement `S04`, `S0B`, `S0C`, `S13`..`S19`, `S1C`, `S20` (byte-exact golden cases, including `S0C` with profile properties and metadata in `HashMap` order)
-- [ ] Implement remaining Play `S07`, `S0A`, `S0D..S12`, `S1A..S1B`, `S1D..S1E`, `S24..S25`, `S27`, `S2A..S2E`, `S31..S37`, `S3A..S3E` packets (all 99 wire packets complete)
+- [x] Play `S0D` (collect item), `S0E` (spawn object, with the clamped 1/8000 velocity when the data is positive) and `S12` (entity velocity), golden-tested against the Java packets
+- [ ] Implement remaining Play `S07`, `S0A`, `S0F..S11`, `S1A..S1B`, `S1D..S1E`, `S24..S25`, `S27`, `S2A..S2E`, `S31..S37`, `S3A..S3E` packets (all 99 wire packets complete)
 - [ ] Pass all `mc-protocol` golden tests from [[05_Testing_and_Verification]]
 
 ### Stage B3: `mc-storage` (`[[04_Modules/Storage_and_Anvil]]`)
@@ -277,6 +278,11 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
     - **Golden:** `McEntityItemGolden.java` ticks 36 real `EntityItem`s with `World.updateEntities` for 300 ticks: merging (equal stacks, sub-types, tags, the 64 limit, a second wave), stone/ice/packed ice/soul sand friction, a water channel with every flow level and falling water, a still pool, lava, fire, burning items put out by cauldrons, cactus, cobweb, items stuck in stone, a slab, stairs and a solid box, the void, despawning and a throw across chunk borders. Every entity's position, motion, flags, age, pickup delay, stack size, health, fire, tick count and fall distance after every tick, the sounds, and the final `writeToNBTOptional` (plus reading it back) match. `McCollisionGolden` also checks `isBlockFullCube` for every block and metadata value.
     - **Vanilla quirks kept:** an item entity without a stack (unknown item in a save) acts as one stone and is never removed for it; the first tick in fire only sets `fire` to 1 for a fresh entity; changing the watched stack in place (pickup) is not sent until the next `setEntityItemStack`.
     - **Not ported here:** entity boxes in `getCollidingBoundingBoxes` (boats, minecarts), the walking branch of `moveEntity` (no walking entity is ported), pressure plates, tripwires and portals reacting to entities, rain in `isWet` (weather is not simulated), achievements on pickup. Next to a comparator a cauldron leaves a burning entity alone, because comparators are not ported. For blocks that keep the bounds a previous call left (fences), `isBlockFullCube` uses the bounds the block's own collision check leaves.
+- [x] Item entities in the server: `World` holds the `EntityList` and ticks it after the block updates; ids come from one `Entity.nextEntityID` counter with the players; `EntityTracker` entries for items (range `min(64, viewDistance*16-16)`, frequency 20, velocity updates: `S0E` + `S1C` + `S12` on sight, moves, `S12` on velocity change, metadata, the per-player `destroyedItemsNetCache` flushed as `S13` before chunk sends); Q / ctrl-Q (`dropOneItem`) and creative drops (`func_146097_a`: eye height, look direction, the player's `rand` spread, 40-tick pickup delay, thrower); pickup in `onUpdateEntity` (`EntityItem.onCollideWithPlayer`: owner rule, `InventoryPlayer.addItemStackToInventory`, `random.pop`, `S0D` to the item's watchers, inventory resync); chunk `Entities` load and save (item entities join the world with their chunk; a chunk that has held entities is saved with every world save, as `hasEntities` does)
+  - *Notes:*
+    - **Golden:** `McWorldInventoryGolden` now also runs a script of `addItemStackToInventory` / `decrStackSize` calls (stacking, sub-types, tags, damaged and unbreakable tools, full inventories, creative, negative and zero sizes) on a real `InventoryPlayer`.
+    - **e2e:** a player throws stone with Q, the other sees `S0E`/`S1C`/`S12`, walks onto it after the pickup delay and gets `S0D`, the stone and `S13`; a ctrl-Q stack survives a server restart.
+    - **Deviations:** entity kinds that are not ported are kept as raw NBT in their chunk and written back after the item entities, so the order of a chunk's `Entities` list can change; item entries are updated after the player entries (vanilla updates them in `HashSet` order); achievements and the drop statistic are not ported.
 - [ ] Port the remaining block behaviours behind `edit::Unsupported` (torches, doors, ladders, trapdoors, liquids, falling blocks, plants, snow, redstone, tile-entity blocks, `onBlockActivated` of the rest), lifting the refusals one block class at a time; many need scheduled ticks and dropped items first
 - [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), `3` random ticks/section, `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
 - [ ] Pass `GenLayer` and `Bootstrap` golden tests
@@ -287,7 +293,7 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [x] Handle `C09HeldItemChange` (hotbar range check + warning) and `C10CreativeInventoryAction` (creative only; vanilla slot/size/item checks; `itemDropThreshold` +20 per drop, decays by 1 per network tick); login sends `S09` with the saved selection, then `S30` + cursor `S2F` + changed slots (`addSelfToInternalCraftingInventory`); `detectAndSendChanges` runs every tick before chunk sending; `Inventory`/`SelectedItemSlot` load from and save to `playerdata`
   - *Notes:*
     - **Deviations:**
-      - A creative drop (`slot < 0`) passes vanilla's checks and counts against the spam threshold, but the stack is discarded. Item entities (`EntityItem`) are not ported.
+      - A creative drop (`slot < 0`) is thrown like vanilla's `dropPlayerItemWithRandomChoice` and gets the creative despawn age (4800).
       - A creative action into the crafting grid (slots 1..=4) is refused and the slot is re-sent empty. Vanilla stores the item and computes a recipe. A vanilla client never sends this, because the creative screen hides the grid.
       - `markPlayerActive` has no effect yet: there is no idle kick.
       - Equipment is not broadcast (`S04`), because other players are not tracked yet.
@@ -302,7 +308,6 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
   - *Deviations:*
     - Survival and adventure digging (hardness, tools, break progress `S25`, drops) are not ported: the block stays and the client gets the vanilla `S23` on finish/cancel. Adventure exemption only looks at the material (tool rules are not ported).
     - Items with their own `onItemUse` / `onItemRightClick`, and blocks with `onBlockActivated` (unless sneaking with an item), do nothing.
-    - Dropped items vanish, because `EntityItem` is not ported.
     - Statistics (`objectUseStats`, `dropStat`) are not counted.
     - Updates go to every loaded chunk, not only `func_150802_k` chunks, matching how chunks are sent before population exists.
   - *Tests:* `mc-world::edit` unit tests, and an e2e test with two clients covering place, refused torch, break with the effect, and the batched update for the other player.

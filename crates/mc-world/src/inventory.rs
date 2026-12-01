@@ -16,6 +16,8 @@ pub const MAIN_SIZE: usize = 36;
 pub const ARMOR_SIZE: usize = 4;
 /// `InventoryPlayer.getHotbarSize()`.
 pub const HOTBAR_SIZE: usize = 9;
+/// `getInventoryStackLimit()`.
+pub const STACK_LIMIT: i32 = 64;
 /// `getSizeInventory()`.
 pub const INVENTORY_SIZE: usize = MAIN_SIZE + ARMOR_SIZE;
 /// Slots of `ContainerPlayer`.
@@ -67,6 +69,124 @@ impl PlayerInventory {
         if let Some(slot) = slot {
             *slot = stack;
         }
+    }
+
+    /// `getFirstEmptyStack()`.
+    #[must_use]
+    pub fn first_empty_stack(&self) -> Option<usize> {
+        self.main.iter().position(Option::is_none)
+    }
+
+    /// `storeItemStack(stack)`: a main slot that can take more of it.
+    fn store_item_stack(&self, stack: &ItemStack, items: &ItemRegistry) -> Option<usize> {
+        self.main.iter().position(|slot| {
+            slot.as_ref().is_some_and(|s| {
+                s.item == stack.item
+                    && s.is_stackable(items)
+                    && s.size < s.max_stack_size(items)
+                    && s.size < STACK_LIMIT
+                    && (!s.has_subtypes(items) || s.damage() == stack.damage())
+                    && s.tags_equal(stack)
+            })
+        })
+    }
+
+    /// `storePartialItemStack(stack)`: puts what fits into one slot and
+    /// returns how many are left.
+    fn store_partial_item_stack(&mut self, stack: &ItemStack, items: &ItemRegistry) -> i32 {
+        let left = stack.size;
+        if stack.max_stack_size(items) == 1 {
+            let Some(i) = self.first_empty_stack() else {
+                return left;
+            };
+            self.main[i] = Some(stack.clone());
+            return 0;
+        }
+        let Some(i) = self
+            .store_item_stack(stack, items)
+            .or_else(|| self.first_empty_stack())
+        else {
+            return left;
+        };
+        let slot = self.main[i].get_or_insert_with(|| {
+            let mut s = ItemStack::new(stack.item, 0, stack.damage());
+            s.tag.clone_from(&stack.tag);
+            s
+        });
+        let mut moved = left;
+        if moved > slot.max_stack_size(items) - slot.size {
+            moved = slot.max_stack_size(items) - slot.size;
+        }
+        if moved > STACK_LIMIT - slot.size {
+            moved = STACK_LIMIT - slot.size;
+        }
+        if moved == 0 {
+            return left;
+        }
+        slot.size += moved;
+        left - moved
+    }
+
+    /// `addItemStackToInventory(stack)`: moves as much of `stack` as fits
+    /// into the main inventory (its size drops accordingly) and returns
+    /// whether anything moved. In creative mode a stack with no room is
+    /// used up anyway.
+    pub fn add_item_stack(
+        &mut self,
+        stack: &mut ItemStack,
+        items: &ItemRegistry,
+        creative: bool,
+    ) -> bool {
+        if stack.size == 0 || items.get(i32::from(stack.item)).is_none() {
+            return false;
+        }
+        if stack.is_damaged(items) {
+            if let Some(i) = self.first_empty_stack() {
+                self.main[i] = Some(stack.clone());
+                stack.size = 0;
+                return true;
+            }
+            if creative {
+                stack.size = 0;
+                return true;
+            }
+            return false;
+        }
+        let mut before;
+        loop {
+            before = stack.size;
+            stack.size = self.store_partial_item_stack(stack, items);
+            if !(stack.size > 0 && stack.size < before) {
+                break;
+            }
+        }
+        if stack.size == before && creative {
+            stack.size = 0;
+            return true;
+        }
+        stack.size < before
+    }
+
+    /// `decrStackSize(index, count)`: takes up to `count` items out of a
+    /// slot (0..36 main, 36..40 armor).
+    pub fn decr_stack_size(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        let slot = if index < MAIN_SIZE {
+            self.main.get_mut(index)?
+        } else {
+            self.armor.get_mut(index - MAIN_SIZE)?
+        };
+        let stack = slot.as_mut()?;
+        if stack.size <= count {
+            return slot.take();
+        }
+        // splitStack(count).
+        let mut part = stack.clone();
+        part.size = count;
+        stack.size -= count;
+        if stack.size == 0 {
+            *slot = None;
+        }
+        Some(part)
     }
 
     /// `getCurrentItem()`: the selected hotbar stack.

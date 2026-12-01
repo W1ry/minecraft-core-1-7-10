@@ -28,6 +28,9 @@ pub struct EntityList {
     /// Each loaded chunk's `entityLists`.
     chunks: FxHashMap<(i32, i32), [Vec<i32>; 16]>,
     events: Vec<EntityEvent>,
+    /// `Chunk.hasEntities`: chunks that have held an entity since they
+    /// were loaded (they are saved whenever the world is).
+    had_entities: rustc_hash::FxHashSet<(i32, i32)>,
 }
 
 fn list_index(y: f64) -> i32 {
@@ -70,6 +73,12 @@ impl EntityList {
         self.loaded.is_empty()
     }
 
+    /// `Chunk.hasEntities` of chunk `(cx, cz)`.
+    #[must_use]
+    pub fn has_had_entities(&self, cx: i32, cz: i32) -> bool {
+        self.had_entities.contains(&(cx, cz))
+    }
+
     /// The additions and removals since the last call.
     pub fn take_events(&mut self) -> Vec<EntityEvent> {
         std::mem::take(&mut self.events)
@@ -80,6 +89,7 @@ impl EntityList {
         let i = list_index(e.base.pos[1]);
         e.base.added_to_chunk = true;
         e.base.chunk_coord = (cx, i, cz);
+        self.had_entities.insert((cx, cz));
         self.chunks.entry((cx, cz)).or_default()[i as usize].push(e.base.id);
     }
 
@@ -138,6 +148,7 @@ impl EntityList {
     /// `Chunk.onChunkUnload` / `World.unloadEntities`: the chunk's
     /// entities leave the world (the caller saved them first).
     pub fn unload_chunk(&mut self, cx: i32, cz: i32) {
+        self.had_entities.remove(&(cx, cz));
         let Some(lists) = self.chunks.remove(&(cx, cz)) else {
             return;
         };

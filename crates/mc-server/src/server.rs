@@ -29,6 +29,7 @@ use crate::tracker::EntityTracker;
 use crate::world::World;
 use mc_storage::{ProfileCache, WorldInfo};
 use mc_world::ItemRegistry;
+use mc_world::entity::list::EntityEvent;
 
 /// Tick period.
 pub const TICK_MILLIS: u64 = 50;
@@ -132,7 +133,6 @@ pub struct Server {
     players: Vec<Player>,
     new_players: mpsc::Receiver<NewPlayerSession>,
     status: Arc<SharedStatus>,
-    next_entity_id: i32,
     tick_counter: u64,
     player_ping_index: usize,
     last_status_refresh: Option<Instant>,
@@ -214,7 +214,6 @@ impl Server {
             players: Vec::new(),
             new_players,
             status,
-            next_entity_id: 0,
             tick_counter: 0,
             player_ping_index: 0,
             last_status_refresh: None,
@@ -322,20 +321,33 @@ impl Server {
         self.positions = positions;
         // updatePlayerInstances: block changes flagged since the last tick.
         self.send_block_updates();
+        // updateEntities: the item entities.
+        self.world.update_entities();
+        self.sync_entity_events();
+        self.send_block_updates();
         self.send_world_sounds();
         self.world.poll_compressed();
-        // EntityPlayerMP.onUpdate: inventory changes, then chunks.
+        self.sync_entity_events();
+        // EntityPlayerMP.onUpdate: inventory changes, removed entities,
+        // then chunks.
         for i in 0..self.players.len() {
             let player = &mut self.players[i];
             player.sync_inventory_window(&self.items);
+            player.flush_destroyed();
             let sent = player.send_chunks(&mut self.world);
             if !sent.is_empty() {
-                self.tracker
-                    .chunks_sent(&self.players, i, &sent, &self.items);
+                self.tracker.chunks_sent(
+                    &mut self.players,
+                    i,
+                    &sent,
+                    &self.items,
+                    &self.world.entities,
+                );
             }
         }
         // updateTrackedEntities.
-        self.tracker.update(&mut self.players, &self.items);
+        self.tracker
+            .update(&mut self.players, &self.items, &mut self.world.entities);
         // NetworkSystem.networkTick: logins, queued packets, keep-alives.
         self.network_tick();
         // ServerConfigurationManager.onTick: rolling ping broadcast.
@@ -382,6 +394,23 @@ impl Server {
         self.world.unload_where(100, |(x, z)| {
             !watched.contains(&(x, z)) && !near_spawn(x, z)
         });
+        self.sync_entity_events();
+    }
+
+    /// `onEntityAdded` / `onEntityRemoved` -> `EntityTracker.trackEntity` /
+    /// `removeEntityFromAllTrackingPlayers` for the item entities.
+    pub(crate) fn sync_entity_events(&mut self) {
+        for event in self.world.entities.take_events() {
+            match event {
+                EntityEvent::Added(id) => self.tracker.track_item(
+                    &mut self.players,
+                    &self.world.entities,
+                    id,
+                    self.props.view_distance,
+                ),
+                EntityEvent::Removed(id) => self.tracker.untrack_object(&mut self.players, id),
+            }
+        }
     }
 
     fn network_tick(&mut self) {
@@ -446,26 +475,32 @@ impl Server {
         }
         let radius = self.view_radius;
         let player = &mut self.players[index];
+        let mut picked_at = None;
+        let mut creative_drop = None;
         match packet {
             PlayServerbound::KeepAlive(k) => player.on_keep_alive(k.key),
-            PlayServerbound::Player(p) => player.handle_move(
-                &mut self.world,
-                &self.items,
-                radius,
-                None,
-                None,
-                p.on_ground,
-            ),
-            PlayServerbound::PlayerPosition(p) => player.handle_move(
-                &mut self.world,
-                &self.items,
-                radius,
-                Some((p.x, p.y, p.stance, p.z)),
-                None,
-                p.on_ground,
-            ),
+            PlayServerbound::Player(p) => {
+                picked_at = player.handle_move(
+                    &mut self.world,
+                    &self.items,
+                    radius,
+                    None,
+                    None,
+                    p.on_ground,
+                )
+            }
+            PlayServerbound::PlayerPosition(p) => {
+                picked_at = player.handle_move(
+                    &mut self.world,
+                    &self.items,
+                    radius,
+                    Some((p.x, p.y, p.stance, p.z)),
+                    None,
+                    p.on_ground,
+                )
+            }
             PlayServerbound::PlayerLook(p) => {
-                player.handle_move(
+                picked_at = player.handle_move(
                     &mut self.world,
                     &self.items,
                     radius,
@@ -474,22 +509,39 @@ impl Server {
                     p.on_ground,
                 );
             }
-            PlayServerbound::PlayerPosLook(p) => player.handle_move(
-                &mut self.world,
-                &self.items,
-                radius,
-                Some((p.x, p.y, p.stance, p.z)),
-                Some((p.yaw, p.pitch)),
-                p.on_ground,
-            ),
+            PlayServerbound::PlayerPosLook(p) => {
+                picked_at = player.handle_move(
+                    &mut self.world,
+                    &self.items,
+                    radius,
+                    Some((p.x, p.y, p.stance, p.z)),
+                    Some((p.yaw, p.pitch)),
+                    p.on_ground,
+                )
+            }
             PlayServerbound::HeldItemChange(p) => player.handle_held_item_change(p.slot),
             PlayServerbound::CreativeInventoryAction(p) => {
-                player.handle_creative_action(&p, &self.items);
+                if let crate::inventory::CreativeOutcome::Dropped(stack) =
+                    player.handle_creative_action(&p, &self.items)
+                {
+                    creative_drop = Some(stack);
+                }
             }
             // The remaining play handlers (chat, digging, placement,
             // window clicks, settings, plugin channels, ...) are later
             // items; they are accepted and dropped.
             _ => {}
+        }
+        if let Some(pos) = picked_at {
+            self.pickup_items(index, pos);
+        }
+        // dropPlayerItemWithRandomChoice(stack, true), then
+        // setAgeToCreativeDespawnTime.
+        if let Some(stack) = creative_drop
+            && let Some(id) = self.drop_item(index, stack, false)
+            && let Some(e) = self.world.entities.get_mut(id)
+        {
+            e.age = 4800;
         }
     }
 
@@ -538,8 +590,7 @@ impl Server {
         }
         let pos = (f64::from(x) + 0.5, f64::from(sy), f64::from(z) + 0.5);
 
-        let entity_id = self.next_entity_id;
-        self.next_entity_id += 1;
+        let entity_id = self.world.next_entity_id();
         let mut player = Player::new(
             session.profile,
             entity_id,
@@ -622,8 +673,13 @@ impl Server {
         self.players.push(player);
         // spawnEntityInWorld -> EntityTracker.trackEntity.
         let index = self.players.len() - 1;
-        self.tracker
-            .track_player(&self.players, index, self.props.view_distance, &self.items);
+        self.tracker.track_player(
+            &mut self.players,
+            index,
+            self.props.view_distance,
+            &self.items,
+            &self.world.entities,
+        );
         self.status
             .online
             .store(self.players.len(), Ordering::Relaxed);

@@ -29,6 +29,7 @@ import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ICrafting;
 import net.minecraft.inventory.Slot;
 import net.minecraft.inventory.SlotCrafting;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.*;
 import net.minecraft.network.Packet;
@@ -217,6 +218,88 @@ public class McWorldInventoryGolden {
         line("pub const LOGIN_PACKETS: usize = " + login + ";");
         line("pub const PACKETS: &[(&str, &str)] = &[");
         for (String p : r.packets) line("    " + p + ",");
+        line("];");
+
+        // addItemStackToInventory / decrStackSize on a fresh inventory.
+        EntityPlayer jeb = new EntityPlayer(world, new GameProfile(UUID.fromString("853c80ef-3c37-49fd-aa49-938b674adae6"), "jeb_")) {
+            public void addChatMessage(IChatComponent message) {}
+            public boolean canCommandSenderUseCommand(int level, String command) { return false; }
+            public ChunkCoordinates getCommandSenderPosition() { return new ChunkCoordinates(0, 0, 0); }
+        };
+        InventoryPlayer inv2 = jeb.inventory;
+        Object[][] script = {
+            {"add", 3, 10, 0, -1, false},
+            {"add", 3, 60, 0, -1, false},
+            {"add", 276, 1, 5, -1, false},
+            {"add", 276, 1, 0, -1, false},
+            {"set", 6, 35, 7, 2},
+            {"add", 35, 5, 3, -1, false},
+            {"add", 35, 60, 2, -1, false},
+            {"add", 3, 3, 0, 1, false},
+            {"add", 3, 70, 0, 1, false},
+            {"add", 3, 0, 0, -1, false},
+            {"add", 3, -3, 0, -1, false},
+            {"add", 276, 1, 9, -2, false},
+            {"add", 5000, 1, 0, -1, false},
+            {"decr", 0, 1},
+            {"decr", 1, 100},
+            {"decr", 39, 1},
+            {"set", 38, 302, 1, 0},
+            {"decr", 38, 1},
+            {"fill", 4, 64},
+            {"set", 20, 4, 60, 0},
+            {"add", 4, 10, 0, -1, false},
+            {"add", 4, 10, 0, -1, false},
+            {"add", 1, 5, 0, -1, false},
+            {"add", 1, 5, 0, -1, true},
+            {"add", 276, 1, 5, -1, false},
+            {"add", 276, 1, 5, -1, true},
+        };
+        line("/// Inventory script: (op, a, b, c, d, creative). `add`: item, count, damage,");
+        line("/// tag (-1 none, -2 Unbreakable, else {k: d}); `set`: slot, item, count, damage;");
+        line("/// `decr`: slot, count; `fill`: every main slot with (item a, count b).");
+        line("pub const INVENTORY_OPS: &[(&str, i32, i32, i32, i32, bool)] = &[");
+        StringBuilder results = new StringBuilder();
+        for (Object[] op : script) {
+            String kind = (String) op[0];
+            int a = (Integer) op[1], b = (Integer) op[2];
+            int c = op.length > 3 ? (Integer) op[3] : 0, d = op.length > 4 ? (Integer) op[4] : 0;
+            boolean creative = op.length > 5 && (Boolean) op[5];
+            line("    (\"" + kind + "\", " + a + ", " + b + ", " + c + ", " + d + ", " + creative + "),");
+            boolean result = false;
+            int left = 0;
+            jeb.capabilities.isCreativeMode = creative;
+            if (kind.equals("add")) {
+                Item item = Item.getItemById(a);
+                ItemStack st = item == null ? new ItemStack((Item) null, b, c) : new ItemStack(item, b, c);
+                if (d >= 0) {
+                    NBTTagCompound t = new NBTTagCompound();
+                    t.setInteger("k", d);
+                    st.setTagCompound(t);
+                } else if (d == -2) {
+                    NBTTagCompound t = new NBTTagCompound();
+                    t.setBoolean("Unbreakable", true);
+                    st.setTagCompound(t);
+                }
+                result = inv2.addItemStackToInventory(st);
+                left = st.stackSize;
+            } else if (kind.equals("set")) {
+                inv2.setInventorySlotContents(a, new ItemStack(Item.getItemById(b), c, d));
+            } else if (kind.equals("decr")) {
+                ItemStack got = inv2.decrStackSize(a, b);
+                result = got != null;
+                left = got == null ? 0 : got.stackSize;
+            } else if (kind.equals("fill")) {
+                for (int i = 0; i < inv2.mainInventory.length; i++) inv2.mainInventory[i] = new ItemStack(Item.getItemById(a), b, 0);
+            }
+            NBTTagCompound snap = new NBTTagCompound();
+            snap.setTag("Inventory", inv2.writeToNBT(new NBTTagList()));
+            results.append("    (" + result + ", " + left + ", \"" + hex(rawNbt(snap)) + "\"),\n");
+        }
+        line("];");
+        line("/// After each op: (returned true / a stack, its size left, `Inventory` NBT).");
+        line("pub const INVENTORY_RESULTS: &[(bool, i32, &str)] = &[");
+        out.append(results);
         line("];");
 
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));

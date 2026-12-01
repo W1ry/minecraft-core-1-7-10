@@ -135,6 +135,11 @@ pub struct Player {
     /// Chunks this player watches (`PlayerInstance.playersWatchingChunk`).
     pub watching: FxHashSet<ChunkPos>,
     keep_alive: KeepAlive,
+    /// `destroyedItemsNetCache`: non-player entities this player stopped
+    /// seeing, sent as `S13` on its next update.
+    pub destroyed: Vec<i32>,
+    /// `Entity.rand`.
+    pub rand: mc_core::JavaRandom,
     /// The connection reported its end; remove the player this tick.
     pub disconnected: Option<ChatComponent>,
     /// Kicked: further packets from this client are ignored (vanilla
@@ -198,6 +203,18 @@ impl Player {
             keep_alive: KeepAlive::default(),
             disconnected: None,
             kicked: false,
+            destroyed: Vec::new(),
+            rand: mc_core::JavaRandom::new_unseeded(),
+        }
+    }
+
+    /// `EntityPlayerMP.onUpdate`: the queued entity removals, at most 127
+    /// per `S13`.
+    pub fn flush_destroyed(&mut self) {
+        while !self.destroyed.is_empty() {
+            let n = self.destroyed.len().min(127);
+            let ids: Vec<i32> = self.destroyed.drain(..n).collect();
+            self.connection.send(clientbound::DestroyEntities { ids });
         }
     }
 
@@ -317,7 +334,7 @@ impl Player {
         position: Option<(f64, f64, f64, f64)>,
         look: Option<(f32, f32)>,
         on_ground: bool,
-    ) {
+    ) -> Option<(f64, f64, f64)> {
         // Packets without a position carry x = y = z = 0.
         let (px, py, pz) = position.map_or((0.0, 0.0, 0.0), |(x, y, _, z)| (x, y, z));
         if !self.has_moved {
@@ -330,7 +347,7 @@ impl Player {
             if self.keep_alive.network_tick_count % 20 == 0 {
                 self.set_location(self.last_pos, self.rotation);
             }
-            return;
+            return None;
         }
 
         self.last_pos = self.pos;
@@ -349,19 +366,20 @@ impl Player {
             if !(0.1..=1.65).contains(&stance_diff) {
                 self.kick("Illegal stance");
                 warn!("{} had an illegal stance: {stance_diff}", self.name());
-                return;
+                return None;
             }
             // Vanilla compares `Math.abs(x) > 3.2E7`, which lets NaN and
             // infinities through; they are rejected here as well.
             if !(x.abs() <= 3.2e7 && z.abs() <= 3.2e7 && y.is_finite()) {
                 self.kick("Illegal position");
-                return;
+                return None;
             }
         }
         if let Some(look) = look {
             rotation = look;
         }
         // onUpdateEntity runs before the new position and rotation apply.
+        let updated_at = self.pos;
         let id = self.entity_id;
         self.entity
             .update(id, self.rotation.0, &self.inventory, items);
@@ -370,6 +388,7 @@ impl Player {
         self.rotation = rotation;
         self.on_ground = on_ground;
         self.update_watched_chunks(world, view_radius);
+        Some(updated_at)
     }
 
     /// `PlayerManager.addPlayer`: watch every chunk in the view square.

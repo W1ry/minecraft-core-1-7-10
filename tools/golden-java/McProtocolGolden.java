@@ -369,6 +369,17 @@ public class McProtocolGolden {
         set(s0b, "entityId", 300);
         set(s0b, "type", 0);
         packet("s0b_animation", P, true, s0b);
+        packet("s0d_collect", P, true, new S0DPacketCollectItem(77, -3));
+        net.minecraft.entity.item.EntityItem ei = new net.minecraft.entity.item.EntityItem(null, -12.34, 70.5, 1000.99);
+        ei.setEntityId(42);
+        ei.motionX = 0.1234;
+        ei.motionY = -4.5;
+        ei.motionZ = 3.95;
+        ei.rotationYaw = 123.4F;
+        ei.rotationPitch = -45.6F;
+        packet("s0e_spawn_object", P, true, new S0EPacketSpawnObject(ei, 2, 1));
+        packet("s0e_spawn_object_no_data", P, true, new S0EPacketSpawnObject(ei, 60, 0));
+        packet("s12_velocity", P, true, new S12PacketEntityVelocity(42, -0.051, 9.0, -1.0E-5));
         packet("s13_destroy", P, true, new S13PacketDestroyEntities(3, -7, 1000000));
         packet("s14_entity", P, true, new S14PacketEntity(42));
         packet("s15_rel_move", P, true, new S14PacketEntity.S15PacketEntityRelMove(42, (byte) 3, (byte) -128, (byte) 127));

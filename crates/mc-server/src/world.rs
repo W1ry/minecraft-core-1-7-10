@@ -26,8 +26,12 @@ use mc_core::math::floor_double;
 use mc_protocol::chunk::{BIOMES_LEN, SECTIONS, SectionView, compress, extract_chunk};
 use mc_protocol::packets::play::clientbound::{BlockChange, ChunkData, MultiBlockChange};
 use mc_world::edit::{TickRun, WorldSound};
+use mc_world::entity::Entity;
+use mc_world::entity::item::{self as entity_item, EntityItem};
+use mc_world::entity::list::EntityList;
 use mc_world::tick::TickList;
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, Lighting};
+use mc_world::{ItemRegistry, ItemStack};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::error;
 
@@ -130,6 +134,13 @@ struct Compressed {
 /// The overworld.
 pub struct World {
     blocks: Arc<BlockRegistry>,
+    items: Arc<ItemRegistry>,
+    /// The loaded entities (item entities; players live in the server).
+    pub entities: EntityList,
+    /// `Entity.nextEntityID`, shared by players and other entities.
+    next_entity_id: i32,
+    /// `Math.random()`'s generator.
+    math_random: JavaRandom,
     io: ChunkIo,
     columns: Columns,
     /// Chunks with block changes this tick, in flagging order
@@ -196,10 +207,14 @@ fn section_view(s: &mc_core::chunk::ChunkSection, has_sky: bool) -> SectionView<
 impl World {
     /// An overworld served by `io`.
     #[must_use]
-    pub fn new(blocks: Arc<BlockRegistry>, io: ChunkIo) -> Self {
+    pub fn new(blocks: Arc<BlockRegistry>, items: Arc<ItemRegistry>, io: ChunkIo) -> Self {
         let (done_tx, done_rx) = mpsc::channel();
         Self {
             blocks,
+            items,
+            entities: EntityList::new(),
+            next_entity_id: 0,
+            math_random: JavaRandom::new_unseeded(),
             io,
             columns: Columns::default(),
             pending_updates: Vec::new(),
@@ -226,6 +241,86 @@ impl World {
         &self.blocks
     }
 
+    /// `Entity.nextEntityID++`.
+    pub fn next_entity_id(&mut self) -> i32 {
+        let id = self.next_entity_id;
+        self.next_entity_id += 1;
+        id
+    }
+
+    /// A new entity's `Entity` part: the next id, its own `new Random()`
+    /// and `UUID.randomUUID()`.
+    fn new_entity_base(&mut self) -> Entity {
+        let id = self.next_entity_id();
+        let mut rand = JavaRandom::new_unseeded();
+        // randomUUID: version 4, IETF variant.
+        let most = (rand.next_long() & !0xf000) | 0x4000;
+        let least = (rand.next_long() & 0x3fff_ffff_ffff_ffff) | i64::MIN;
+        Entity::new(id, JavaRandom::new_unseeded(), (most, least), 0)
+    }
+
+    /// `new EntityItem(world, x, y, z, stack)`.
+    pub fn new_item(&mut self, x: f64, y: f64, z: f64, stack: ItemStack) -> EntityItem {
+        let base = self.new_entity_base();
+        EntityItem::new(base, x, y, z, stack, &mut self.math_random, &self.items)
+    }
+
+    /// `spawnEntityInWorld(item)`: false when its chunk is not loaded.
+    pub fn spawn_item(&mut self, item: EntityItem) -> bool {
+        let view = Lighting::new(
+            &mut self.columns,
+            &self.blocks,
+            self.has_sky,
+            &mut self.light_queue,
+        );
+        self.entities.spawn(&view, item)
+    }
+
+    /// `World.updateEntities` for the item entities, with what their
+    /// moves did to blocks and the sounds they played.
+    pub fn update_entities(&mut self) {
+        let (marks, schedules, sounds) = {
+            let mut view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            )
+            .with_rand(&mut self.rand);
+            self.entities.update(&mut view, &self.items);
+            (
+                std::mem::take(&mut view.marks),
+                std::mem::take(&mut view.schedules),
+                std::mem::take(&mut view.sounds),
+            )
+        };
+        self.finish_edit(marks, schedules, sounds);
+    }
+
+    /// `playSoundEffect` / `playSoundAtEntity` from outside a world edit.
+    pub fn play_sound(&mut self, sound: WorldSound) {
+        self.sounds.push(sound);
+    }
+
+    /// `AnvilChunkLoader.loadEntities`: the saved item entities of a newly
+    /// loaded chunk join the world. Other entity kinds are not ported; they
+    /// stay in the chunk's raw entity list and are written back unchanged.
+    fn load_entities(&mut self, pos: ChunkPos) {
+        let Some(column) = self.columns.get_mut(&pos) else {
+            return;
+        };
+        let saved = std::mem::take(&mut column.chunk.extras.entities);
+        let (items, others): (Vec<_>, Vec<_>) = saved
+            .into_iter()
+            .partition(|nbt| nbt.get_string("id") == entity_item::SAVE_ID);
+        column.chunk.extras.entities = others;
+        let mut loaded = Vec::with_capacity(items.len());
+        for nbt in &items {
+            let base = self.new_entity_base();
+            loaded.push(EntityItem::from_nbt(base, nbt, &self.items));
+        }
+        self.entities.load_chunk(pos.0, pos.1, loaded);
+    }
     /// `WorldServer.tick` time advance.
     pub fn tick_time(&mut self) {
         self.total_time += 1;
@@ -333,6 +428,18 @@ impl World {
                 std::mem::take(&mut view.sounds),
             )
         };
+        self.finish_edit(marks, schedules, sounds);
+        result
+    }
+
+    /// What a world view recorded: block marks for the players, scheduled
+    /// updates for the tick list, sounds for [`Self::take_sounds`].
+    fn finish_edit(
+        &mut self,
+        marks: Vec<(i32, i32, i32)>,
+        schedules: Vec<mc_world::edit::Scheduled>,
+        sounds: Vec<WorldSound>,
+    ) {
         for (x, y, z) in marks {
             self.mark_block_for_update(x, y, z);
         }
@@ -350,7 +457,6 @@ impl World {
             );
         }
         self.sounds.extend(sounds);
-        result
     }
 
     /// `WorldServer.tickUpdates(false)`: runs the due scheduled updates.
@@ -597,6 +703,7 @@ impl World {
                     revision,
                 },
             );
+            self.load_entities(l.pos);
         }
         while let Ok(done) = self.done_rx.try_recv() {
             let Some(column) = self.columns.get_mut(&done.pos) else {
@@ -625,20 +732,37 @@ impl World {
     }
 
     /// Snapshots the chunk for the I/O worker (which builds the NBT).
-    fn save_column(io: &mut ChunkIo, ticks: &TickList, column: &mut Column, total_time: i64) {
+    fn save_column(
+        io: &mut ChunkIo,
+        ticks: &TickList,
+        entities: &EntityList,
+        column: &mut Column,
+        total_time: i64,
+    ) {
         let mut blob = chunk_to_blob(&column.chunk, total_time);
+        // The chunk's entity lists: the unported kinds as loaded, then the
+        // item entities.
+        let (cx, cz) = (column.chunk.x, column.chunk.z);
+        blob.entities.extend(
+            entities
+                .chunk_entities(cx, cz)
+                .into_iter()
+                .filter_map(EntityItem::to_nbt),
+        );
         // getPendingBlockUpdates(chunk, false): the list keeps them.
         blob.tile_ticks = ticks.to_nbt(column.chunk.x, column.chunk.z, total_time);
         io.save((column.chunk.x, column.chunk.z), blob);
         column.chunk.modified = false;
     }
 
-    /// `ChunkProviderServer.saveChunks(true)`: queues every modified chunk.
+    /// `ChunkProviderServer.saveChunks(true)`: queues every chunk that
+    /// `needsSaving(true)`: modified, or one that has held entities.
     pub fn save_chunks(&mut self) {
         let time = self.total_time;
         for column in self.columns.values_mut() {
-            if column.chunk.modified {
-                Self::save_column(&mut self.io, &self.ticks, column, time);
+            let (cx, cz) = (column.chunk.x, column.chunk.z);
+            if column.chunk.modified || self.entities.has_had_entities(cx, cz) {
+                Self::save_column(&mut self.io, &self.ticks, &self.entities, column, time);
             }
         }
     }
@@ -657,10 +781,12 @@ impl World {
         let time = self.total_time;
         for pos in victims {
             if let Some(mut column) = self.columns.remove(&pos)
-                && column.chunk.modified
+                && (column.chunk.modified || self.entities.has_had_entities(pos.0, pos.1))
             {
-                Self::save_column(&mut self.io, &self.ticks, &mut column, time);
+                Self::save_column(&mut self.io, &self.ticks, &self.entities, &mut column, time);
             }
+            // onChunkUnload: its entities leave the world.
+            self.entities.unload_chunk(pos.0, pos.1);
         }
     }
 
@@ -696,7 +822,7 @@ mod tests {
             has_sky: true,
         })
         .unwrap();
-        World::new(blocks, io)
+        World::new(blocks, Arc::new(ItemRegistry::vanilla()), io)
     }
 
     fn wait_ready(world: &mut World, pos: ChunkPos) -> ChunkPayload {

@@ -139,3 +139,49 @@ fn listener_packets_match_vanilla() {
         }
     }
 }
+
+#[test]
+fn adding_and_taking_stacks_matches_vanilla() {
+    let items = ItemRegistry::vanilla();
+    let mut inv = PlayerInventory::default();
+    assert_eq!(v::INVENTORY_OPS.len(), v::INVENTORY_RESULTS.len());
+    for (i, (&(op, a, b, c, d, creative), &(want, want_left, want_nbt))) in v::INVENTORY_OPS
+        .iter()
+        .zip(v::INVENTORY_RESULTS)
+        .enumerate()
+    {
+        let (mut result, mut left) = (false, 0);
+        match op {
+            "add" => {
+                let mut stack = ItemStack::new(a as u16, b, c);
+                if d >= 0 {
+                    let mut t = NbtCompound::new();
+                    t.set_int("k", d);
+                    stack.tag = Some(t);
+                } else if d == -2 {
+                    let mut t = NbtCompound::new();
+                    t.set_bool("Unbreakable", true);
+                    stack.tag = Some(t);
+                }
+                result = inv.add_item_stack(&mut stack, &items, creative);
+                left = stack.size;
+            }
+            "set" => inv.set(a as usize, Some(ItemStack::new(b as u16, c, d))),
+            "decr" => {
+                let got = inv.decr_stack_size(a as usize, b);
+                result = got.is_some();
+                left = got.map_or(0, |s| s.size);
+            }
+            "fill" => {
+                for slot in &mut inv.main {
+                    *slot = Some(ItemStack::new(a as u16, b, 0));
+                }
+            }
+            _ => unreachable!("unknown op {op}"),
+        }
+        assert_eq!((result, left), (want, want_left), "op {i} {op}");
+        let mut snap = NbtCompound::new();
+        snap.set_list("Inventory", inv.write_nbt());
+        assert_eq!(snap, nbt(want_nbt), "inventory after op {i} {op}");
+    }
+}

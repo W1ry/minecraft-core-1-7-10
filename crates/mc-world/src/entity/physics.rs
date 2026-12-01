@@ -429,11 +429,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             } else {
                 d - own
             };
-            v = v.add_vector(
-                f64::from((nx - x) * k),
-                0.0,
-                f64::from((nz - z) * k),
-            );
+            v = v.add_vector(f64::from((nx - x) * k), 0.0, f64::from((nz - z) * k));
         }
         if self.block_metadata(x, y, z) >= 8 {
             // BlockLiquid.isBlockSolid: another material is solid unless it

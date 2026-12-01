@@ -19,13 +19,16 @@
 //! `onItemRightClick`, and dropped item entities.
 
 use mc_core::chat::{ChatComponent, ChatFormatting, TranslationArg};
-use mc_core::math::AxisAlignedBB;
-use mc_protocol::packets::play::clientbound::{self, BlockChange, Effect, SoundEffect};
+use mc_core::math::{self, AxisAlignedBB};
+use mc_protocol::packets::play::clientbound::{
+    self, BlockChange, CollectItem, Effect, SoundEffect,
+};
 use mc_protocol::packets::play::serverbound::{PlayerBlockPlacement, PlayerDigging};
 use mc_protocol::types::GameType;
 use mc_world::ItemStack;
 use mc_world::block::behavior::Placer;
-use mc_world::edit::{PlaceOutcome, User, places_blocks};
+use mc_world::edit::{PlaceOutcome, User, WorldSound, places_blocks};
+use mc_world::entity::item as entity_item;
 use mc_world::inventory::{HOTBAR_SIZE, MAIN_SIZE, PLAYER_WINDOW_SLOTS};
 use tracing::debug;
 
@@ -205,29 +208,140 @@ impl Server {
         }
     }
 
-    /// `EntityPlayer.dropOneItem(all)`: takes one item (or the stack) from
-    /// the selected slot. The item entity is not spawned (not ported).
+    /// `EntityPlayer.dropOneItem(all)`: throws one item (or the stack)
+    /// from the selected slot.
     fn drop_held_item(&mut self, index: usize, all: bool) {
         let player = &mut self.players[index];
+        // decrStackSize(currentItem, ...): vanilla fails on a selection
+        // outside the inventory.
         let Ok(slot) = usize::try_from(player.inventory.current_item) else {
             return;
         };
+        if slot >= 40 {
+            return;
+        }
         let count = match player.inventory.current_stack() {
             Some(s) if all => s.size,
             _ => 1,
         };
-        // InventoryPlayer.decrStackSize(currentItem, count).
-        if slot >= 40 {
+        let stack = player.inventory.decr_stack_size(slot, count);
+        self.drop_item(index, stack, true);
+    }
+
+    /// `EntityPlayer.func_146097_a(stack, false, thrower)`: an item entity
+    /// thrown from the player's eyes along its look, with a little random
+    /// spread from the player's `rand`. Returns its id when it spawned.
+    pub(super) fn drop_item(
+        &mut self,
+        index: usize,
+        stack: Option<ItemStack>,
+        thrower: bool,
+    ) -> Option<i32> {
+        let stack = stack.filter(|s| s.size != 0)?;
+        let p = &self.players[index];
+        let (x, y, z) = p.pos;
+        let (yaw, pitch) = p.rotation;
+        let name = p.name().to_owned();
+        // posY - 0.3 + getEyeHeight() (1.62 for EntityPlayerMP).
+        let mut e = self.world.new_item(
+            x,
+            y - 0.300_000_011_920_928_96 + f64::from(1.62_f32),
+            z,
+            stack,
+        );
+        e.pickup_delay = 40;
+        if thrower {
+            e.thrower = Some(name);
+        }
+        let pi = std::f32::consts::PI;
+        let (ry, rp) = (yaw / 180.0 * pi, pitch / 180.0 * pi);
+        let v = 0.3_f32;
+        let m = &mut e.base.motion;
+        m[0] = f64::from(-math::sin(ry) * math::cos(rp) * v);
+        m[2] = f64::from(math::cos(ry) * math::cos(rp) * v);
+        m[1] = f64::from(-math::sin(rp) * v + 0.1);
+        let rand = &mut self.players[index].rand;
+        let angle = rand.next_float() * pi * 2.0;
+        let spread = 0.02_f32 * rand.next_float();
+        m[0] += f64::from(angle).cos() * f64::from(spread);
+        m[1] += f64::from((rand.next_float() - rand.next_float()) * 0.1);
+        m[2] += f64::from(angle).sin() * f64::from(spread);
+        let id = e.base.id;
+        let spawned = self.world.spawn_item(e);
+        self.sync_entity_events();
+        spawned.then_some(id)
+    }
+
+    /// `EntityPlayer.onLivingUpdate`'s `collideWithPlayer` with the item
+    /// entities near the box the player had at `pos`
+    /// (`EntityItem.onCollideWithPlayer`). Achievements are not ported.
+    pub(super) fn pickup_items(&mut self, index: usize, pos: (f64, f64, f64)) {
+        let p = &self.players[index];
+        if p.health <= 0.0 {
             return;
         }
-        let mut stack = player.inventory.get(slot).cloned();
-        if let Some(s) = &mut stack {
-            if s.size <= count {
-                stack = None;
-            } else {
-                s.size -= count;
+        let half = f64::from(0.6_f32 / 2.0);
+        let bb = AxisAlignedBB::new(
+            pos.0 - half,
+            pos.1,
+            pos.2 - half,
+            pos.0 + half,
+            pos.1 + f64::from(1.8_f32),
+            pos.2 + half,
+        )
+        .expand(1.0, 0.5, 1.0);
+        let creative = p.game_type == GameType::Creative;
+        let name = p.name().to_owned();
+        let collector = p.entity_id;
+        let mut sounds = Vec::new();
+        for id in self.world.entities.items_within(&bb) {
+            let Some(e) = self.world.entities.get_mut(id) else {
+                continue;
+            };
+            if e.base.dead {
+                continue;
             }
-            player.inventory.set(slot, stack);
+            let mut stack = e.stack();
+            let owner_ok = e
+                .owner
+                .as_deref()
+                .is_none_or(|o| entity_item::LIFESPAN - e.age <= 200 || o == name);
+            let taken = e.pickup_delay == 0
+                && owner_ok
+                && self.players[index]
+                    .inventory
+                    .add_item_stack(&mut stack, &self.items, creative);
+            // The watched stack itself changed size.
+            e.change_stack_in_place(stack.clone(), &self.items);
+            if !taken {
+                continue;
+            }
+            let r = &mut e.base.rand;
+            let pitch = ((r.next_float() - r.next_float()) * 0.7 + 1.0) * 2.0;
+            sounds.push(WorldSound {
+                name: "random.pop",
+                pos,
+                volume: 0.2,
+                pitch,
+            });
+            // onItemPickup: S0D to the item's watchers, then
+            // detectAndSendChanges.
+            self.tracker.send_to_tracking(
+                &self.players,
+                id,
+                &CollectItem {
+                    collected_id: id,
+                    collector_id: collector,
+                }
+                .into(),
+            );
+            self.players[index].sync_inventory_window(&self.items);
+            if stack.size <= 0 {
+                e.base.set_dead();
+            }
+        }
+        for s in sounds {
+            self.world.play_sound(s);
         }
     }
 

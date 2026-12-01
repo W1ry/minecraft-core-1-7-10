@@ -54,6 +54,54 @@ impl ItemStack {
         self.damage = damage.max(0);
     }
 
+    /// `getMaxStackSize()` (1 for an unregistered item).
+    #[must_use]
+    pub fn max_stack_size(&self, items: &ItemRegistry) -> i32 {
+        items
+            .get(i32::from(self.item))
+            .map_or(1, |i| i.max_stack_size)
+    }
+
+    /// `isItemStackDamageable()`: the item has durability and the stack is
+    /// not `Unbreakable`.
+    #[must_use]
+    pub fn is_damageable(&self, items: &ItemRegistry) -> bool {
+        items
+            .get(i32::from(self.item))
+            .is_some_and(|i| i.max_damage > 0)
+            && !self.tag.as_ref().is_some_and(|t| t.get_bool("Unbreakable"))
+    }
+
+    /// `isItemDamaged()`.
+    #[must_use]
+    pub fn is_damaged(&self, items: &ItemRegistry) -> bool {
+        self.is_damageable(items) && self.damage > 0
+    }
+
+    /// `isStackable()`.
+    #[must_use]
+    pub fn is_stackable(&self, items: &ItemRegistry) -> bool {
+        self.max_stack_size(items) > 1 && !self.is_damaged(items)
+    }
+
+    /// `getHasSubtypes()`.
+    #[must_use]
+    pub fn has_subtypes(&self, items: &ItemRegistry) -> bool {
+        items
+            .get(i32::from(self.item))
+            .is_some_and(|i| i.has_subtypes)
+    }
+
+    /// `areItemStackTagsEqual(self, other)`.
+    #[must_use]
+    pub fn tags_equal(&self, other: &ItemStack) -> bool {
+        match (&self.tag, &other.tag) {
+            (None, Some(_)) => false,
+            (None, None) => true,
+            (Some(a), b) => b.as_ref() == Some(a),
+        }
+    }
+
     /// `ItemStack.loadItemStackFromNBT`: `None` when `id` is not a
     /// registered item. `Count` is read as a signed byte and kept as is.
     #[must_use]

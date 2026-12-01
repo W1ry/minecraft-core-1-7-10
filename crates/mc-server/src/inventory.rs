@@ -27,7 +27,7 @@ pub fn wire_stack(stack: Option<&ItemStack>, items: &ItemRegistry) -> Option<Ite
 }
 
 /// What a creative action did (for tests and logging).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CreativeOutcome {
     /// Not in creative mode: ignored.
     NotCreative,
@@ -36,9 +36,9 @@ pub enum CreativeOutcome {
     /// A crafting-grid slot (1..=4): crafting is not ported, so the slot
     /// stays empty and the client is told so.
     CraftingRefused,
-    /// A drop (`slot < 0`) within the spam threshold. Vanilla spawns an
-    /// item entity; entities are not ported, so the stack is discarded.
-    Dropped,
+    /// A drop (`slot < 0`) within the spam threshold: the stack (none for
+    /// an empty one) for the server to drop.
+    Dropped(Option<ItemStack>),
     /// Rejected by vanilla's checks (unknown item, bad size, bad slot, or
     /// drop spam).
     Ignored,
@@ -122,7 +122,7 @@ impl Player {
             }
         } else if drop && known && valid && self.item_drop_threshold < 200 {
             self.item_drop_threshold += 20;
-            CreativeOutcome::Dropped
+            CreativeOutcome::Dropped(stack)
         } else {
             CreativeOutcome::Ignored
         }

@@ -97,7 +97,10 @@ impl Client {
                 | PlayClientbound::EntityLookMove(_)
                 | PlayClientbound::EntityTeleport(_)
                 | PlayClientbound::EntityHeadLook(_)
-                | PlayClientbound::Animation(_) => {}
+                | PlayClientbound::Animation(_)
+                | PlayClientbound::SpawnObject(_)
+                | PlayClientbound::EntityVelocity(_)
+                | PlayClientbound::CollectItem(_) => {}
                 PlayClientbound::PlayerListItem(ref i) if i.online && i.ping != 1000 => {}
                 other => return other,
             }
@@ -1194,6 +1197,228 @@ async fn players_see_each_other() {
         _ => None,
     })
     .await;
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Follows item entity `id` on `c` (spawn, moves, teleports) until
+/// `ticks` server ticks have passed; returns its last known position.
+async fn follow_item(
+    c: &mut Client,
+    id: i32,
+    start: (i32, i32, i32),
+    wait: Duration,
+) -> (f64, f64, f64) {
+    let (mut x, mut y, mut z) = start;
+    let deadline = tokio::time::Instant::now() + wait;
+    while let Ok(p) = tokio::time::timeout_at(deadline, c.recv_play()).await {
+        match p {
+            PlayClientbound::KeepAlive(k) => c.play(serverbound::KeepAlive { key: k.key }).await,
+            PlayClientbound::EntityRelMove(m) if m.entity_id == id => {
+                (x, y, z) = (
+                    x + i32::from(m.dx),
+                    y + i32::from(m.dy),
+                    z + i32::from(m.dz),
+                );
+            }
+            PlayClientbound::EntityLookMove(m) if m.entity_id == id => {
+                (x, y, z) = (
+                    x + i32::from(m.dx),
+                    y + i32::from(m.dy),
+                    z + i32::from(m.dz),
+                );
+            }
+            PlayClientbound::EntityTeleport(t) if t.entity_id == id => (x, y, z) = (t.x, t.y, t.z),
+            _ => {}
+        }
+    }
+    (
+        f64::from(x) / 32.0,
+        f64::from(y) / 32.0,
+        f64::from(z) / 32.0,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_are_thrown_seen_picked_up_and_saved() {
+    use mc_core::data_watcher::WatchedValue;
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-items-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let stone = |count| ItemStackWire {
+        item_id: 1,
+        count,
+        damage: 0,
+        tag: None,
+    };
+
+    let mut steve = Client::login(addr, "Steve").await;
+    let steve_spawn = spawn_of(&mut steve).await;
+    walk_east(&mut steve, &steve_spawn, 0).await;
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stone(5)),
+        })
+        .await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    walk_east(&mut alex, &alex_spawn, 0).await;
+    let alex_id = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SpawnPlayer(s) if s.name == "Alex" => Some(s.entity_id),
+        _ => None,
+    })
+    .await;
+
+    // Q: one stone leaves the hotbar as an item entity both players see.
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 4,
+            x: 0,
+            y: 0,
+            z: 0,
+            face: 0,
+        })
+        .await;
+    next_matching(&mut steve, |p| match p {
+        // The creative echo (5) comes first.
+        PlayClientbound::SetSlot(s)
+            if s.window_id == 0 && s.slot == 36 && s.stack.as_ref().map(|w| w.count) == Some(4) =>
+        {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    let (item_id, start) = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SpawnObject(o) if o.kind == 2 => {
+            assert_eq!(o.data, 1);
+            Some((o.entity_id, (o.x, o.y, o.z)))
+        }
+        _ => None,
+    })
+    .await;
+    next_matching(&mut alex, |p| match p {
+        PlayClientbound::EntityMetadata(m) if m.entity_id == item_id => {
+            let item = m
+                .metadata
+                .iter()
+                .find(|e| e.id == 10)
+                .map(|e| e.value.clone());
+            match item {
+                Some(WatchedValue::Item(Some(w))) => {
+                    assert_eq!((w.id, w.count), (1, 1));
+                    Some(())
+                }
+                other => panic!("item metadata {other:?}"),
+            }
+        }
+        _ => None,
+    })
+    .await;
+    next_matching(&mut alex, |p| match p {
+        PlayClientbound::EntityVelocity(v) if v.entity_id == item_id => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // After the 40-tick pickup delay Alex steps onto it and collects it.
+    let (x, y, z) = follow_item(&mut alex, item_id, start, Duration::from_secs(3)).await;
+    let feet = y - 0.125;
+    alex.play(serverbound::PlayerPosition {
+        x,
+        y: feet,
+        stance: feet + 1.62,
+        z,
+        on_ground: true,
+    })
+    .await;
+    // onUpdateEntity runs at the position before a move applies, so the
+    // next movement packet (a client sends one every tick) collects it.
+    alex.play(serverbound::Player { on_ground: true }).await;
+    next_matching(&mut alex, |p| match p {
+        PlayClientbound::CollectItem(c) if c.collected_id == item_id => {
+            assert_eq!(c.collector_id, alex_id);
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    next_matching(&mut alex, |p| match p {
+        PlayClientbound::SetSlot(s) if s.window_id == 0 && s.slot == 36 => {
+            assert_eq!(s.stack.as_ref().map(|w| (w.item_id, w.count)), Some((1, 1)));
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    next_matching(&mut alex, |p| match p {
+        PlayClientbound::DestroyEntities(d) if d.ids.contains(&item_id) => Some(()),
+        _ => None,
+    })
+    .await;
+    next_matching(&mut steve, |p| match p {
+        PlayClientbound::CollectItem(c) if c.collected_id == item_id => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // Ctrl+Q throws the remaining four; they survive a restart.
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 3,
+            x: 0,
+            y: 0,
+            z: 0,
+            face: 0,
+        })
+        .await;
+    next_matching(&mut steve, |p| match p {
+        PlayClientbound::EntityMetadata(m) => {
+            m.metadata
+                .iter()
+                .find(|e| e.id == 10)
+                .and_then(|e| match &e.value {
+                    WatchedValue::Item(Some(w)) if w.count == 4 => Some(()),
+                    _ => None,
+                })
+        }
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    drop(alex);
+    drop(steve);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    server.stop().await;
+
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let restored = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SpawnObject(o) if o.kind == 2 => Some(o.entity_id),
+        _ => None,
+    })
+    .await;
+    let saved = next_matching(&mut steve, |p| match p {
+        PlayClientbound::EntityMetadata(m) if m.entity_id == restored => m
+            .metadata
+            .iter()
+            .find(|e| e.id == 10)
+            .and_then(|e| match &e.value {
+                WatchedValue::Item(Some(w)) => Some((w.id, w.count)),
+                _ => None,
+            }),
+        _ => None,
+    })
+    .await;
+    assert_eq!(saved, (1, 4));
     drop(steve);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);

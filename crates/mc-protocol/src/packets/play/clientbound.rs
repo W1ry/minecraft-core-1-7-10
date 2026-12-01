@@ -1294,3 +1294,179 @@ impl PacketBody for Disconnect {
         chat_json::write(&self.reason, w)
     }
 }
+
+/// A motion component as `S0E`/`S12` send it: clamped to `±3.9`, then
+/// `(int) (v * 8000)` written as a short.
+#[must_use]
+pub fn wire_velocity(v: f64) -> i16 {
+    // NaN stays NaN (Java's comparisons are false) and becomes 0.
+    let v = v.clamp(-3.9, 3.9);
+    (v * 8000.0) as i32 as i16
+}
+
+/// `S0DPacketCollectItem`: an entity picked another up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CollectItem {
+    /// The collected entity.
+    pub collected_id: i32,
+    /// The collector.
+    pub collector_id: i32,
+}
+
+impl PacketBody for CollectItem {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            collected_id: r.read_i32()?,
+            collector_id: r.read_i32()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.collected_id);
+        w.put_i32(self.collector_id);
+        Ok(())
+    }
+}
+
+/// `S0EPacketSpawnObject`: a non-living entity (`type` 2 = item).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnObject {
+    /// Entity id (VarInt).
+    pub entity_id: i32,
+    /// Object type.
+    pub kind: i8,
+    /// `floor(x * 32)`.
+    pub x: i32,
+    /// `floor(y * 32)`.
+    pub y: i32,
+    /// `floor(z * 32)`.
+    pub z: i32,
+    /// `floor(pitch * 256 / 360)`.
+    pub pitch: i8,
+    /// `floor(yaw * 256 / 360)`.
+    pub yaw: i8,
+    /// Type-specific data; the motion follows when it is positive.
+    pub data: i32,
+    /// Motion in 1/8000 blocks per tick (sent when `data > 0`).
+    pub velocity: (i16, i16, i16),
+}
+
+impl SpawnObject {
+    /// `new S0EPacketSpawnObject(entity, type, data)`.
+    #[must_use]
+    pub fn new(
+        entity_id: i32,
+        kind: i8,
+        data: i32,
+        pos: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        motion: [f64; 3],
+    ) -> Self {
+        let velocity = if data > 0 {
+            (
+                wire_velocity(motion[0]),
+                wire_velocity(motion[1]),
+                wire_velocity(motion[2]),
+            )
+        } else {
+            (0, 0, 0)
+        };
+        Self {
+            entity_id,
+            kind,
+            x: mc_core::math::floor_double(pos[0] * 32.0),
+            y: mc_core::math::floor_double(pos[1] * 32.0),
+            z: mc_core::math::floor_double(pos[2] * 32.0),
+            pitch: mc_core::math::floor_float(pitch * 256.0 / 360.0) as i8,
+            yaw: mc_core::math::floor_float(yaw * 256.0 / 360.0) as i8,
+            data,
+            velocity,
+        }
+    }
+}
+
+impl PacketBody for SpawnObject {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let entity_id = r.read_var_int()?;
+        let kind = r.read_i8()?;
+        let (x, y, z) = (r.read_i32()?, r.read_i32()?, r.read_i32()?);
+        let pitch = r.read_i8()?;
+        let yaw = r.read_i8()?;
+        let data = r.read_i32()?;
+        let velocity = if data > 0 {
+            (r.read_i16()?, r.read_i16()?, r.read_i16()?)
+        } else {
+            (0, 0, 0)
+        };
+        Ok(Self {
+            entity_id,
+            kind,
+            x,
+            y,
+            z,
+            pitch,
+            yaw,
+            data,
+            velocity,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_var_int(self.entity_id);
+        w.put_i8(self.kind);
+        w.put_i32(self.x);
+        w.put_i32(self.y);
+        w.put_i32(self.z);
+        w.put_i8(self.pitch);
+        w.put_i8(self.yaw);
+        w.put_i32(self.data);
+        if self.data > 0 {
+            w.put_i16(self.velocity.0);
+            w.put_i16(self.velocity.1);
+            w.put_i16(self.velocity.2);
+        }
+        Ok(())
+    }
+}
+
+/// `S12PacketEntityVelocity`: motion in 1/8000 blocks per tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityVelocity {
+    /// Entity id.
+    pub entity_id: i32,
+    /// Motion.
+    pub velocity: (i16, i16, i16),
+}
+
+impl EntityVelocity {
+    /// `new S12PacketEntityVelocity(id, x, y, z)`.
+    #[must_use]
+    pub fn new(entity_id: i32, motion: [f64; 3]) -> Self {
+        Self {
+            entity_id,
+            velocity: (
+                wire_velocity(motion[0]),
+                wire_velocity(motion[1]),
+                wire_velocity(motion[2]),
+            ),
+        }
+    }
+}
+
+impl PacketBody for EntityVelocity {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+            velocity: (r.read_i16()?, r.read_i16()?, r.read_i16()?),
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        w.put_i16(self.velocity.0);
+        w.put_i16(self.velocity.1);
+        w.put_i16(self.velocity.2);
+        Ok(())
+    }
+}
