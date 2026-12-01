@@ -9,6 +9,7 @@
 
 pub mod block;
 pub mod chunk;
+pub mod collision;
 pub mod edit;
 pub mod inventory;
 pub mod item;

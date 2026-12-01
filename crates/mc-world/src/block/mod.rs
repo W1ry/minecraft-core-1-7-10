@@ -169,6 +169,8 @@ pub struct BlockFastProps {
     pub tick_randomly: bool,
     /// `getUseNeighborBrightness()`.
     pub use_neighbor_brightness: bool,
+    /// How `addCollisionBoxesToList` builds the collision boxes.
+    pub shape: crate::collision::CollisionShape,
 }
 
 /// Cold per-block data.
@@ -258,6 +260,10 @@ impl BlockRegistry {
             is_replaceable: material.replaceable,
             tick_randomly: info.tick_randomly,
             use_neighbor_brightness: info.use_neighbor_brightness,
+            shape: crate::collision::CollisionShape::of_class(
+                info.class,
+                vanilla::SLABS.iter().any(|&(s, full)| s == info.id && full),
+            ),
         };
         let name = info.name;
         self.registry
@@ -381,6 +387,7 @@ impl BlockFastProps {
         is_replaceable: true,
         tick_randomly: false,
         use_neighbor_brightness: false,
+        shape: crate::collision::CollisionShape::Empty,
     };
 }
 

@@ -5,6 +5,9 @@
 
 #[rustfmt::skip]
 mod vectors;
+#[rustfmt::skip]
+mod collision_vectors;
+mod collision;
 
 use std::collections::HashMap;
 

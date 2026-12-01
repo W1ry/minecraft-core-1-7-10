@@ -267,6 +267,11 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
       - items washed away by water vanish (no item entities);
       - still lava's fire spreading needs random ticks;
       - `scheduledUpdatesAreImmediate` (world generation) is not used.
+- [x] Block collision geometry: `mc-world::collision` (`CollisionShape` per Java class in `BlockFastProps`, `addCollisionBoxesToList` for every vanilla block: cactus, cake, carpet, snow layers, soul sand, cauldron, hopper, brewing stand, end portal frame, fences/fence gates/walls/panes with their neighbour rules, stairs with corner pieces, slabs, doors (both halves), ladders, trapdoors, skulls, cocoa, piston bases and heads, lily pads and boats) and the block part of `World.getCollidingBoundingBoxes` (scan order, unloaded columns skipped, stone outside the ±30M border)
+  - *Notes:*
+    - **Golden:** `McCollisionGolden.java` writes every registered block with every metadata value into a real `World`, plus random patches of neighbour-dependent blocks and stacked doors, and records 6245 `getCollidingBoundingBoxes` queries. Box counts and the exact `double` bits of every box, in vanilla order, all match.
+    - **Shared bounds:** vanilla blocks keep mutable bounds on the shared block instance. Where a collision box reads bounds another call left behind (chests, anvils, ladders with metadata outside 2..5), the constructor bounds are used, which is what a server that never ray-traces those blocks has.
+    - **Not here:** entity boxes in `getCollidingBoundingBoxes` and `Entity.moveEntity` come with entity physics.
 - [ ] Port the remaining block behaviours behind `edit::Unsupported` (torches, doors, ladders, trapdoors, liquids, falling blocks, plants, snow, redstone, tile-entity blocks, `onBlockActivated` of the rest), lifting the refusals one block class at a time; many need scheduled ticks and dropped items first
 - [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), `3` random ticks/section, `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
 - [ ] Pass `GenLayer` and `Bootstrap` golden tests

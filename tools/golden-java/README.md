@@ -73,6 +73,11 @@ cargo test -p mc-server --test entity_golden
 javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McWorldLightGolden.java
 java -cp "$OUT/classes;$OUT;$CP" McWorldLightGolden crates/mc-world/tests/golden/vectors.rs
 cargo test -p mc-world --test golden
+
+# mc-world collision boxes (World.getCollidingBoundingBoxes)
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McCollisionGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McCollisionGolden crates/mc-world/tests/golden/collision_vectors.rs
+cargo test -p mc-world --test golden collision
 ```
 
 `javac` prints deprecation/unchecked notes for the vanilla sources; they are
