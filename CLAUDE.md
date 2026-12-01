@@ -119,6 +119,7 @@ Run the full pass **once**, before the final commit:
 1. **Golden tests and crate suites:** `cargo test --workspace`. This includes the golden tests against Java 1.7.10, the network tests, e2e, and the `crate_dag.rs` dependency check.
 2. **Lint:** `cargo clippy --workspace --all-targets -- -D warnings`.
 3. **Update the plan:** check off finished items in `docs/rust-migration/06_Migration_Checklist.md`. Always take the current work order from that file, not from session memory.
+4. **Record vanilla quirks:** add any bug or oddity in the vanilla code found while porting to `docs/rust-migration/07_Vanilla_Quirks.md`, marked kept or fixed.
 
 ### External review (Antigravity)
 - Do **not** run it on every step or small commit.
