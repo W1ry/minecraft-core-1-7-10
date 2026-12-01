@@ -6,11 +6,12 @@ use mc_core::chat::ChatComponent;
 use mc_network::{InboundEvent, PlayConnection};
 use mc_protocol::packets::play::{PlayerAbilities, clientbound};
 use mc_protocol::types::GameType;
-use mc_world::{PlayerInventory, PlayerWindow};
+use mc_world::{ItemRegistry, PlayerInventory, PlayerWindow};
 use rustc_hash::FxHashSet;
 use tokio::sync::mpsc;
 use tracing::warn;
 
+use crate::entity::PlayerEntity;
 use crate::world::{ChunkPos, World};
 
 /// `S26PacketMapChunkBulk.func_149258_c()`: chunks sent per player per tick.
@@ -115,8 +116,8 @@ pub struct Player {
     pub inventory: PlayerInventory,
     /// `inventoryContainer` as last sent to the client.
     pub(crate) window: PlayerWindow,
-    /// `isSneaking()` (from `C0BPacketEntityAction`).
-    pub(crate) sneaking: bool,
+    /// What other players see: watcher, attributes, swing, head, equipment.
+    pub entity: PlayerEntity,
     /// `NetHandlerPlayServer.itemDropThreshold`: creative drop spam guard.
     pub(crate) item_drop_threshold: i32,
     /// The player file as last loaded or saved; keys this server does not
@@ -181,7 +182,7 @@ impl Player {
             inventory: PlayerInventory::default(),
             window: PlayerWindow::default(),
             item_drop_threshold: 0,
-            sneaking: false,
+            entity: PlayerEntity::new(0.0),
             saved: None,
             sent: SentStats {
                 health: -1.0e8,
@@ -311,6 +312,7 @@ impl Player {
     pub fn handle_move(
         &mut self,
         world: &mut World,
+        items: &ItemRegistry,
         view_radius: i32,
         position: Option<(f64, f64, f64, f64)>,
         look: Option<(f32, f32)>,
@@ -359,6 +361,10 @@ impl Player {
         if let Some(look) = look {
             rotation = look;
         }
+        // onUpdateEntity runs before the new position and rotation apply.
+        let id = self.entity_id;
+        self.entity
+            .update(id, self.rotation.0, &self.inventory, items);
         self.sync_stats();
         self.pos = target;
         self.rotation = rotation;
@@ -444,19 +450,22 @@ impl Player {
 
     /// `EntityPlayerMP.onUpdate` chunk sending: up to five ready chunks per
     /// tick, in queue order; chunks still compressing stay queued.
-    pub fn send_chunks(&mut self, world: &mut World) {
-        let mut sent = 0;
+    /// Returns the chunks sent (the entity tracker shows the players
+    /// standing in them, `func_85172_a`).
+    pub fn send_chunks(&mut self, world: &mut World) -> Vec<ChunkPos> {
+        let mut sent = Vec::new();
         let mut i = 0;
-        while i < self.chunk_queue.len() && sent < CHUNKS_PER_TICK {
+        while i < self.chunk_queue.len() && sent.len() < CHUNKS_PER_TICK {
             let pos = self.chunk_queue[i];
             if let Some(payload) = world.payload(pos) {
                 self.connection.send(payload.packet(pos));
                 self.chunk_queue.remove(i);
-                sent += 1;
+                sent.push(pos);
             } else {
                 i += 1;
             }
         }
+        sent
     }
 }
 

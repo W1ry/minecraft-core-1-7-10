@@ -95,6 +95,11 @@ impl Player {
         if let Ok(abilities) = nbt.get_compound("abilities") {
             self.flying = abilities.get_bool("flying");
         }
+        // The watched values: health, absorption, score.
+        self.entity
+            .set_absorption(nbt.get_float("AbsorptionAmount"));
+        self.entity.set_health(self.health);
+        self.entity.set_score(nbt.get_int("Score"));
         // EntityPlayer: Inventory + SelectedItemSlot.
         self.inventory.read_player_nbt(nbt, items);
         self.saved = Some(nbt.clone());

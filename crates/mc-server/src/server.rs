@@ -25,6 +25,7 @@ mod interaction;
 use crate::persistence::SaveWorker;
 use crate::player::Player;
 use crate::properties::ServerProperties;
+use crate::tracker::EntityTracker;
 use crate::world::World;
 use mc_storage::{ProfileCache, WorldInfo};
 use mc_world::ItemRegistry;
@@ -138,6 +139,8 @@ pub struct Server {
     rand: JavaRandom,
     /// `Item.itemRegistry`.
     items: ItemRegistry,
+    /// `EntityTracker` (players only so far).
+    tracker: EntityTracker,
     /// Player positions handed to the world tick, reused between ticks.
     positions: Vec<(f64, f64, f64)>,
     storage: Storage,
@@ -217,6 +220,7 @@ impl Server {
             last_status_refresh: None,
             rand: JavaRandom::new_unseeded(),
             items: ItemRegistry::vanilla(),
+            tracker: EntityTracker::default(),
             positions: Vec::new(),
             storage,
         }
@@ -311,16 +315,24 @@ impl Server {
         let mut positions = std::mem::take(&mut self.positions);
         positions.clear();
         positions.extend(self.players.iter().map(|p| p.pos));
-        self.world.tick_chunks(&positions, self.view_radius);
+        // getRenderDistanceChunks: the configured view distance, unclamped.
+        self.world.tick_chunks(&positions, self.props.view_distance);
         self.positions = positions;
         // updatePlayerInstances: block changes flagged since the last tick.
         self.send_block_updates();
         self.world.poll_compressed();
         // EntityPlayerMP.onUpdate: inventory changes, then chunks.
-        for player in &mut self.players {
+        for i in 0..self.players.len() {
+            let player = &mut self.players[i];
             player.sync_inventory_window(&self.items);
-            player.send_chunks(&mut self.world);
+            let sent = player.send_chunks(&mut self.world);
+            if !sent.is_empty() {
+                self.tracker
+                    .chunks_sent(&self.players, i, &sent, &self.items);
+            }
         }
+        // updateTrackedEntities.
+        self.tracker.update(&mut self.players, &self.items);
         // NetworkSystem.networkTick: logins, queued packets, keep-alives.
         self.network_tick();
         // ServerConfigurationManager.onTick: rolling ping broadcast.
@@ -385,7 +397,10 @@ impl Server {
                 };
                 match event {
                     InboundEvent::Packet(_) if self.players[i].kicked => {}
-                    InboundEvent::Packet(packet) => self.handle_packet(i, packet),
+                    InboundEvent::Packet(packet) => {
+                        self.handle_packet(i, packet);
+                        self.flush_entity_outbox(i);
+                    }
                     InboundEvent::Disconnected(reason) => {
                         self.players[i].disconnected = Some(reason);
                         break;
@@ -401,22 +416,45 @@ impl Server {
         }
     }
 
+    /// Sends a player's `S04`/`S0B` to the players tracking it.
+    fn flush_entity_outbox(&mut self, index: usize) {
+        let outbox = std::mem::take(&mut self.players[index].entity.outbox);
+        let id = self.players[index].entity_id;
+        for packet in &outbox {
+            self.tracker.send_to_tracking(&self.players, id, packet);
+        }
+    }
+
     fn handle_packet(&mut self, index: usize, packet: PlayServerbound) {
         match &packet {
             PlayServerbound::PlayerDigging(p) => return self.handle_digging(index, p),
             PlayServerbound::PlayerBlockPlacement(p) => return self.handle_placement(index, p),
             PlayServerbound::EntityAction(p) => return self.handle_entity_action(index, p.action),
+            // processAnimation: type 1 swings the arm.
+            PlayServerbound::Animation(p) => {
+                if p.animation == 1 {
+                    let id = self.players[index].entity_id;
+                    self.players[index].entity.swing_item(id);
+                }
+                return;
+            }
             _ => {}
         }
         let radius = self.view_radius;
         let player = &mut self.players[index];
         match packet {
             PlayServerbound::KeepAlive(k) => player.on_keep_alive(k.key),
-            PlayServerbound::Player(p) => {
-                player.handle_move(&mut self.world, radius, None, None, p.on_ground)
-            }
+            PlayServerbound::Player(p) => player.handle_move(
+                &mut self.world,
+                &self.items,
+                radius,
+                None,
+                None,
+                p.on_ground,
+            ),
             PlayServerbound::PlayerPosition(p) => player.handle_move(
                 &mut self.world,
+                &self.items,
                 radius,
                 Some((p.x, p.y, p.stance, p.z)),
                 None,
@@ -425,6 +463,7 @@ impl Server {
             PlayServerbound::PlayerLook(p) => {
                 player.handle_move(
                     &mut self.world,
+                    &self.items,
                     radius,
                     None,
                     Some((p.yaw, p.pitch)),
@@ -433,6 +472,7 @@ impl Server {
             }
             PlayServerbound::PlayerPosLook(p) => player.handle_move(
                 &mut self.world,
+                &self.items,
                 radius,
                 Some((p.x, p.y, p.stance, p.z)),
                 Some((p.yaw, p.pitch)),
@@ -573,7 +613,13 @@ impl Server {
             ping: 1000,
         });
         player.start_watching(self.view_radius);
+        // The head faces where the body does until the first update.
+        player.entity.head_yaw = player.rotation.0;
         self.players.push(player);
+        // spawnEntityInWorld -> EntityTracker.trackEntity.
+        let index = self.players.len() - 1;
+        self.tracker
+            .track_player(&self.players, index, self.props.view_distance, &self.items);
         self.status
             .online
             .store(self.players.len(), Ordering::Relaxed);
@@ -599,6 +645,9 @@ impl Server {
 
     /// `NetHandlerPlayServer.onDisconnect` + `playerLoggedOut`.
     fn leave(&mut self, index: usize, reason: &ChatComponent) {
+        // removePlayerEntityDangerously -> untrackEntity.
+        let id = self.players[index].entity_id;
+        self.tracker.untrack_player(&self.players, id);
         let player = self.players.remove(index);
         self.save_player(&player);
         let text = reason

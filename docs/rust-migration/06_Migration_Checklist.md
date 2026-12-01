@@ -118,11 +118,12 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 ### Stage B2: `mc-protocol` (Full — `[[04_Modules/Protocol_and_Codec]]`)
 - [x] Implement `PacketBuffer` `ItemStack` wire codec (`ItemStackWire`) — done in Stage A2
 - [x] Apply the `isDamageable() || getShareTag()` tag filter when building `ItemStackWire` from world items (`ItemStack::to_wire` with the extracted item registry)
-- [ ] Implement the `DataWatcher` wire codec
+- [x] Implement the `DataWatcher` wire codec (`mc-core::data_watcher` model with Java `HashMap` iteration order and the initially-watched quirk; `mc-protocol` `write_metadata`/`read_metadata`)
 - [x] Implement Play `C07..C14`, `C16` and `S02` — done in Stage A2
 - [x] Implement `S22MultiBlockChange`, `S23BlockChange`, `S28Effect` and `S29SoundEffect` (byte-exact golden cases, including the sound pitch clamp and coordinate truncation)
 - [x] Implement `S2FSetSlot` and `S30WindowItems` (byte-exact golden cases in `McProtocolGolden`, including a negative stack size)
-- [ ] Implement remaining Play `S04`, `S06..S07`, `S09..S20`, `S24..S25`, `S27`, `S2A..S2E`, `S31..S37`, `S3A..S3E` packets (all 99 wire packets complete)
+- [x] Implement `S04`, `S0B`, `S0C`, `S13`..`S19`, `S1C`, `S20` (byte-exact golden cases, including `S0C` with profile properties and metadata in `HashMap` order)
+- [ ] Implement remaining Play `S07`, `S0A`, `S0D..S12`, `S1A..S1B`, `S1D..S1E`, `S24..S25`, `S27`, `S2A..S2E`, `S31..S37`, `S3A..S3E` packets (all 99 wire packets complete)
 - [ ] Pass all `mc-protocol` golden tests from [[05_Testing_and_Verification]]
 
 ### Stage B3: `mc-storage` (`[[04_Modules/Storage_and_Anvil]]`)
@@ -224,7 +225,15 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [ ] Port `CraftingManager` and the `ContainerPlayer` 2x2 crafting grid/result (`onCraftMatrixChanged`, `SlotCrafting`, dropping the grid on close)
 - [ ] Port the other `Item*` behaviours, `FurnaceRecipes`, `Enchantment*`, `Potion*` / `PotionHelper`, and the remaining `27` `Container*` / `Slot*` inventories (`C0E` window clicks, `C0D` close, `C0F` transactions, `S2D`/`S2E`/`S31`/`S32`)
 - [ ] Port `BiomeGen*` (`0..=39` + mutated `+128`), `21` `GenLayer*` layers, `NoiseGenerator*`, `ChunkProviderGenerate` / `Hell` / `End` / `Flat`, carvers, and `MapGenStructure*`
-- [ ] Port `Entity` / `EntityLivingBase` / `EntityPlayer`, `DataWatcher` fields, `EntityAITasks`, `PathNavigate`, `DamageSource`, `FoodStats`, `EntityTracker` rules
+- [x] Player visibility: `EntityTracker` / `EntityTrackerEntry` for players (range `min(512, viewDistance*16-16)`, frequency 2), the player `DataWatcher` (`Entity`/`EntityLivingBase`/`EntityPlayer` fields, health/absorption/score from NBT, sneak and sprint flags), the watched attributes (`maxHealth`, `movementSpeed` with the sprint modifier), arm swing (`C0A` -> `S0B`), head yaw and equipment (`S04`) from `onUpdateEntity`, `func_85172_a` after chunk sends, untracking on leave
+  - *Notes:*
+    - **Golden:** `McEntityGolden.java` builds `S0C`, the first `getChanged` `S1C`, the sneak/sprint `S1C` and the `S20` dirty sets from a real `EntityPlayer`, plus `multiplyBy32AndRound` for all six size classes.
+    - **Movement:** the movement packet choice (`S15`/`S16`/`S17`, `S18` after 400 ticks or large deltas, forced every 60 updates) and `S19` are ported from `EntityTrackerEntry.updatePlayerList`. They are covered by the two-client e2e test, not by a golden vector, because a real tracker needs a running `MinecraftServer`.
+    - **Fix found by this work:** the active chunk set and the tracker use the configured `view-distance` unclamped (`getRenderDistanceChunks`), as vanilla does.
+    - **Deviations:**
+      - The initial head yaw equals the body yaw; vanilla starts from a random value, which is corrected on the first update anyway.
+      - `isAirBorne`, riding, leashes, sleeping, potion effects and velocity are not ported.
+- [ ] Port `Entity` / `EntityLivingBase` for the other entities, `EntityAITasks`, `PathNavigate`, `DamageSource`, `FoodStats`, item attribute modifiers, and the remaining `EntityTracker` rules (objects, mobs, velocity, attach)
 - [x] Port `Chunk` storage: sections, biomes, `generateHeightMap`, `generateSkylightMap` (vertical pass), `getPrecipitationHeight`, `getTopSolidOrLiquidBlock`; superflat `FlatGeneratorInfo` / `ChunkProviderFlat.provideChunk` including the vanilla `yBase` quirk; and `createSpawnPosition` for superflat (same spawn as vanilla for a given seed, with the 1000-step walk)
 - [x] Port the lighting engine: `updateLightByType` / `computeLightValue` / `updateAllLightTypes`, `get/setSavedLightValue` (World and Chunk, incl. section creation + `generateSkylightMap`), `relightBlock`, `propagateSkylightOcclusion`, `recheckGaps`, `func_150804_b`, `func_150809_p` / `func_150811_f` / `func_150801_a`, `enqueueRelightChecks`; server ticks the active chunks (`setActivePlayerChunksAndCheckLight` light part)
   - *Notes:*

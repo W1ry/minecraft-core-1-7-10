@@ -153,13 +153,16 @@ impl Server {
         self.players[index].connection.send(change);
     }
 
-    /// `processEntityAction`: only sneaking matters to the server so far.
+    /// `processEntityAction`: sneaking and sprinting (watched flags, and
+    /// the sprint speed modifier).
     pub(super) fn handle_entity_action(&mut self, index: usize, action: i8) {
+        let entity = &mut self.players[index].entity;
         match action {
-            1 => self.players[index].sneaking = true,
-            2 => self.players[index].sneaking = false,
-            // Sprinting, leaving a bed and horse jumps need entity state
-            // that is not ported.
+            1 => entity.set_sneaking(true),
+            2 => entity.set_sneaking(false),
+            4 => entity.set_sprinting(true),
+            5 => entity.set_sprinting(false),
+            // Leaving a bed and horse jumps need beds and horses.
             _ => {}
         }
     }
@@ -395,7 +398,7 @@ impl Server {
             .blocks()
             .def(clicked)
             .is_some_and(|d| d.info.overrides("onBlockActivated"));
-        if (!player.sneaking || held.is_none()) && activates {
+        if (!player.entity.sneaking() || held.is_none()) && activates {
             debug!("onBlockActivated of block {clicked} is not ported");
             return;
         }

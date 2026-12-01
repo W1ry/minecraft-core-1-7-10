@@ -76,7 +76,8 @@ impl Client {
         }
     }
 
-    /// Next PLAY packet that is not a keep-alive, chunk, time or ping update.
+    /// Next PLAY packet that is not a keep-alive, chunk, time or ping update,
+    /// or entity tracking.
     async fn recv_event(&mut self) -> PlayClientbound {
         loop {
             let p = self.recv_play().await;
@@ -85,6 +86,18 @@ impl Client {
                     self.play(serverbound::KeepAlive { key: k.key }).await;
                 }
                 PlayClientbound::ChunkData(_) | PlayClientbound::TimeUpdate(_) => {}
+                // Entity tracking of the other players.
+                PlayClientbound::SpawnPlayer(_)
+                | PlayClientbound::DestroyEntities(_)
+                | PlayClientbound::EntityMetadata(_)
+                | PlayClientbound::EntityProperties(_)
+                | PlayClientbound::EntityEquipment(_)
+                | PlayClientbound::EntityRelMove(_)
+                | PlayClientbound::EntityLook(_)
+                | PlayClientbound::EntityLookMove(_)
+                | PlayClientbound::EntityTeleport(_)
+                | PlayClientbound::EntityHeadLook(_)
+                | PlayClientbound::Animation(_) => {}
                 PlayClientbound::PlayerListItem(ref i) if i.online && i.ping != 1000 => {}
                 other => return other,
             }
@@ -272,7 +285,10 @@ async fn vanilla_client_session() {
             }
             PlayClientbound::KeepAlive(_)
             | PlayClientbound::TimeUpdate(_)
-            | PlayClientbound::PlayerListItem(_) => {}
+            | PlayClientbound::PlayerListItem(_)
+            // The tracker's first update: own metadata and attributes.
+            | PlayClientbound::EntityMetadata(_)
+            | PlayClientbound::EntityProperties(_) => {}
             other => panic!("unexpected during chunk stream: {other:?}"),
         }
     }
@@ -481,6 +497,9 @@ async fn player_position_survives_relog_and_restart() {
     let mut c = Client::login(addr, "Steve").await;
     let spawn = spawn_of(&mut c).await;
     let walked = walk_east(&mut c, &spawn, 20).await;
+    // Let the server read the moves before the socket closes: closing with
+    // unread incoming data resets the connection, which may drop them.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     drop(c);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -834,7 +853,10 @@ async fn creative_inventory_is_synced_and_saved() {
                 assert_eq!((s.window_id, s.slot, s.stack), (0, 36, Some(stone(64))));
                 break;
             }
-            PlayClientbound::UpdateHealth(_) | PlayClientbound::SetExperience(_) => {}
+            PlayClientbound::UpdateHealth(_)
+            | PlayClientbound::SetExperience(_)
+            | PlayClientbound::EntityMetadata(_)
+            | PlayClientbound::EntityProperties(_) => {}
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -1039,6 +1061,117 @@ async fn creative_players_place_and_break_blocks() {
         .await;
     drop((steve, alex));
     tokio::time::sleep(Duration::from_millis(300)).await;
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Next play packet matching `pick` (keep-alives answered, others skipped).
+async fn next_matching<T>(
+    c: &mut Client,
+    mut pick: impl FnMut(&PlayClientbound) -> Option<T>,
+) -> T {
+    loop {
+        let p = c.recv_play().await;
+        if let PlayClientbound::KeepAlive(k) = &p {
+            c.play(serverbound::KeepAlive { key: k.key }).await;
+            continue;
+        }
+        if let Some(v) = pick(&p) {
+            return v;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn players_see_each_other() {
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-track-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+
+    let mut steve = Client::login(addr, "Steve").await;
+    let steve_spawn = spawn_of(&mut steve).await;
+    walk_east(&mut steve, &steve_spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
+
+    // Each sees the other spawn (S0C), with the full metadata.
+    let alex_id = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SpawnPlayer(s) if s.name == "Alex" => Some(s.entity_id),
+        _ => None,
+    })
+    .await;
+    let steve_id = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SpawnPlayer(s) if s.name == "Steve" => {
+            assert_eq!(s.metadata.len(), 9, "every watched object");
+            Some(s.entity_id)
+        }
+        _ => None,
+    })
+    .await;
+    assert_ne!(alex_id, steve_id);
+
+    // Sneaking: Steve gets Alex's flags byte with bit 1 set.
+    alex.play(serverbound::EntityAction {
+        entity_id: alex_id,
+        action: 1,
+        jump_boost: 0,
+    })
+    .await;
+    next_matching(&mut steve, |p| match p {
+        PlayClientbound::EntityMetadata(m) if m.entity_id == alex_id => m
+            .metadata
+            .iter()
+            .find(|e| e.id == 0)
+            .filter(|e| e.value == mc_core::data_watcher::WatchedValue::Byte(2))
+            .map(|_| ()),
+        _ => None,
+    })
+    .await;
+
+    // Alex walks two blocks: a relative move or teleport for Steve.
+    for step in 1..=4 {
+        alex.play(serverbound::PlayerPosition {
+            x: alex_feet.0 + f64::from(step) * 0.5,
+            y: alex_feet.1,
+            stance: alex_feet.1 + 1.62,
+            z: alex_feet.2,
+            on_ground: true,
+        })
+        .await;
+    }
+    next_matching(&mut steve, |p| match p {
+        PlayClientbound::EntityRelMove(m) if m.entity_id == alex_id && m.dx > 0 => Some(()),
+        PlayClientbound::EntityLookMove(m) if m.entity_id == alex_id && m.dx > 0 => Some(()),
+        PlayClientbound::EntityTeleport(t) if t.entity_id == alex_id => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // Arm swing.
+    alex.play(serverbound::Animation {
+        entity_id: alex_id,
+        animation: 1,
+    })
+    .await;
+    next_matching(&mut steve, |p| match p {
+        PlayClientbound::Animation(a) if a.entity_id == alex_id && a.animation == 0 => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // Alex leaves: Steve gets S13.
+    drop(alex);
+    next_matching(&mut steve, |p| match p {
+        PlayClientbound::DestroyEntities(d) if d.ids == [alex_id] => Some(()),
+        _ => None,
+    })
+    .await;
+    drop(steve);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -68,17 +68,17 @@ Done:
 - Lighting.
 - Block and item registries and the player inventory.
 - Creative breaking and placing of plain blocks.
+- Player visibility: entity tracker, `DataWatcher`, spawn/move/look/metadata/attribute/equipment/animation packets.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
 Take the remaining work in this order, highest visible gameplay value first. Each one is split into checklist-sized steps:
-1. **Player visibility** — `EntityTracker`, `DataWatcher` codec, spawn/move/look/equipment packets (`S04`, `S0C`, `S0D..S1C` as needed).
-2. **Core block behaviours** — `dyn BlockBehavior` for torches, slabs, stairs, doors, liquids, falling blocks, plants and similar blocks, lifting `edit::Unsupported` refusals one block class at a time.
-3. **Survival** — digging with hardness and tools, `S25` break progress, `EntityItem` drops and pickup, health/damage/food, death and respawn, experience.
-4. **Crafting & containers** — `CraftingManager`, `FurnaceRecipes`, `C0E`/`C0D`/`C0F` window handling, tile-entity containers (chest, furnace, workbench).
-5. **World generation** — biomes, `GenLayer`, `ChunkProviderGenerate`, caves, ores, structures, population; then Nether/End and portals.
-6. **Mobs** — AI tasks, pathfinding, `SpawnerAnimals`.
-7. Remaining world simulation, items, enchantments, potions, redstone, commands, `mc-mod-api`, and the remaining storage files.
+1. **Core block behaviours** — `dyn BlockBehavior` for torches, slabs, stairs, doors, liquids, falling blocks, plants and similar blocks, lifting `edit::Unsupported` refusals one block class at a time.
+2. **Survival** — digging with hardness and tools, `S25` break progress, `EntityItem` drops and pickup, health/damage/food, death and respawn, experience.
+3. **Crafting & containers** — `CraftingManager`, `FurnaceRecipes`, `C0E`/`C0D`/`C0F` window handling, tile-entity containers (chest, furnace, workbench).
+4. **World generation** — biomes, `GenLayer`, `ChunkProviderGenerate`, caves, ores, structures, population; then Nether/End and portals.
+5. **Mobs** — AI tasks, pathfinding, `SpawnerAnimals`.
+6. Remaining world simulation, items, enchantments, potions, redstone, commands, `mc-mod-api`, and the remaining storage files.
 
 ---
 
@@ -143,6 +143,7 @@ Run the full pass **once**, before the final commit:
   - `McStorageGolden` -> `mc-storage/tests/golden`: NibbleArray, sections, region files, a vanilla-written chunk, lists.
   - `McWorldLightGolden` -> `mc-world/tests/golden`: lighting and `World.setBlock` replayed on a real vanilla `World`.
   - `McWorldInventoryGolden` -> `mc-server/tests/inventory_golden`: inventory NBT, `ContainerPlayer` layout, S30/S2F.
+  - `McEntityGolden` -> `mc-server/tests/entity_golden`: S0C/S1C/S20 from a real `EntityPlayer`, `multiplyBy32AndRound`.
   - `McWorldBlocks` / `McWorldItems` generate the block and item tables (source data, not tests).
 - **Unit tests** in every crate.
 - **`mc-server/tests/e2e.rs`**: a real server and protocol-5 test clients. It covers:
@@ -150,7 +151,8 @@ Run the full pass **once**, before the final commit:
   - relog/restart persistence, unmodelled player data, duplicate login;
   - bans/whitelist/ops;
   - creative inventory;
-  - placing and breaking blocks with two players.
+  - placing and breaking blocks with two players;
+  - players seeing each other: spawn, sneak metadata, movement, arm swing, leave.
 - **`mc-network/tests/connection.rs`**: transport, encryption, status.
 - **`mc-server/tests/crate_dag.rs`**: fails on any forbidden crate dependency (dev-dependencies included).
 - `cargo clippy --workspace --all-targets -- -D warnings` as part of the Definition of Done (§5). There is no CI; run both locally.
@@ -166,11 +168,12 @@ Expected to work:
 5. Inventory items and the selected hotbar slot survive a relog.
 6. Builds survive a restart.
 7. A second client sees block changes and break particles.
+8. Two clients see each other: walking, looking around, sneaking, sprinting, arm swing, the held item and armour, and disappearing on logout.
 
 Expected limitations (not bugs at the current stage):
 - Torches, flowers, slabs, stairs, doors, chests, water and lava pop back after placing.
 - Edits next to sand, gravel or water are refused.
-- Players cannot see each other.
+- Damage, death and knockback between players do nothing.
 - Items dropped with Q vanish.
 - Survival digging does not break blocks.
 - Right-clicking workbenches, doors and levers does nothing.

@@ -10,6 +10,7 @@
 pub mod chat;
 pub mod chunk;
 pub mod crypto;
+pub mod data_watcher;
 pub mod error;
 pub mod java_date;
 pub mod java_fmt;

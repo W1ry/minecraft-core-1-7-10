@@ -1,6 +1,7 @@
 //! Small wire-level value types shared by several packets.
 
 use bytes::{BufMut, BytesMut};
+use mc_core::data_watcher::{WatchedEntry, WatchedItem, WatchedValue};
 use mc_core::nbt::NbtCompound;
 
 use crate::buffer::{PacketReader, PacketWrite};
@@ -242,6 +243,71 @@ impl ItemStackWire {
             }
         }
         Ok(())
+    }
+}
+
+/// `DataWatcher.writeWatchedListToPacketBuffer` / `func_151509_a`: each
+/// entry as `type << 5 | id` plus its value, then `127`.
+pub fn write_metadata(entries: &[WatchedEntry], w: &mut BytesMut) -> Result<(), ProtocolError> {
+    for e in entries {
+        w.put_u8((e.value.type_id() << 5) | (e.id & 31));
+        match &e.value {
+            WatchedValue::Byte(v) => w.put_i8(*v),
+            WatchedValue::Short(v) => w.put_i16(*v),
+            WatchedValue::Int(v) => w.put_i32(*v),
+            WatchedValue::Float(v) => w.put_f32(*v),
+            WatchedValue::String(v) => w.put_string(v)?,
+            WatchedValue::Item(item) => {
+                let wire = item.as_ref().map(|i| ItemStackWire {
+                    item_id: i.id,
+                    count: i.count,
+                    damage: i.damage,
+                    tag: i.tag.clone(),
+                });
+                ItemStackWire::write(wire.as_ref(), w)?;
+            }
+            WatchedValue::Coords(x, y, z) => {
+                w.put_i32(*x);
+                w.put_i32(*y);
+                w.put_i32(*z);
+            }
+        }
+    }
+    w.put_u8(127);
+    Ok(())
+}
+
+/// `DataWatcher.readWatchedListFromPacketBuffer`. Vanilla adds a `null`
+/// entry for the unused type 7; it is rejected here.
+pub fn read_metadata(r: &mut PacketReader) -> Result<Vec<WatchedEntry>, ProtocolError> {
+    let mut out = Vec::new();
+    loop {
+        let header = r.read_u8()?;
+        if header == 127 {
+            return Ok(out);
+        }
+        let id = header & 31;
+        let value = match header >> 5 {
+            0 => WatchedValue::Byte(r.read_i8()?),
+            1 => WatchedValue::Short(r.read_i16()?),
+            2 => WatchedValue::Int(r.read_i32()?),
+            3 => WatchedValue::Float(r.read_f32()?),
+            4 => WatchedValue::String(r.read_string(32767)?),
+            5 => WatchedValue::Item(ItemStackWire::read(r)?.map(|s| WatchedItem {
+                id: s.item_id,
+                count: s.count,
+                damage: s.damage,
+                tag: s.tag,
+            })),
+            6 => WatchedValue::Coords(r.read_i32()?, r.read_i32()?, r.read_i32()?),
+            t => {
+                return Err(ProtocolError::InvalidEnumIndex {
+                    what: "DataWatcher type",
+                    value: i32::from(t),
+                });
+            }
+        };
+        out.push(WatchedEntry { id, value });
     }
 }
 

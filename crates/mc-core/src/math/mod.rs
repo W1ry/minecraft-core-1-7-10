@@ -6,10 +6,12 @@
 
 mod aabb;
 mod coords;
+mod entity_size;
 mod vec3;
 
 pub use aabb::{AxisAlignedBB, Intercept};
 pub use coords::{ChunkCoordIntPair, ChunkCoordinates, ChunkPosition};
+pub use entity_size::EntitySize;
 pub use vec3::Vec3;
 
 use std::sync::LazyLock;

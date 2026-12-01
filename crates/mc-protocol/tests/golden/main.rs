@@ -496,6 +496,132 @@ fn expected_clientbound(name: &str) -> Clientbound {
         "s29_sound_clamped" => {
             play(s::SoundEffect::new("random.pop", 1e10, -0.1, 0.0, 0.2, 9.0).into())
         }
+        "s04_equipment" => play(
+            s::EntityEquipment {
+                entity_id: 5,
+                slot: 0,
+                stack: Some(wire_stack(276, 1, 7)),
+            }
+            .into(),
+        ),
+        "s04_equipment_empty" => play(
+            s::EntityEquipment {
+                entity_id: -2,
+                slot: 4,
+                stack: None,
+            }
+            .into(),
+        ),
+        "s0b_animation" => play(
+            s::Animation {
+                entity_id: 300,
+                animation: 0,
+            }
+            .into(),
+        ),
+        "s13_destroy" => play(
+            s::DestroyEntities {
+                ids: vec![3, -7, 1_000_000],
+            }
+            .into(),
+        ),
+        "s14_entity" => play(s::EntityIdle { entity_id: 42 }.into()),
+        "s15_rel_move" => play(
+            s::EntityRelMove {
+                entity_id: 42,
+                dx: 3,
+                dy: -128,
+                dz: 127,
+            }
+            .into(),
+        ),
+        "s16_look" => play(
+            s::EntityLook {
+                entity_id: 42,
+                yaw: -64,
+                pitch: 10,
+            }
+            .into(),
+        ),
+        "s17_look_move" => play(
+            s::EntityLookMove {
+                entity_id: 42,
+                dx: 1,
+                dy: 2,
+                dz: -3,
+                yaw: 64,
+                pitch: -10,
+            }
+            .into(),
+        ),
+        "s18_teleport" => play(
+            s::EntityTeleport {
+                entity_id: 42,
+                x: -320,
+                y: 2176,
+                z: 16,
+                yaw: 32,
+                pitch: -5,
+            }
+            .into(),
+        ),
+        "s19_head_look" => play(
+            s::EntityHeadLook {
+                entity_id: 42,
+                head_yaw: -100,
+            }
+            .into(),
+        ),
+        "s1c_metadata" => play(
+            s::EntityMetadata {
+                entity_id: 42,
+                metadata: golden_watcher().all(),
+            }
+            .into(),
+        ),
+        "s20_properties" => play(
+            s::EntityProperties {
+                entity_id: 42,
+                attributes: vec![
+                    s::AttributeSnapshot {
+                        key: "generic.maxHealth".into(),
+                        base: 20.0,
+                        modifiers: vec![],
+                    },
+                    s::AttributeSnapshot {
+                        key: "generic.movementSpeed".into(),
+                        base: 0.100_000_001_490_116_12,
+                        modifiers: vec![s::ModifierSnapshot {
+                            uuid_most: 0x662A_6B8D_DA3E_4C1C_u64 as i64,
+                            uuid_least: 0x8813_96EA_6097_278D_u64 as i64,
+                            amount: 0.300_000_011_920_928_96,
+                            operation: 2,
+                        }],
+                    },
+                ],
+            }
+            .into(),
+        ),
+        "s0c_spawn_player" => play(
+            s::SpawnPlayer {
+                entity_id: 300,
+                uuid: "069a79f4-44e9-4726-a5be-fca90e38aaf5".into(),
+                name: "Notch".into(),
+                properties: vec![s::ProfilePropertyWire {
+                    name: "textures".into(),
+                    value: "dmFsdWU=".into(),
+                    signature: "c2ln".into(),
+                }],
+                x: -16,
+                y: 128,
+                z: 1000,
+                yaw: -90,
+                pitch: 20,
+                current_item: 276,
+                metadata: golden_watcher().all(),
+            }
+            .into(),
+        ),
         "s2f_set_slot_empty" => play(
             s::SetSlot {
                 window_id: -1,
@@ -775,4 +901,32 @@ fn wire_stack(item_id: i16, count: i8, damage: i16) -> mc_protocol::types::ItemS
         damage,
         tag: None,
     }
+}
+
+/// The watcher the generator builds for S1C/S0C (added in this order).
+fn golden_watcher() -> mc_core::data_watcher::DataWatcher {
+    use mc_core::data_watcher::{DataWatcher, WatchedItem, WatchedValue as V};
+    let mut w = DataWatcher::new();
+    for (id, v) in [
+        (0, V::Byte(2)),
+        (1, V::Short(300)),
+        (6, V::Float(20.0)),
+        (16, V::Byte(0)),
+        (17, V::Float(0.0)),
+        (18, V::Int(-5)),
+        (10, V::String("Name".into())),
+        (
+            12,
+            V::Item(Some(WatchedItem {
+                id: 1,
+                count: 3,
+                damage: 1,
+                tag: None,
+            })),
+        ),
+        (20, V::Coords(1, -2, 3)),
+    ] {
+        w.add(id, v).unwrap();
+    }
+    w
 }

@@ -7,7 +7,10 @@ use crate::buffer::{PacketReader, PacketWrite};
 use crate::chunk::{self, ExtractedChunk, MAX_CHUNK_PAYLOAD};
 use crate::error::ProtocolError;
 use crate::packets::{PacketBody, chat_json};
-use crate::types::{Difficulty, GameType, ItemStackWire, canonical_world_type};
+use crate::types::{
+    Difficulty, GameType, ItemStackWire, canonical_world_type, read_metadata, write_metadata,
+};
+use mc_core::data_watcher::WatchedEntry;
 
 /// `S00PacketKeepAlive`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,6 +462,467 @@ impl PacketBody for WindowItems {
         w.put_i16(count);
         for s in &self.stacks {
             ItemStackWire::write(s.as_ref(), w)?;
+        }
+        Ok(())
+    }
+}
+
+/// `S04PacketEntityEquipment`: what an entity holds (0) or wears (1..=4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityEquipment {
+    /// Entity id.
+    pub entity_id: i32,
+    /// Equipment slot.
+    pub slot: i16,
+    /// Stack.
+    pub stack: Option<ItemStackWire>,
+}
+
+impl PacketBody for EntityEquipment {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+            slot: r.read_i16()?,
+            stack: ItemStackWire::read(r)?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        w.put_i16(self.slot);
+        ItemStackWire::write(self.stack.as_ref(), w)
+    }
+}
+
+/// `S0BPacketAnimation` (`0` = swing arm).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Animation {
+    /// Entity id (VarInt).
+    pub entity_id: i32,
+    /// Animation type.
+    pub animation: u8,
+}
+
+impl PacketBody for Animation {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_var_int()?,
+            animation: r.read_u8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_var_int(self.entity_id);
+        w.put_u8(self.animation);
+        Ok(())
+    }
+}
+
+/// A `GameProfile` property in `S0C` (`textures`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfilePropertyWire {
+    /// Name.
+    pub name: String,
+    /// Value.
+    pub value: String,
+    /// Signature (written even when empty).
+    pub signature: String,
+}
+
+/// `S0CPacketSpawnPlayer`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnPlayer {
+    /// Entity id (VarInt).
+    pub entity_id: i32,
+    /// `uuid.toString()` (empty without one).
+    pub uuid: String,
+    /// Player name.
+    pub name: String,
+    /// Profile properties.
+    pub properties: Vec<ProfilePropertyWire>,
+    /// `floor(x * 32)`.
+    pub x: i32,
+    /// `floor(y * 32)`.
+    pub y: i32,
+    /// `floor(z * 32)`.
+    pub z: i32,
+    /// `(byte) (int) (yaw * 256 / 360)`.
+    pub yaw: i8,
+    /// `(byte) (int) (pitch * 256 / 360)`.
+    pub pitch: i8,
+    /// Held item id (0 = none).
+    pub current_item: i16,
+    /// Every watched object.
+    pub metadata: Vec<WatchedEntry>,
+}
+
+impl PacketBody for SpawnPlayer {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let entity_id = r.read_var_int()?;
+        let uuid = r.read_string(36)?;
+        let name = r.read_string(16)?;
+        let count = r.read_var_int()?;
+        let mut properties = Vec::new();
+        for _ in 0..count.max(0) {
+            properties.push(ProfilePropertyWire {
+                name: r.read_string(32767)?,
+                value: r.read_string(32767)?,
+                signature: r.read_string(32767)?,
+            });
+        }
+        Ok(Self {
+            entity_id,
+            uuid,
+            name,
+            properties,
+            x: r.read_i32()?,
+            y: r.read_i32()?,
+            z: r.read_i32()?,
+            yaw: r.read_i8()?,
+            pitch: r.read_i8()?,
+            current_item: r.read_i16()?,
+            metadata: read_metadata(r)?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_var_int(self.entity_id);
+        w.put_string(&self.uuid)?;
+        w.put_string(&self.name)?;
+        w.put_var_int(self.properties.len() as i32);
+        for p in &self.properties {
+            w.put_string(&p.name)?;
+            w.put_string(&p.value)?;
+            w.put_string(&p.signature)?;
+        }
+        w.put_i32(self.x);
+        w.put_i32(self.y);
+        w.put_i32(self.z);
+        w.put_i8(self.yaw);
+        w.put_i8(self.pitch);
+        w.put_i16(self.current_item);
+        write_metadata(&self.metadata, w)
+    }
+}
+
+/// `S13PacketDestroyEntities` (count as a byte).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestroyEntities {
+    /// Entity ids.
+    pub ids: Vec<i32>,
+}
+
+impl PacketBody for DestroyEntities {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let count = r.read_i8()?;
+        let count =
+            usize::try_from(count).map_err(|_| ProtocolError::NegativeLength(i32::from(count)))?;
+        let mut ids = Vec::with_capacity(count);
+        for _ in 0..count {
+            ids.push(r.read_i32()?);
+        }
+        Ok(Self { ids })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        if self.ids.len() > 127 {
+            return Err(ProtocolError::LengthOverflow {
+                what: "destroyed entities",
+                len: self.ids.len(),
+                max: 127,
+            });
+        }
+        w.put_u8(self.ids.len() as u8);
+        for id in &self.ids {
+            w.put_i32(*id);
+        }
+        Ok(())
+    }
+}
+
+/// `S14PacketEntity`: an entity is still there (no change).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityIdle {
+    /// Entity id.
+    pub entity_id: i32,
+}
+
+impl PacketBody for EntityIdle {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        Ok(())
+    }
+}
+
+/// `S15PacketEntityRelMove`: a move in 1/32 blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityRelMove {
+    /// Entity id.
+    pub entity_id: i32,
+    /// Deltas.
+    pub dx: i8,
+    /// Deltas.
+    pub dy: i8,
+    /// Deltas.
+    pub dz: i8,
+}
+
+impl PacketBody for EntityRelMove {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+            dx: r.read_i8()?,
+            dy: r.read_i8()?,
+            dz: r.read_i8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        w.put_i8(self.dx);
+        w.put_i8(self.dy);
+        w.put_i8(self.dz);
+        Ok(())
+    }
+}
+
+/// `S16PacketEntityLook`: rotation in 1/256 turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityLook {
+    /// Entity id.
+    pub entity_id: i32,
+    /// Yaw.
+    pub yaw: i8,
+    /// Pitch.
+    pub pitch: i8,
+}
+
+impl PacketBody for EntityLook {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+            yaw: r.read_i8()?,
+            pitch: r.read_i8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        w.put_i8(self.yaw);
+        w.put_i8(self.pitch);
+        Ok(())
+    }
+}
+
+/// `S17PacketEntityLookMove`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityLookMove {
+    /// Entity id.
+    pub entity_id: i32,
+    /// Deltas.
+    pub dx: i8,
+    /// Deltas.
+    pub dy: i8,
+    /// Deltas.
+    pub dz: i8,
+    /// Yaw.
+    pub yaw: i8,
+    /// Pitch.
+    pub pitch: i8,
+}
+
+impl PacketBody for EntityLookMove {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+            dx: r.read_i8()?,
+            dy: r.read_i8()?,
+            dz: r.read_i8()?,
+            yaw: r.read_i8()?,
+            pitch: r.read_i8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        w.put_i8(self.dx);
+        w.put_i8(self.dy);
+        w.put_i8(self.dz);
+        w.put_i8(self.yaw);
+        w.put_i8(self.pitch);
+        Ok(())
+    }
+}
+
+/// `S18PacketEntityTeleport`: absolute position in 1/32 blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityTeleport {
+    /// Entity id.
+    pub entity_id: i32,
+    /// Position.
+    pub x: i32,
+    /// Position.
+    pub y: i32,
+    /// Position.
+    pub z: i32,
+    /// Yaw.
+    pub yaw: i8,
+    /// Pitch.
+    pub pitch: i8,
+}
+
+impl PacketBody for EntityTeleport {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+            x: r.read_i32()?,
+            y: r.read_i32()?,
+            z: r.read_i32()?,
+            yaw: r.read_i8()?,
+            pitch: r.read_i8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        w.put_i32(self.x);
+        w.put_i32(self.y);
+        w.put_i32(self.z);
+        w.put_i8(self.yaw);
+        w.put_i8(self.pitch);
+        Ok(())
+    }
+}
+
+/// `S19PacketEntityHeadLook`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityHeadLook {
+    /// Entity id.
+    pub entity_id: i32,
+    /// Head yaw.
+    pub head_yaw: i8,
+}
+
+impl PacketBody for EntityHeadLook {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+            head_yaw: r.read_i8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        w.put_i8(self.head_yaw);
+        Ok(())
+    }
+}
+
+/// `S1CPacketEntityMetadata`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityMetadata {
+    /// Entity id.
+    pub entity_id: i32,
+    /// The entries sent (all, or the changed ones).
+    pub metadata: Vec<WatchedEntry>,
+}
+
+impl PacketBody for EntityMetadata {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+            metadata: read_metadata(r)?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        write_metadata(&self.metadata, w)
+    }
+}
+
+/// An `AttributeModifier` in `S20`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModifierSnapshot {
+    /// UUID most significant bits.
+    pub uuid_most: i64,
+    /// UUID least significant bits.
+    pub uuid_least: i64,
+    /// Amount.
+    pub amount: f64,
+    /// Operation (0 add, 1 multiply base, 2 multiply total).
+    pub operation: i8,
+}
+
+/// One attribute in `S20`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttributeSnapshot {
+    /// `generic.movementSpeed`.
+    pub key: String,
+    /// Base value.
+    pub base: f64,
+    /// Modifiers.
+    pub modifiers: Vec<ModifierSnapshot>,
+}
+
+/// `S20PacketEntityProperties`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityProperties {
+    /// Entity id.
+    pub entity_id: i32,
+    /// Attributes.
+    pub attributes: Vec<AttributeSnapshot>,
+}
+
+impl PacketBody for EntityProperties {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let entity_id = r.read_i32()?;
+        let count = r.read_i32()?;
+        let mut attributes = Vec::new();
+        for _ in 0..count.max(0) {
+            let key = r.read_string(64)?;
+            let base = r.read_f64()?;
+            let n = r.read_i16()?;
+            let mut modifiers = Vec::new();
+            for _ in 0..n.max(0) {
+                modifiers.push(ModifierSnapshot {
+                    uuid_most: r.read_i64()?,
+                    uuid_least: r.read_i64()?,
+                    amount: r.read_f64()?,
+                    operation: r.read_i8()?,
+                });
+            }
+            attributes.push(AttributeSnapshot {
+                key,
+                base,
+                modifiers,
+            });
+        }
+        Ok(Self {
+            entity_id,
+            attributes,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        w.put_i32(self.attributes.len() as i32);
+        for a in &self.attributes {
+            w.put_string(&a.key)?;
+            w.put_f64(a.base);
+            w.put_i16(a.modifiers.len() as i16);
+            for m in &a.modifiers {
+                w.put_i64(m.uuid_most);
+                w.put_i64(m.uuid_least);
+                w.put_f64(m.amount);
+                w.put_i8(m.operation);
+            }
         }
         Ok(())
     }

@@ -8,6 +8,7 @@
 //! Specification: `docs/rust-migration/04_Modules/Server_Runtime_and_Modding.md`.
 
 pub mod chunk_io;
+pub mod entity;
 pub mod favicon;
 pub mod inventory;
 pub mod lists;
@@ -16,6 +17,7 @@ pub mod player;
 pub mod player_nbt;
 pub mod properties;
 pub mod server;
+pub mod tracker;
 pub mod world;
 
 use std::io;
