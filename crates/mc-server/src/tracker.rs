@@ -225,10 +225,19 @@ impl Entry {
             let z = PLAYER_SIZE.multiply_by_32_and_round(p.pos.2);
             let yaw = angle(p.rotation.0);
             let pitch = angle(p.rotation.1);
-            let (dx, dy, dz) = (x - self.encoded.0, y - self.encoded.1, z - self.encoded.2);
-            let moved =
-                dx.abs() >= 4 || dy.abs() >= 4 || dz.abs() >= 4 || self.update_counter % 60 == 0;
-            let looked = (yaw - self.yaw).abs() >= 4 || (pitch - self.pitch).abs() >= 4;
+            // Java int arithmetic: wraps, and Math.abs(MIN_VALUE) stays negative
+            // (client-sent rotations may be infinite).
+            let (dx, dy, dz) = (
+                x.wrapping_sub(self.encoded.0),
+                y.wrapping_sub(self.encoded.1),
+                z.wrapping_sub(self.encoded.2),
+            );
+            let moved = dx.wrapping_abs() >= 4
+                || dy.wrapping_abs() >= 4
+                || dz.wrapping_abs() >= 4
+                || self.update_counter % 60 == 0;
+            let looked = yaw.wrapping_sub(self.yaw).wrapping_abs() >= 4
+                || pitch.wrapping_sub(self.pitch).wrapping_abs() >= 4;
             let mut packet: Option<PlayClientbound> = None;
             if self.update_counter > 0 {
                 let small = (-128..128).contains(&dx)
@@ -311,7 +320,7 @@ impl Entry {
                 self.pitch = pitch;
             }
             let head = angle(players[me].entity.head_yaw);
-            if (head - self.head).abs() >= 4 {
+            if head.wrapping_sub(self.head).wrapping_abs() >= 4 {
                 self.send(
                     players,
                     &EntityHeadLook {
@@ -434,5 +443,21 @@ impl EntityTracker {
         self.entries
             .iter()
             .any(|e| e.entity_id == entity_id && e.tracking.contains(&watcher))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infinite_rotations_wrap_like_java() {
+        // floor_float(-inf): (int) gives MIN_VALUE, then MIN_VALUE - 1 wraps.
+        assert_eq!(angle(f32::INFINITY), i32::MAX);
+        assert_eq!(angle(f32::NEG_INFINITY), i32::MAX);
+        assert_eq!(angle(f32::NAN), 0);
+        // Math.abs(Integer.MIN_VALUE) stays negative: no update.
+        assert!(i32::MAX.wrapping_sub(-1).wrapping_abs() < 4);
+        assert!(i32::MAX.wrapping_sub(0).wrapping_abs() >= 4);
     }
 }
