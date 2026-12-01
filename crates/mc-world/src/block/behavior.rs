@@ -58,6 +58,11 @@ pub trait BlockWorld {
     }
     /// `checkChunksExist(x1, y1, z1, x2, y2, z2)`.
     fn chunks_exist(&self, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> bool;
+    /// Spawns `stack` as an item entity at a position (`new EntityItem`,
+    /// pickup delay 10, `spawnEntityInWorld`).
+    fn drop_item(&mut self, x: f64, y: f64, z: f64, stack: crate::item::ItemStack);
+    /// The `doTileDrops` game rule.
+    fn tile_drops(&self) -> bool;
 }
 
 /// The entity placing a block (`EntityLivingBase` in `onBlockPlacedBy`).
@@ -93,6 +98,91 @@ pub fn has_solid_top_surface(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool
     }
 }
 
+/// `World.isBlockNormalCubeDefault(x, y, z, default)`: an opaque full
+/// cube, or `default` where no chunk is loaded.
+pub fn normal_cube_default(w: &dyn BlockWorld, x: i32, y: i32, z: i32, default: bool) -> bool {
+    if !(-30_000_000..30_000_000).contains(&x) || !(-30_000_000..30_000_000).contains(&z) {
+        return default;
+    }
+    if !w.chunks_exist(x, 0, z, x, 0, z) {
+        return default;
+    }
+    w.blocks()
+        .def(w.block(x, y, z))
+        .is_some_and(|d| d.material.opaque && d.info.render_as_normal)
+}
+
+/// `Block.isNormalCube()` of the block at a position.
+fn is_normal_cube(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    w.blocks().fast(w.block(x, y, z)).is_normal_cube
+}
+
+/// `Item.getItemFromBlock(block)`: the block's own item form, if any.
+#[must_use]
+pub fn item_from_block(blocks: &BlockRegistry, id: u16) -> Option<u16> {
+    blocks
+        .def(id)
+        .filter(|d| d.info.item_class.is_some())
+        .map(|_| id)
+}
+
+/// `Block.dropBlockAsItem(world, x, y, z, metadata, fortune)` of block
+/// `id` (`dropBlockAsItemWithChance` with chance 1): `quantityDropped`
+/// stacks of `getItemDropped` with `damageDropped`. Air drops nothing.
+pub fn drop_block_as_item(
+    w: &mut dyn BlockWorld,
+    id: u16,
+    x: i32,
+    y: i32,
+    z: i32,
+    metadata: u8,
+    fortune: i32,
+) {
+    if w.blocks().fast(id).is_air {
+        return;
+    }
+    let behavior = w.blocks().behavior(id).cloned();
+    let count = behavior
+        .as_ref()
+        .map_or(1, |b| b.quantity_dropped(w, metadata, fortune));
+    for _ in 0..count {
+        // rand.nextFloat() <= chance, always true for chance 1.
+        let _ = w.rand().next_float();
+        let item = match &behavior {
+            Some(b) => b.item_dropped(id, w, metadata, fortune),
+            None => item_from_block(w.blocks(), id),
+        };
+        if let Some(item) = item {
+            let damage = behavior.as_ref().map_or(0, |b| b.damage_dropped(metadata));
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(item, 1, damage));
+        }
+    }
+}
+
+/// `Block.dropBlockAsItem(world, x, y, z, stack)`: a random spot in the
+/// middle 0.7 of the block, when `doTileDrops` is on.
+pub fn drop_stack(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, stack: crate::item::ItemStack) {
+    if !w.tile_drops() {
+        return;
+    }
+    let f = 0.7_f32;
+    let margin = f64::from(1.0 - f) * 0.5;
+    let dx = f64::from(w.rand().next_float() * f) + margin;
+    let dy = f64::from(w.rand().next_float() * f) + margin;
+    let dz = f64::from(w.rand().next_float() * f) + margin;
+    w.drop_item(
+        f64::from(x) + dx,
+        f64::from(y) + dy,
+        f64::from(z) + dz,
+        stack,
+    );
+}
+
+/// `setBlockToAir(x, y, z)`.
+fn set_block_to_air(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+    w.set_block_with_flags(x, y, z, 0, 0, 3);
+}
+
 /// A block class's server-side behaviour. Every method defaults to
 /// `Block`'s own implementation.
 pub trait BlockBehavior: Send + Sync + Debug {
@@ -109,6 +199,47 @@ pub trait BlockBehavior: Send + Sync + Debug {
     fn on_block_placed(&self, side: i32, hit: (f32, f32, f32), metadata: i32) -> i32 {
         let _ = (side, hit);
         metadata
+    }
+
+    /// `onBlockPlaced` for classes that look at the world around the spot
+    /// (by default [`Self::on_block_placed`]).
+    #[allow(clippy::too_many_arguments)]
+    fn on_block_placed_in(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        hit: (f32, f32, f32),
+        metadata: i32,
+    ) -> i32 {
+        let _ = (w, x, y, z);
+        self.on_block_placed(side, hit, metadata)
+    }
+
+    /// `quantityDroppedWithBonus(fortune, rand)` (`quantityDropped`).
+    fn quantity_dropped(&self, w: &mut dyn BlockWorld, metadata: u8, fortune: i32) -> i32 {
+        let _ = (w, metadata, fortune);
+        1
+    }
+
+    /// `getItemDropped(metadata, rand, fortune)` of block `own`.
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        metadata: u8,
+        fortune: i32,
+    ) -> Option<u16> {
+        let _ = (metadata, fortune);
+        item_from_block(w.blocks(), own)
+    }
+
+    /// `damageDropped(metadata)`.
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        let _ = metadata;
+        0
     }
 
     /// `onBlockPlacedBy(placer)`, after the block was set.
@@ -407,6 +538,227 @@ impl BlockBehavior for Pane {
 }
 
 /// The vanilla behaviour of the block `id` of Java class `class`.
+/// `BlockTorch` (the plain torch): stands on a solid top, a fence, glass or
+/// a wall, or hangs on the side of a normal cube; drops when that support
+/// goes.
+#[derive(Debug)]
+struct Torch {
+    id: u16,
+}
+
+impl Torch {
+    /// `canPlaceTorchOn`.
+    fn can_place_on(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if has_solid_top_surface(w, x, y, z) {
+            return true;
+        }
+        let id = Some(w.block(x, y, z));
+        ["fence", "nether_brick_fence", "glass", "cobblestone_wall"]
+            .iter()
+            .any(|n| w.blocks().id_from_name(n) == id)
+    }
+
+    /// `dropTorchIfCantStay`: false (and the torch dropped) without support.
+    fn drop_if_cant_stay(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.can_place_block_at(w, x, y, z) {
+            return true;
+        }
+        if w.block(x, y, z) == self.id {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+        false
+    }
+}
+
+impl BlockBehavior for Torch {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "canPlaceBlockAt"
+                | "onBlockPlaced"
+                | "getCollisionBoundingBoxFromPool"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        normal_cube_default(w, x - 1, y, z, true)
+            || normal_cube_default(w, x + 1, y, z, true)
+            || normal_cube_default(w, x, y, z - 1, true)
+            || normal_cube_default(w, x, y, z + 1, true)
+            || Self::can_place_on(w, x, y - 1, z)
+    }
+
+    fn on_block_placed_in(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        _hit: (f32, f32, f32),
+        metadata: i32,
+    ) -> i32 {
+        let mut meta = metadata;
+        if side == 1 && Self::can_place_on(w, x, y - 1, z) {
+            meta = 5;
+        }
+        if side == 2 && normal_cube_default(w, x, y, z + 1, true) {
+            meta = 4;
+        }
+        if side == 3 && normal_cube_default(w, x, y, z - 1, true) {
+            meta = 3;
+        }
+        if side == 4 && normal_cube_default(w, x + 1, y, z, true) {
+            meta = 2;
+        }
+        if side == 5 && normal_cube_default(w, x - 1, y, z, true) {
+            meta = 1;
+        }
+        meta
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.metadata(x, y, z) == 0 {
+            self.on_block_added(w, x, y, z);
+        }
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.metadata(x, y, z) == 0 {
+            let meta = if normal_cube_default(w, x - 1, y, z, true) {
+                1
+            } else if normal_cube_default(w, x + 1, y, z, true) {
+                2
+            } else if normal_cube_default(w, x, y, z - 1, true) {
+                3
+            } else if normal_cube_default(w, x, y, z + 1, true) {
+                4
+            } else if Self::can_place_on(w, x, y - 1, z) {
+                5
+            } else {
+                0
+            };
+            if meta != 0 {
+                w.set_metadata_with_notify(x, y, z, meta, 2);
+            }
+        }
+        self.drop_if_cant_stay(w, x, y, z);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        // func_150108_b.
+        if !self.drop_if_cant_stay(w, x, y, z) {
+            return;
+        }
+        let meta = w.metadata(x, y, z);
+        let lost = (meta == 1 && !normal_cube_default(w, x - 1, y, z, true))
+            || (meta == 2 && !normal_cube_default(w, x + 1, y, z, true))
+            || (meta == 3 && !normal_cube_default(w, x, y, z - 1, true))
+            || (meta == 4 && !normal_cube_default(w, x, y, z + 1, true))
+            || (meta == 5 && !Self::can_place_on(w, x, y - 1, z));
+        if lost {
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+}
+
+/// `BlockLadder`: hangs on the side of a normal cube.
+#[derive(Debug)]
+struct Ladder {
+    id: u16,
+}
+
+impl BlockBehavior for Ladder {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "quantityDropped"
+                | "canPlaceBlockAt"
+                | "onBlockPlaced"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        is_normal_cube(w, x - 1, y, z)
+            || is_normal_cube(w, x + 1, y, z)
+            || is_normal_cube(w, x, y, z - 1)
+            || is_normal_cube(w, x, y, z + 1)
+    }
+
+    fn on_block_placed_in(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        _hit: (f32, f32, f32),
+        metadata: i32,
+    ) -> i32 {
+        let mut meta = metadata;
+        if (metadata == 0 || side == 2) && is_normal_cube(w, x, y, z + 1) {
+            meta = 2;
+        }
+        if (meta == 0 || side == 3) && is_normal_cube(w, x, y, z - 1) {
+            meta = 3;
+        }
+        if (meta == 0 || side == 4) && is_normal_cube(w, x + 1, y, z) {
+            meta = 4;
+        }
+        if (meta == 0 || side == 5) && is_normal_cube(w, x - 1, y, z) {
+            meta = 5;
+        }
+        meta
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        let meta = w.metadata(x, y, z);
+        let held = (meta == 2 && is_normal_cube(w, x, y, z + 1))
+            || (meta == 3 && is_normal_cube(w, x, y, z - 1))
+            || (meta == 4 && is_normal_cube(w, x + 1, y, z))
+            || (meta == 5 && is_normal_cube(w, x - 1, y, z));
+        if !held {
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        1
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -428,6 +780,8 @@ pub(crate) fn vanilla_behavior(
             full: SLABS.iter().find(|(s, _)| *s == id)?.1,
         }),
         "BlockPumpkin" => Arc::new(Pumpkin),
+        "BlockTorch" => Arc::new(Torch { id }),
+        "BlockLadder" => Arc::new(Ladder { id }),
         "BlockFence" => Arc::new(Fence),
         "BlockPane" | "BlockStainedGlassPane" => Arc::new(Pane),
         "BlockDynamicLiquid" | "BlockStaticLiquid" => {

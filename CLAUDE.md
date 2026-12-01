@@ -71,11 +71,12 @@ Done:
 - Scheduled block updates (`TileTicks` saved) and liquids: water and lava flow and harden like vanilla.
 - Player visibility: entity tracker, `DataWatcher`, spawn/move/look/metadata/attribute/equipment/animation packets.
 - Collision boxes of every block, entity physics (`moveEntity`, currents, lava, fire) and item entities: Q / ctrl-Q and creative drops, merging, pickup, despawn, saving with the chunk.
+- Block drops (`dropBlockAsItem`), torches and ladders.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
 Take the remaining work in this order, highest visible gameplay value first. Each one is split into checklist-sized steps:
-1. **Core block behaviours** — the framework, the orientation-only blocks, scheduled ticks, liquids and dropped items (`EntityItem`) are done; next come torches, doors, ladders, falling blocks and plants, lifting `edit::Unsupported` refusals one block class at a time.
+1. **Core block behaviours** — the framework, the orientation-only blocks, scheduled ticks, liquids and dropped items (`EntityItem`), torches and ladders are done; next come doors, falling blocks and plants, lifting `edit::Unsupported` refusals one block class at a time.
 2. **Survival** — digging with hardness and tools, `S25` break progress, `EntityItem` drops and pickup, health/damage/food, death and respawn, experience.
 3. **Crafting & containers** — `CraftingManager`, `FurnaceRecipes`, `C0E`/`C0D`/`C0F` window handling, tile-entity containers (chest, furnace, workbench).
 4. **World generation** — biomes, `GenLayer`, `ChunkProviderGenerate`, caves, ores, structures, population; then Nether/End and portals.
@@ -175,11 +176,12 @@ Expected to work:
 6. Builds survive a restart.
 7. A second client sees block changes and break particles.
 8. Two clients see each other: walking, looking around, sneaking, sprinting, arm swing, the held item and armour, and disappearing on logout.
-9. Q drops one item, ctrl+Q the stack, and dragging an item out of the creative inventory throws it. Items fall, bounce, slide further on ice, float along water currents, burn in lava and fire, merge into stacks, and are picked up after 2 seconds with the pop sound. Thrown items stay after a restart and vanish after 5 minutes (1 minute for creative drops).
+9. Torches stand on blocks, glass, fences and walls and hang on walls; ladders hang on walls. Both drop as items when their block is broken, and water washes torches away.
+10. Q drops one item, ctrl+Q the stack, and dragging an item out of the creative inventory throws it. Items fall, bounce, slide further on ice, float along water currents, burn in lava and fire, merge into stacks, and are picked up after 2 seconds with the pop sound. Thrown items stay after a restart and vanish after 5 minutes (1 minute for creative drops).
 
 Expected limitations (not bugs at the current stage):
-- Torches, flowers, doors, ladders, chests, water and lava pop back after placing.
-- Edits next to sand, gravel, torches or plants are refused; water and lava wait at such blocks instead of flowing past them.
+- Flowers, doors, chests, water and lava pop back after placing.
+- Edits next to sand, gravel or plants are refused; water and lava wait at such blocks instead of flowing past them.
 - Water and lava cannot be placed yet (buckets are not ported); they flow in worlds that already contain them.
 - Damage, death and knockback between players do nothing.
 - Survival digging does not break blocks.

@@ -57,3 +57,7 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | `chunkCoordY` is stored clamped to 0..15 but compared unclamped. An entity below y=0 or above y=255 is removed and re-added to its chunk list every tick, which moves it to the end of the list (and changes merge and pickup order). | `World.updateEntityWithOptionalForce` / `Chunk.addEntity` | **Kept.** |
 | `getEntitiesWithinAABB(EntityItem.class, ...)` includes the item itself; `combineItems` relies on its `this == other` check. | `EntityItem.searchForOtherItemsNearby` | **Kept** (same result). |
 | `EntityItem.handleWaterMovement` never sets `inWater`, so for items `isWet()` only sees rain. | `EntityItem` | **Kept.** |
+| `dropBlockAsItemWithChance` draws `rand.nextFloat()` for every stack even at chance 1, so every drop advances `World.rand` once more than needed. | `Block.dropBlockAsItemWithChance` | **Kept.** |
+| `BlockAir` overrides `dropBlockAsItemWithChance` with an empty method, so water flowing into air draws nothing from `World.rand`, while washing any other block away does. | `BlockAir`, `BlockDynamicLiquid.func_149813_h` | **Kept.** |
+| A torch's `canPlaceBlockAt` uses `isBlockNormalCubeDefault(..., true)`: next to an unloaded chunk it counts as supported and never drops. | `BlockTorch` | **Kept.** |
+| A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

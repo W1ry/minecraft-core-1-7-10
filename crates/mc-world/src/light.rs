@@ -111,6 +111,11 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub schedules: Vec<crate::edit::Scheduled>,
     /// `playSoundEffect` calls for the caller to send.
     pub sounds: Vec<crate::edit::WorldSound>,
+    /// Item stacks blocks dropped (`Block.dropBlockAsItem`), for the caller
+    /// to spawn as item entities.
+    pub drops: Vec<crate::edit::BlockDrop>,
+    /// The `doTileDrops` game rule.
+    pub tile_drops: bool,
     /// `World.rand` (a private one when the caller gave none).
     pub(crate) rand: Option<&'a mut mc_core::JavaRandom>,
     pub(crate) own_rand: Option<mc_core::JavaRandom>,
@@ -140,6 +145,8 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             marks: Vec::new(),
             schedules: Vec::new(),
             sounds: Vec::new(),
+            drops: Vec::new(),
+            tile_drops: true,
             rand: None,
             own_rand: None,
         }

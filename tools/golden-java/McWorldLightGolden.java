@@ -140,6 +140,19 @@ public class McWorldLightGolden {
         }
         public Entity getEntityByID(int id) { return null; }
         Provider provider() { return (Provider) this.chunkProvider; }
+
+        /** Records the item entities blocks drop (they are not ticked). */
+        public boolean spawnEntityInWorld(Entity e) {
+            if (e instanceof net.minecraft.entity.item.EntityItem) {
+                net.minecraft.entity.item.EntityItem item = (net.minecraft.entity.item.EntityItem) e;
+                ItemStack s = item.getEntityItem();
+                long x = Double.doubleToRawLongBits(e.posX), y = Double.doubleToRawLongBits(e.posY),
+                    z = Double.doubleToRawLongBits(e.posZ);
+                op("drop", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z,
+                    Item.getIdFromItem(s.getItem()), s.stackSize, s.getMetadata(), item.delayBeforeCanPickup);
+            }
+            return super.spawnEntityInWorld(e);
+        }
     }
 
     static TestWorld world;
@@ -547,6 +560,46 @@ public class McWorldLightGolden {
         setBlock(22, 6, 6, 11, 0);
         setBlock(22, 5, 5, 8, 0);
         ticks(150);
+        snapshot();
+
+        // Torches and ladders, and the items they drop (chunk (2, 2)).
+        seed(777);
+        fill(34, 5, 34, 34, 7, 41, 1, 0);
+        fill(36, 5, 34, 36, 5, 34, 20, 0);
+        fill(38, 5, 34, 38, 5, 34, 85, 0);
+        fill(40, 5, 34, 40, 5, 34, 139, 0);
+        fill(42, 5, 34, 42, 5, 34, 44, 0);
+        fill(44, 5, 34, 44, 5, 34, 44, 8);
+        fill(46, 5, 34, 46, 5, 34, 53, 4);
+        for (int x = 36; x <= 46; x += 2) use(50, 0, x, 5, 34, 1, 8, 16, 8, 0.0F);
+        use(50, 0, 34, 6, 36, 5, 16, 8, 8, 0.0F);
+        use(50, 0, 34, 7, 37, 5, 16, 8, 8, 0.0F);
+        use(50, 0, 35, 4, 39, 1, 8, 16, 8, 0.0F);
+        use(50, 0, 36, 6, 34, 1, 8, 16, 8, 0.0F);
+        use(50, 0, 37, 4, 44, 2, 8, 8, 0, 0.0F);
+        use(65, 0, 34, 5, 38, 5, 16, 8, 8, 0.0F);
+        use(65, 0, 34, 6, 38, 5, 16, 8, 8, 0.0F);
+        use(65, 0, 35, 4, 40, 1, 8, 16, 8, 0.0F);
+        use(65, 0, 35, 4, 41, 4, 0, 8, 8, 0.0F);
+        use(65, 0, 45, 4, 45, 1, 8, 16, 8, 0.0F);
+        use(65, 0, 34, 5, 41, 3, 8, 8, 16, 0.0F);
+        snapshot();
+        // Their supports go: they drop as items.
+        harvest(36, 5, 34);
+        harvest(38, 5, 34);
+        harvest(42, 5, 34);
+        harvest(44, 5, 34);
+        harvest(34, 6, 36);
+        harvest(34, 5, 38);
+        setBlock(34, 5, 40, 0, 0);
+        setBlock(34, 6, 38, 1, 0);
+        setBlock(46, 5, 34, 4, 0);
+        snapshot();
+        // Water washes a torch away.
+        use(50, 0, 40, 4, 40, 1, 8, 16, 8, 0.0F);
+        use(50, 0, 41, 4, 41, 1, 8, 16, 8, 0.0F);
+        setBlock(40, 5, 41, 8, 0);
+        ticks(12);
         snapshot();
 
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) setPopulated(cx, cz);

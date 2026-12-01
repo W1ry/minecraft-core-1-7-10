@@ -1001,8 +1001,7 @@ async fn creative_players_place_and_break_blocks() {
     let seen = block_change_at(&mut alex, above).await;
     assert_eq!(seen.block_id, 1);
 
-    // A torch needs placement behaviour that is not ported: refused, and
-    // the target is re-sent as air.
+    // A torch stands on the stone (metadata 5); breaking it clears the spot.
     steve
         .play(serverbound::CreativeInventoryAction {
             slot: 37,
@@ -1023,7 +1022,19 @@ async fn creative_players_place_and_break_blocks() {
             facing_z: 0.5,
         })
         .await;
-    assert_eq!(block_change_at(&mut steve, torch_spot).await.block_id, 0);
+    let torch = block_change_at(&mut steve, torch_spot).await;
+    assert_eq!((torch.block_id, torch.metadata), (50, 5));
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 0,
+            x: torch_spot.0,
+            y: torch_spot.1 as u8,
+            z: torch_spot.2,
+            face: 1,
+        })
+        .await;
+    // (the tick's re-send of the placed torch may come first)
+    while block_change_at(&mut steve, torch_spot).await.block_id != 0 {}
 
     // Oak stairs face the player (yaw 90 from walk_east -> metadata 1).
     steve
@@ -1045,7 +1056,13 @@ async fn creative_players_place_and_break_blocks() {
             facing_z: 0.5,
         })
         .await;
-    let stairs = block_change_at(&mut steve, torch_spot).await;
+    // (the tick's re-send of the cleared spot may come first)
+    let stairs = loop {
+        let b = block_change_at(&mut steve, torch_spot).await;
+        if b.block_id != 0 {
+            break b;
+        }
+    };
     assert_eq!((stairs.block_id, stairs.metadata), (53, 1));
 
     // Creative break: Alex sees the 2001 effect and the change.
@@ -1061,7 +1078,8 @@ async fn creative_players_place_and_break_blocks() {
     assert_eq!(block_change_at(&mut steve, above).await.block_id, 0);
     loop {
         match alex.recv_play().await {
-            PlayClientbound::Effect(e) => {
+            // (the torch broken above it gave an effect first)
+            PlayClientbound::Effect(e) if i32::from(e.y) == 4 => {
                 assert_eq!(
                     (e.effect_id, e.x, i32::from(e.y), e.z),
                     (2001, above.0, 4, above.2)
@@ -1419,6 +1437,86 @@ async fn items_are_thrown_seen_picked_up_and_saved() {
     })
     .await;
     assert_eq!(saved, (1, 4));
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torch_drops_when_its_block_is_broken() {
+    use mc_core::data_watcher::WatchedValue;
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-torch-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let above = (ground.0, 4, ground.2);
+    let torch = ItemStackWire {
+        item_id: 50,
+        count: 64,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(torch.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(torch),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let placed = block_change_at(&mut steve, above).await;
+    assert_eq!(
+        (placed.block_id, placed.metadata),
+        (50, 5),
+        "torch standing on the ground"
+    );
+
+    // Breaking the ground knocks the torch off: it drops as an item.
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 0,
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            face: 1,
+        })
+        .await;
+    let item = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SpawnObject(o) if o.kind == 2 => Some(o.entity_id),
+        _ => None,
+    })
+    .await;
+    let dropped = next_matching(&mut steve, |p| match p {
+        PlayClientbound::EntityMetadata(m) if m.entity_id == item => m
+            .metadata
+            .iter()
+            .find(|e| e.id == 10)
+            .and_then(|e| match &e.value {
+                WatchedValue::Item(Some(w)) => Some((w.id, w.count)),
+                _ => None,
+            }),
+        _ => None,
+    })
+    .await;
+    assert_eq!(dropped, (50, 1));
     drop(steve);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);

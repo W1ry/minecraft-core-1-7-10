@@ -204,6 +204,7 @@ impl Server {
         world.total_time = info.total_time;
         world.world_time = info.world_time;
         world.do_daylight_cycle = info.game_rules.get_bool("doDaylightCycle");
+        world.tile_drops = info.game_rules.get_bool("doTileDrops");
         Self {
             view_radius: props.view_distance.clamp(3, 20),
             game_type: GameType::from_id(props.gamemode),
@@ -432,6 +433,7 @@ impl Server {
                     InboundEvent::Packet(packet) => {
                         self.handle_packet(i, packet);
                         self.flush_entity_outbox(i);
+                        self.sync_entity_events();
                         self.send_world_sounds();
                     }
                     InboundEvent::Disconnected(reason) => {

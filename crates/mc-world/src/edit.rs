@@ -43,6 +43,15 @@ const ADD_HOOKS: &[&str] = &["onBlockAdded", "createNewTileEntity"];
 /// Hooks `Chunk.setBlockIDWithMetadata` runs on the block it replaces.
 const REPLACE_HOOKS: &[&str] = &["onBlockPreDestroy", "breakBlock", "createNewTileEntity"];
 
+/// Hooks `Block.dropBlockAsItem` runs.
+const DROP_HOOKS: &[&str] = &[
+    "dropBlockAsItemWithChance",
+    "quantityDroppedWithBonus",
+    "quantityDropped",
+    "getItemDropped",
+    "damageDropped",
+];
+
 /// Hooks `ItemInWorldManager.removeBlock` runs on a harvested block.
 const HARVEST_HOOKS: &[&str] = &["onBlockHarvested", "onBlockDestroyedByPlayer"];
 
@@ -87,6 +96,16 @@ pub struct WorldSound {
     pub volume: f32,
     /// Pitch.
     pub pitch: f32,
+}
+
+/// An item stack a block dropped at a position (`Block.dropBlockAsItem`):
+/// vanilla spawns an `EntityItem` there with a 10-tick pickup delay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockDrop {
+    /// Where the item entity spawns.
+    pub pos: (f64, f64, f64),
+    /// The stack.
+    pub stack: crate::item::ItemStack,
 }
 
 /// What running a scheduled update did.
@@ -259,6 +278,15 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn has_sky(&self) -> bool {
         self.has_sky
     }
+    fn drop_item(&mut self, x: f64, y: f64, z: f64, stack: crate::item::ItemStack) {
+        self.drops.push(BlockDrop {
+            pos: (x, y, z),
+            stack,
+        });
+    }
+    fn tile_drops(&self) -> bool {
+        self.tile_drops
+    }
 }
 
 impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
@@ -339,8 +367,16 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                             what: "chunk near a reaction not loaded",
                         });
                     }
-                    if let Some(u) =
-                        missing_hook(self.blocks, self.block_at(bx, by, bz), AREA_HOOKS)
+                    let id = self.block_at(bx, by, bz);
+                    if let Some(u) = missing_hook(self.blocks, id, AREA_HOOKS) {
+                        return Err(u);
+                    }
+                    // A block that does not stop movement can be washed
+                    // away or knocked off and drop as an item.
+                    let fast = self.blocks.fast(id);
+                    if !fast.is_air
+                        && !fast.blocks_movement
+                        && let Some(u) = missing_hook(self.blocks, id, DROP_HOOKS)
                     {
                         return Err(u);
                     }
@@ -793,9 +829,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             return PlaceOutcome::Unsupported(u);
         }
         let behavior = self.behavior(block);
-        let metadata = behavior
-            .as_ref()
-            .map_or(metadata, |b| b.on_block_placed(side, hit, metadata));
+        let metadata = behavior.as_ref().map_or(metadata, |b| {
+            b.on_block_placed_in(self, x, y, z, side, hit, metadata)
+        });
         if self.set_block(x, y, z, block, metadata) {
             if self.block_at(x, y, z) == block
                 && let Some(b) = &behavior
@@ -897,12 +933,12 @@ mod tests {
             PlaceOutcome::Refused
         );
 
-        // A torch overrides placement hooks that are not ported.
-        let mut torch = ItemStack::new(50, 1, 0);
+        // A rail overrides placement hooks that are not ported.
+        let mut rail = ItemStack::new(66, 1, 0);
         assert!(matches!(
             world.use_item_block(
-                items.get(50).unwrap(),
-                &mut torch,
+                items.get(66).unwrap(),
+                &mut rail,
                 (8, 4, 8),
                 1,
                 TOP,

@@ -102,10 +102,25 @@ fn lighting_matches_vanilla() {
     let mut rand = JavaRandom::new(0);
     let mut now = 0i64;
     let mut snapshots = 0;
+    // Block drops: what vanilla spawned (recorded before the op that
+    // dropped them) and what the port dropped, compared at the end.
+    let mut expected_drops = Vec::new();
+    let mut drops = Vec::new();
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
         if name == "seed" {
             rand.set_seed(i64::from(a[0]));
+            continue;
+        }
+        if name == "drop" {
+            let bits = |hi: i32, lo: i32| {
+                f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
+            };
+            expected_drops.push((
+                (bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])),
+                ItemStack::new(a[6] as u16, a[7], a[8]),
+                a[9],
+            ));
             continue;
         }
         let mut light = Lighting::new(&mut chunks, &blocks, true, &mut queue).with_rand(&mut rand);
@@ -205,6 +220,7 @@ fn lighting_matches_vanilla() {
                             }
                         }
                         let schedules = std::mem::take(&mut view.schedules);
+                        drops.append(&mut view.drops);
                         drop(view);
                         apply(&mut ticks, &chunks, &blocks, schedules, now);
                     }
@@ -258,10 +274,14 @@ fn lighting_matches_vanilla() {
             other => panic!("unknown op {other}"),
         }
         let schedules = std::mem::take(&mut light.schedules);
+        drops.append(&mut light.drops);
         drop(light);
         apply(&mut ticks, &chunks, &blocks, schedules, now);
     }
     assert_eq!(snapshots, vectors::SNAPSHOTS.len());
+    // Every drop spawns with the 10-tick pickup delay of dropBlockAsItem.
+    let got: Vec<_> = drops.into_iter().map(|d| (d.pos, d.stack, 10)).collect();
+    assert_eq!(got, expected_drops, "block drops");
 }
 
 /// Adds the recorded `scheduleBlockUpdate` calls to the tick list (the

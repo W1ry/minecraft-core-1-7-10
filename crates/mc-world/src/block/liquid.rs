@@ -142,9 +142,11 @@ impl Liquid {
         if self.can_flow_into(w, x, y, z) {
             if self.lava {
                 Self::fizz(w, x, y, z);
+            } else {
+                let washed = w.block(x, y, z);
+                let meta = w.metadata(x, y, z);
+                super::behavior::drop_block_as_item(w, washed, x, y, z, meta, 0);
             }
-            // (water: dropBlockAsItem of the washed-away block; its items
-            // are not spawned, item entities are not ported)
             w.set_block_with_flags(x, y, z, self.this(), level, 3);
         }
     }
@@ -363,6 +365,20 @@ impl BlockBehavior for Liquid {
 
     fn reach(&self) -> i32 {
         2
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        0
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        None
     }
 
     fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {

@@ -168,6 +168,8 @@ pub struct World {
     pub world_time: i64,
     /// `doDaylightCycle` game rule.
     pub do_daylight_cycle: bool,
+    /// The `doTileDrops` game rule.
+    pub tile_drops: bool,
     /// World spawn point (`SpawnX/Y/Z`).
     pub spawn: (i32, i32, i32),
 }
@@ -204,6 +206,25 @@ fn section_view(s: &mc_core::chunk::ChunkSection, has_sky: bool) -> SectionView<
     }
 }
 
+/// What one world view recorded for the server to act on.
+struct Recorded {
+    marks: Vec<(i32, i32, i32)>,
+    schedules: Vec<mc_world::edit::Scheduled>,
+    sounds: Vec<WorldSound>,
+    drops: Vec<mc_world::edit::BlockDrop>,
+}
+
+impl Recorded {
+    fn take(view: &mut Lighting<'_, Columns>) -> Self {
+        Self {
+            marks: std::mem::take(&mut view.marks),
+            schedules: std::mem::take(&mut view.schedules),
+            sounds: std::mem::take(&mut view.sounds),
+            drops: std::mem::take(&mut view.drops),
+        }
+    }
+}
+
 impl World {
     /// An overworld served by `io`.
     #[must_use]
@@ -231,6 +252,7 @@ impl World {
             total_time: 0,
             world_time: 0,
             do_daylight_cycle: true,
+            tile_drops: true,
             spawn: (0, 4, 0),
         }
     }
@@ -279,7 +301,8 @@ impl World {
     /// `World.updateEntities` for the item entities, with what their
     /// moves did to blocks and the sounds they played.
     pub fn update_entities(&mut self) {
-        let (marks, schedules, sounds) = {
+        let tile_drops = self.tile_drops;
+        let recorded = {
             let mut view = Lighting::new(
                 &mut self.columns,
                 &self.blocks,
@@ -287,14 +310,11 @@ impl World {
                 &mut self.light_queue,
             )
             .with_rand(&mut self.rand);
+            view.tile_drops = tile_drops;
             self.entities.update(&mut view, &self.items);
-            (
-                std::mem::take(&mut view.marks),
-                std::mem::take(&mut view.schedules),
-                std::mem::take(&mut view.sounds),
-            )
+            Recorded::take(&mut view)
         };
-        self.finish_edit(marks, schedules, sounds);
+        self.finish_edit(recorded);
     }
 
     /// `playSoundEffect` / `playSoundAtEntity` from outside a world edit.
@@ -412,7 +432,8 @@ impl World {
     /// watching players, adds the updates they scheduled and keeps the
     /// sounds they played for [`Self::take_sounds`].
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Lighting<'_, Columns>) -> R) -> R {
-        let (result, marks, schedules, sounds) = {
+        let tile_drops = self.tile_drops;
+        let (result, recorded) = {
             let mut view = Lighting::new(
                 &mut self.columns,
                 &self.blocks,
@@ -420,26 +441,30 @@ impl World {
                 &mut self.light_queue,
             )
             .with_rand(&mut self.rand);
+            view.tile_drops = tile_drops;
             let result = f(&mut view);
-            (
-                result,
-                std::mem::take(&mut view.marks),
-                std::mem::take(&mut view.schedules),
-                std::mem::take(&mut view.sounds),
-            )
+            (result, Recorded::take(&mut view))
         };
-        self.finish_edit(marks, schedules, sounds);
+        self.finish_edit(recorded);
         result
     }
 
     /// What a world view recorded: block marks for the players, scheduled
-    /// updates for the tick list, sounds for [`Self::take_sounds`].
-    fn finish_edit(
-        &mut self,
-        marks: Vec<(i32, i32, i32)>,
-        schedules: Vec<mc_world::edit::Scheduled>,
-        sounds: Vec<WorldSound>,
-    ) {
+    /// updates for the tick list, sounds for [`Self::take_sounds`], and
+    /// the stacks blocks dropped, spawned as item entities with
+    /// `dropBlockAsItem`'s 10-tick pickup delay.
+    fn finish_edit(&mut self, recorded: Recorded) {
+        let Recorded {
+            marks,
+            schedules,
+            sounds,
+            drops,
+        } = recorded;
+        for d in drops {
+            let mut item = self.new_item(d.pos.0, d.pos.1, d.pos.2, d.stack);
+            item.pickup_delay = 10;
+            self.spawn_item(item);
+        }
         for (x, y, z) in marks {
             self.mark_block_for_update(x, y, z);
         }
