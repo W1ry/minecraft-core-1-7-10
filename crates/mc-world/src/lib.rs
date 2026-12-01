@@ -13,6 +13,7 @@ pub mod edit;
 pub mod inventory;
 pub mod item;
 pub mod light;
+pub mod tick;
 pub mod worldgen;
 
 pub use block::{BlockFastProps, BlockRegistry};

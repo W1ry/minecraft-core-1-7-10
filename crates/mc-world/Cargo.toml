@@ -11,6 +11,7 @@ publish.workspace = true
 # Workspace dependencies are opted into here as each module starts using them
 # (see [workspace.dependencies] in the root Cargo.toml).
 mc-core.workspace = true
+rustc-hash.workspace = true
 thiserror.workspace = true
 
 [lints]

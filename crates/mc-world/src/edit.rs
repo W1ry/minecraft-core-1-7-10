@@ -23,6 +23,7 @@ use crate::block::lookup::RegistryLookup;
 use crate::item::vanilla::ITEM_SLABS;
 use crate::item::{ItemStack, VanillaItem};
 use crate::light::{ChunkMap, LightType, Lighting};
+use crate::tick::{TickEntry, tick_class};
 
 /// Hooks `ItemBlock.onItemUse` runs on the block it places.
 const PLACE_HOOKS: &[&str] = &[
@@ -63,6 +64,53 @@ pub struct Unsupported {
     /// What is missing: a Java hook name, or why else the edit was refused.
     pub what: &'static str,
 }
+
+/// A `scheduleBlockUpdate` call recorded by an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scheduled {
+    /// Position.
+    pub pos: (i32, i32, i32),
+    /// Block to tick.
+    pub block: u16,
+    /// Delay in ticks.
+    pub delay: i32,
+}
+
+/// A `playSoundEffect` call recorded by an edit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldSound {
+    /// Sound name.
+    pub name: &'static str,
+    /// Position.
+    pub pos: (f64, f64, f64),
+    /// Volume.
+    pub volume: f32,
+    /// Pitch.
+    pub pitch: f32,
+}
+
+/// What running a scheduled update did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickRun {
+    /// The chunk is not loaded: vanilla re-schedules it, which fails.
+    ChunkMissing,
+    /// A different block (or air) is there now.
+    Skipped,
+    /// `updateTick` ran.
+    Ran,
+    /// `updateTick` or a reaction around the block needs behaviour that is
+    /// not ported; nothing changed.
+    Deferred(Unsupported),
+}
+
+/// Hooks of the blocks around a ticking or notified block whose reactions
+/// may reach them.
+const AREA_HOOKS: &[&str] = &[
+    "onNeighborBlockChange",
+    "breakBlock",
+    "onBlockPreDestroy",
+    "onBlockAdded",
+];
 
 /// The first of `hooks` the block's class overrides and its behaviour does
 /// not port (tile entities are not ported at all).
@@ -171,6 +219,46 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn chunks_exist(&self, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> bool {
         self.check_chunks_exist(x1, y1, z1, x2, y2, z2)
     }
+    fn set_block_with_flags(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        block: u16,
+        metadata: i32,
+        flags: i32,
+    ) -> bool {
+        Lighting::set_block_with_flags(self, x, y, z, block, metadata, flags)
+    }
+    fn schedule_update(&mut self, x: i32, y: i32, z: i32, block: u16, delay: i32) {
+        self.schedules.push(Scheduled {
+            pos: (x, y, z),
+            block,
+            delay,
+        });
+    }
+    fn notify_neighbours(&mut self, x: i32, y: i32, z: i32, block: u16) {
+        Lighting::notify_neighbours(self, x, y, z, block);
+    }
+    fn rand(&mut self) -> &mut mc_core::JavaRandom {
+        match self.rand {
+            Some(ref mut r) => r,
+            None => self
+                .own_rand
+                .get_or_insert_with(mc_core::JavaRandom::new_unseeded),
+        }
+    }
+    fn play_sound(&mut self, name: &'static str, x: f64, y: f64, z: f64, volume: f32, pitch: f32) {
+        self.sounds.push(WorldSound {
+            name,
+            pos: (x, y, z),
+            volume,
+            pitch,
+        });
+    }
+    fn has_sky(&self) -> bool {
+        self.has_sky
+    }
 }
 
 impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
@@ -210,15 +298,83 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     what: "neighbour chunk not loaded",
                 });
             }
-            if let Some(u) = missing_hook(
-                self.blocks,
-                self.block_at(nx, ny, nz),
-                &["onNeighborBlockChange"],
-            ) {
+            let id = self.block_at(nx, ny, nz);
+            if let Some(u) = missing_hook(self.blocks, id, &["onNeighborBlockChange"]) {
                 return Err(u);
+            }
+            if let Some(b) = self.blocks.behavior(id)
+                && b.ports("onNeighborBlockChange")
+                && b.reach() > 0
+            {
+                self.check_area(nx, ny, nz, b.reach())?;
             }
         }
         Ok(())
+    }
+
+    /// Every block within `reach` (cube) is loaded and has ported reactions
+    /// (`AREA_HOOKS`), so a reaction spreading from the centre stays ported.
+    fn check_area(&self, x: i32, y: i32, z: i32, reach: i32) -> Result<(), Unsupported> {
+        if !self.check_chunks_exist(
+            x - reach,
+            y - reach,
+            z - reach,
+            x + reach,
+            y + reach,
+            z + reach,
+        ) && (0..256).contains(&y)
+        {
+            return Err(Unsupported {
+                block: 0,
+                what: "chunk near a reaction not loaded",
+            });
+        }
+        for dx in -reach..=reach {
+            for dy in -reach..=reach {
+                for dz in -reach..=reach {
+                    let (bx, by, bz) = (x + dx, y + dy, z + dz);
+                    if (0..256).contains(&by) && self.chunks.chunk(bx >> 4, bz >> 4).is_none() {
+                        return Err(Unsupported {
+                            block: 0,
+                            what: "chunk near a reaction not loaded",
+                        });
+                    }
+                    if let Some(u) =
+                        missing_hook(self.blocks, self.block_at(bx, by, bz), AREA_HOOKS)
+                    {
+                        return Err(u);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `tickUpdates` for one due entry: the block must still be there (or
+    /// its other redstone state), then its `updateTick` runs.
+    pub fn run_tick(&mut self, entry: &TickEntry) -> TickRun {
+        let (x, y, z) = (entry.x, entry.y, entry.z);
+        if !self.check_chunks_exist(x, y, z, x, y, z) {
+            return TickRun::ChunkMissing;
+        }
+        let id = self.block_at(x, y, z);
+        if self.blocks.fast(id).is_air
+            || tick_class(self.blocks, id) != tick_class(self.blocks, entry.block)
+        {
+            return TickRun::Skipped;
+        }
+        if let Some(u) = missing_hook(self.blocks, id, &["updateTick"]) {
+            return TickRun::Deferred(u);
+        }
+        let Some(behavior) = self.behavior(id) else {
+            // Block's own updateTick does nothing.
+            return TickRun::Ran;
+        };
+        if let Err(u) = self.check_area(x, y, z, behavior.reach()) {
+            return TickRun::Deferred(u);
+        }
+        behavior.update_tick(self, x, y, z);
+        TickRun::Ran
     }
 
     /// Whether `setBlock(x, y, z, block, _, 3)` can run with ported
@@ -280,6 +436,21 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// clients and the neighbours are notified. Callers check
     /// [`Self::check_set_block`] first.
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, block: u16, metadata: i32) -> bool {
+        self.set_block_with_flags(x, y, z, block, metadata, 3)
+    }
+
+    /// `World.setBlock(x, y, z, block, metadata, flags)`: flag 2 marks the
+    /// change for the clients, flag 1 notifies the neighbours (passing the
+    /// block that was there).
+    pub fn set_block_with_flags(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        block: u16,
+        metadata: i32,
+        flags: i32,
+    ) -> bool {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return false;
         }
@@ -288,6 +459,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             // Vanilla loads the chunk first; edits only reach loaded chunks.
             return false;
         }
+        let old = self.block_at(x, y, z);
         let changed = self.set_block_in_chunk(
             cx,
             cz,
@@ -299,17 +471,29 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         );
         self.update_all_light_types(x, y, z);
         if changed {
-            self.marks.push((x, y, z));
-            self.notify_neighbours(x, y, z);
+            if flags & 2 != 0 {
+                self.marks.push((x, y, z));
+            }
+            if flags & 1 != 0 {
+                self.notify_neighbours(x, y, z, old);
+            }
         }
         changed
     }
 
-    /// `notifyBlocksOfNeighborChange`: only blocks whose behaviour ports
-    /// `onNeighborBlockChange` react, and none does yet; the others were
-    /// ruled out by [`Self::check_set_block`].
-    fn notify_neighbours(&mut self, x: i32, y: i32, z: i32) {
-        let _ = (x, y, z);
+    /// `notifyBlocksOfNeighborChange(x, y, z, block)`: each neighbour's
+    /// `onNeighborBlockChange` (-x, +x, -y, +y, -z, +z). Neighbours whose
+    /// reaction is not ported were ruled out before the edit.
+    pub fn notify_neighbours(&mut self, x: i32, y: i32, z: i32, block: u16) {
+        for (dx, dy, dz) in NEIGHBOURS {
+            let (nx, ny, nz) = (x.wrapping_add(dx), y.wrapping_add(dy), z.wrapping_add(dz));
+            let id = self.block_at(nx, ny, nz);
+            if let Some(b) = self.behavior(id)
+                && b.ports("onNeighborBlockChange")
+            {
+                b.on_neighbor_block_change(self, nx, ny, nz, block);
+            }
+        }
     }
 
     /// `World.setBlockMetadataWithNotify(x, y, z, metadata, flags)`: flag 2
@@ -343,7 +527,8 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             self.marks.push((x, y, z));
         }
         if flags & 1 != 0 {
-            self.notify_neighbours(x, y, z);
+            let current = self.block_at(x, y, z);
+            self.notify_neighbours(x, y, z, current);
         }
         true
     }
@@ -437,10 +622,12 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 chunk.propagate_skylight_occlusion(x, z);
             }
         }
-        // (tile entities: none; onBlockAdded of the ported blocks has no
-        // effect once refuse_add allowed the edit)
         if let Some(chunk) = self.chunks.chunk_mut(cx, cz) {
             chunk.touch();
+        }
+        // (tile entities: none) onBlockAdded of the new block.
+        if let Some(b) = self.behavior(block) {
+            b.on_block_added(self, wx, y, wz);
         }
         true
     }

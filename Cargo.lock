@@ -847,6 +847,7 @@ name = "mc-world"
 version = "0.1.0"
 dependencies = [
  "mc-core",
+ "rustc-hash",
  "thiserror",
 ]
 

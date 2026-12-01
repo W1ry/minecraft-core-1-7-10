@@ -27,6 +27,7 @@ import net.minecraft.profiler.Profiler;
 import net.minecraft.util.IProgressUpdate;
 import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.EnumSkyBlock;
+import net.minecraft.world.NextTickListEntry;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldProvider;
 import net.minecraft.world.WorldSettings;
@@ -76,6 +77,67 @@ public class McWorldLightGolden {
         }
         protected IChunkProvider createChunkProvider() { return new Provider(this); }
         protected int getRenderDistanceChunks() { return 10; }
+
+        // WorldServer's scheduled updates (World only has empty stubs).
+        final TreeSet<NextTickListEntry> tree = new TreeSet<>();
+        final Set<NextTickListEntry> hash = new HashSet<>();
+        final List<NextTickListEntry> thisTick = new ArrayList<>();
+
+        public void scheduleBlockUpdate(int x, int y, int z, Block b, int delay) {
+            scheduleBlockUpdateWithPriority(x, y, z, b, delay, 0);
+        }
+
+        public void scheduleBlockUpdateWithPriority(int x, int y, int z, Block b, int delay, int priority) {
+            NextTickListEntry e = new NextTickListEntry(x, y, z, b);
+            if (checkChunksExist(x, y, z, x, y, z)) {
+                if (b.getMaterial() != net.minecraft.block.material.Material.air) {
+                    e.setScheduledTime((long) delay + worldInfo.getWorldTotalTime());
+                    e.setPriority(priority);
+                }
+                if (!hash.contains(e)) {
+                    hash.add(e);
+                    tree.add(e);
+                }
+            }
+        }
+
+        public void func_147446_b(int x, int y, int z, Block b, int delay, int priority) {
+            NextTickListEntry e = new NextTickListEntry(x, y, z, b);
+            e.setPriority(priority);
+            if (b.getMaterial() != net.minecraft.block.material.Material.air) {
+                e.setScheduledTime((long) delay + worldInfo.getWorldTotalTime());
+            }
+            if (!hash.contains(e)) {
+                hash.add(e);
+                tree.add(e);
+            }
+        }
+
+        public boolean tickUpdates(boolean all) {
+            int n = Math.min(tree.size(), 1000);
+            for (int i = 0; i < n; i++) {
+                NextTickListEntry e = tree.first();
+                if (!all && e.scheduledTime > worldInfo.getWorldTotalTime()) break;
+                tree.remove(e);
+                hash.remove(e);
+                thisTick.add(e);
+            }
+            Iterator<NextTickListEntry> it = thisTick.iterator();
+            while (it.hasNext()) {
+                NextTickListEntry e = it.next();
+                it.remove();
+                if (checkChunksExist(e.xCoord, e.yCoord, e.zCoord, e.xCoord, e.yCoord, e.zCoord)) {
+                    Block b = getBlock(e.xCoord, e.yCoord, e.zCoord);
+                    if (b.getMaterial() != net.minecraft.block.material.Material.air && Block.isEqualTo(b, e.func_151351_a())) {
+                        b.updateTick(this, e.xCoord, e.yCoord, e.zCoord, rand);
+                    }
+                } else {
+                    scheduleBlockUpdate(e.xCoord, e.yCoord, e.zCoord, e.func_151351_a(), 0);
+                }
+            }
+            thisTick.clear();
+            return !tree.isEmpty();
+        }
         public Entity getEntityByID(int id) { return null; }
         Provider provider() { return (Provider) this.chunkProvider; }
     }
@@ -150,6 +212,19 @@ public class McWorldLightGolden {
         boolean r = world.setBlockToAir(x, y, z);
         if (r) b.onBlockDestroyedByPlayer(world, x, y, z, meta);
         op("harvest", x, y, z, r ? 1 : 0);
+    }
+
+    static void seed(long s) {
+        op("seed", (int) s);
+        world.rand.setSeed(s);
+    }
+
+    static void ticks(int n) {
+        op("ticks", n);
+        for (int i = 0; i < n; i++) {
+            world.getWorldInfo().incrementTotalWorldTime(world.getWorldInfo().getWorldTotalTime() + 1L);
+            world.tickUpdates(false);
+        }
     }
 
     static void populate(int cx, int cz) {
@@ -449,6 +524,31 @@ public class McWorldLightGolden {
         harvest(18, gy + 1, -14);
         harvest(30, gy + 1, -14);
         snapshot();
+        // Scheduled updates: water and lava in chunk (1, 0).
+        seed(4242);
+        setBlock(24, 5, 8, 8, 0);
+        ticks(60);
+        snapshot();
+        setBlock(19, 5, 3, 10, 0);
+        ticks(200);
+        snapshot();
+        setBlock(24, 5, 8, 1, 0);
+        ticks(100);
+        snapshot();
+        setBlock(28, 4, 12, 0, 0);
+        setBlock(28, 3, 12, 0, 0);
+        setBlock(27, 5, 12, 8, 0);
+        ticks(60);
+        snapshot();
+        setBlock(30, 5, 6, 9, 0);
+        setBlock(31, 5, 6, 9, 0);
+        ticks(10);
+        setBlock(30, 5, 5, 1, 0);
+        setBlock(22, 6, 6, 11, 0);
+        setBlock(22, 5, 5, 8, 0);
+        ticks(150);
+        snapshot();
+
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) setPopulated(cx, cz);
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) tick(cx, cz);
         snapshot();

@@ -9,6 +9,7 @@
 //! [`BlockRegistry::fast`] by id instead of matching on block kinds.
 
 pub mod behavior;
+pub mod liquid;
 pub mod lookup;
 #[rustfmt::skip]
 pub mod vanilla;

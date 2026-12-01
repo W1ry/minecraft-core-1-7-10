@@ -31,6 +31,31 @@ pub trait BlockWorld {
         metadata: i32,
         flags: i32,
     ) -> bool;
+    /// `setBlock(x, y, z, block, metadata, flags)` (flag 1 notifies the
+    /// neighbours, flag 2 sends the change to clients).
+    fn set_block_with_flags(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        block: u16,
+        metadata: i32,
+        flags: i32,
+    ) -> bool;
+    /// `scheduleBlockUpdate(x, y, z, block, delay)`.
+    fn schedule_update(&mut self, x: i32, y: i32, z: i32, block: u16, delay: i32);
+    /// `notifyBlocksOfNeighborChange(x, y, z, block)`.
+    fn notify_neighbours(&mut self, x: i32, y: i32, z: i32, block: u16);
+    /// `World.rand`.
+    fn rand(&mut self) -> &mut mc_core::JavaRandom;
+    /// `playSoundEffect(x, y, z, name, volume, pitch)`.
+    fn play_sound(&mut self, name: &'static str, x: f64, y: f64, z: f64, volume: f32, pitch: f32);
+    /// `!provider.hasNoSky`.
+    fn has_sky(&self) -> bool;
+    /// `provider.isHellWorld` (only the overworld exists: `false`).
+    fn is_hell_world(&self) -> bool {
+        false
+    }
     /// `checkChunksExist(x1, y1, z1, x2, y2, z2)`.
     fn chunks_exist(&self, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> bool;
 }
@@ -101,6 +126,41 @@ pub trait BlockBehavior: Send + Sync + Debug {
     fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
         let _ = (w, x, y, z);
         false
+    }
+
+    /// `onBlockAdded`, after the block was set.
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let _ = (w, x, y, z);
+    }
+
+    /// `onNeighborBlockChange(neighbour block)`.
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        neighbor: u16,
+    ) {
+        let _ = (w, x, y, z, neighbor);
+    }
+
+    /// `updateTick` (scheduled update).
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let _ = (w, x, y, z);
+    }
+
+    /// `tickRate(world)`.
+    fn tick_rate(&self, w: &dyn BlockWorld) -> i32 {
+        let _ = w;
+        10
+    }
+
+    /// How far (cube radius) this block's reactions to a neighbour change
+    /// or scheduled update can reach; edits are checked that far for
+    /// behaviour that is not ported.
+    fn reach(&self) -> i32 {
+        0
     }
 
     /// `breakBlock(old block, old metadata)`, after the block was replaced.
@@ -370,6 +430,9 @@ pub(crate) fn vanilla_behavior(
         "BlockPumpkin" => Arc::new(Pumpkin),
         "BlockFence" => Arc::new(Fence),
         "BlockPane" | "BlockStainedGlassPane" => Arc::new(Pane),
+        "BlockDynamicLiquid" | "BlockStaticLiquid" => {
+            Arc::new(super::liquid::Liquid::new(id, class, blocks)?)
+        }
         _ => return None,
     })
 }

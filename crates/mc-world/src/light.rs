@@ -106,6 +106,14 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     /// Positions changed with flag 2 (`markBlockForUpdate`) for the caller
     /// to send to watching players.
     pub marks: Vec<(i32, i32, i32)>,
+    /// `scheduleBlockUpdate` calls, in call order, for the caller's
+    /// [`crate::tick::TickList`].
+    pub schedules: Vec<crate::edit::Scheduled>,
+    /// `playSoundEffect` calls for the caller to send.
+    pub sounds: Vec<crate::edit::WorldSound>,
+    /// `World.rand` (a private one when the caller gave none).
+    pub(crate) rand: Option<&'a mut mc_core::JavaRandom>,
+    pub(crate) own_rand: Option<mc_core::JavaRandom>,
 }
 
 impl<M: ChunkMap + ?Sized> std::fmt::Debug for Lighting<'_, M> {
@@ -130,7 +138,18 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             has_sky,
             queue,
             marks: Vec::new(),
+            schedules: Vec::new(),
+            sounds: Vec::new(),
+            rand: None,
+            own_rand: None,
         }
+    }
+
+    /// Uses `rand` as `World.rand`.
+    #[must_use]
+    pub fn with_rand(mut self, rand: &'a mut mc_core::JavaRandom) -> Self {
+        self.rand = Some(rand);
+        self
     }
 
     fn chunk_at(&self, x: i32, z: i32) -> Option<&Chunk> {

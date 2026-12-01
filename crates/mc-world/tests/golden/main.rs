@@ -8,10 +8,13 @@ mod vectors;
 
 use std::collections::HashMap;
 
+use mc_core::JavaRandom;
 use mc_core::math::AxisAlignedBB;
 use mc_world::block::behavior::Placer;
 use mc_world::block::lookup::RegistryLookup;
 use mc_world::edit::{PlaceOutcome, User};
+use mc_world::edit::{Scheduled, TickRun};
+use mc_world::tick::TickList;
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, LightType, Lighting};
 use mc_world::{ItemRegistry, ItemStack};
 
@@ -88,10 +91,17 @@ fn lighting_matches_vanilla() {
         }
     }
     let mut queue = LightQueue::default();
+    let mut ticks = TickList::new();
+    let mut rand = JavaRandom::new(0);
+    let mut now = 0i64;
     let mut snapshots = 0;
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
-        let mut light = Lighting::new(&mut chunks, &blocks, true, &mut queue);
+        if name == "seed" {
+            rand.set_seed(i64::from(a[0]));
+            continue;
+        }
+        let mut light = Lighting::new(&mut chunks, &blocks, true, &mut queue).with_rand(&mut rand);
         match name {
             "fill" => {
                 for x in a[0]..=a[3] {
@@ -172,6 +182,28 @@ fn lighting_matches_vanilla() {
                 Ok(a[3] == 1),
                 "step {step}: {name} {a:?}"
             ),
+            "ticks" => {
+                drop(light);
+                for _ in 0..a[0] {
+                    now += 1;
+                    let due = ticks.take_due(&blocks, now);
+                    for entry in due {
+                        let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
+                            .with_rand(&mut rand);
+                        match view.run_tick(&entry) {
+                            TickRun::Ran | TickRun::Skipped => {}
+                            TickRun::ChunkMissing => ticks.consume_probe_id(),
+                            TickRun::Deferred(u) => {
+                                panic!("step {step}: tick {entry:?} deferred: {u:?}")
+                            }
+                        }
+                        let schedules = std::mem::take(&mut view.schedules);
+                        drop(view);
+                        apply(&mut ticks, &chunks, &blocks, schedules, now);
+                    }
+                }
+                continue;
+            }
             "populate" => light.populate_light(a[0], a[1]),
             "relight" => light.relight_block(a[0], a[1], a[2] as usize, a[3], a[4] as usize),
             "occlude" => light
@@ -218,6 +250,25 @@ fn lighting_matches_vanilla() {
             }
             other => panic!("unknown op {other}"),
         }
+        let schedules = std::mem::take(&mut light.schedules);
+        drop(light);
+        apply(&mut ticks, &chunks, &blocks, schedules, now);
     }
     assert_eq!(snapshots, vectors::SNAPSHOTS.len());
+}
+
+/// Adds the recorded `scheduleBlockUpdate` calls to the tick list (the
+/// chunk at the position must be loaded, as `checkChunksExist` requires).
+fn apply(
+    ticks: &mut TickList,
+    chunks: &Chunks,
+    blocks: &BlockRegistry,
+    schedules: Vec<Scheduled>,
+    now: i64,
+) {
+    for s in schedules {
+        let (x, y, z) = s.pos;
+        let loaded = (0..256).contains(&y) && chunks.0.contains_key(&(x >> 4, z >> 4));
+        ticks.schedule(blocks, s.pos, s.block, s.delay, 0, now, loaded);
+    }
 }

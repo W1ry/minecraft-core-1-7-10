@@ -312,6 +312,8 @@ impl Server {
             self.broadcast(time);
         }
         self.world.tick_time();
+        // tickUpdates(false): scheduled block updates.
+        self.world.tick_updates();
         let mut positions = std::mem::take(&mut self.positions);
         positions.clear();
         positions.extend(self.players.iter().map(|p| p.pos));
@@ -320,6 +322,7 @@ impl Server {
         self.positions = positions;
         // updatePlayerInstances: block changes flagged since the last tick.
         self.send_block_updates();
+        self.send_world_sounds();
         self.world.poll_compressed();
         // EntityPlayerMP.onUpdate: inventory changes, then chunks.
         for i in 0..self.players.len() {
@@ -400,6 +403,7 @@ impl Server {
                     InboundEvent::Packet(packet) => {
                         self.handle_packet(i, packet);
                         self.flush_entity_outbox(i);
+                        self.send_world_sounds();
                     }
                     InboundEvent::Disconnected(reason) => {
                         self.players[i].disconnected = Some(reason);

@@ -25,6 +25,8 @@ use mc_core::JavaRandom;
 use mc_core::math::floor_double;
 use mc_protocol::chunk::{BIOMES_LEN, SECTIONS, SectionView, compress, extract_chunk};
 use mc_protocol::packets::play::clientbound::{BlockChange, ChunkData, MultiBlockChange};
+use mc_world::edit::{TickRun, WorldSound};
+use mc_world::tick::TickList;
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, Lighting};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::error;
@@ -133,6 +135,10 @@ pub struct World {
     /// Chunks with block changes this tick, in flagging order
     /// (`chunkWatcherWithPlayers`).
     pending_updates: Vec<(ChunkPos, PendingUpdate)>,
+    /// Scheduled block updates (`NextTickListEntry`).
+    ticks: TickList,
+    /// Sounds edits played, for the server to send.
+    sounds: Vec<WorldSound>,
     loading: FxHashSet<ChunkPos>,
     done_tx: mpsc::Sender<Compressed>,
     done_rx: mpsc::Receiver<Compressed>,
@@ -197,6 +203,8 @@ impl World {
             io,
             columns: Columns::default(),
             pending_updates: Vec::new(),
+            ticks: TickList::new(),
+            sounds: Vec::new(),
             loading: FxHashSet::default(),
             done_tx,
             done_rx,
@@ -304,23 +312,86 @@ impl World {
         )
     }
 
-    /// Runs block edits on the world view, then flags every position the
-    /// edits marked (`markBlockForUpdate`) for the watching players.
+    /// Runs block edits on the world view (with `World.rand`), then flags
+    /// every position the edits marked (`markBlockForUpdate`) for the
+    /// watching players, adds the updates they scheduled and keeps the
+    /// sounds they played for [`Self::take_sounds`].
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Lighting<'_, Columns>) -> R) -> R {
-        let (result, marks) = {
+        let (result, marks, schedules, sounds) = {
             let mut view = Lighting::new(
                 &mut self.columns,
                 &self.blocks,
                 self.has_sky,
                 &mut self.light_queue,
-            );
+            )
+            .with_rand(&mut self.rand);
             let result = f(&mut view);
-            (result, std::mem::take(&mut view.marks))
+            (
+                result,
+                std::mem::take(&mut view.marks),
+                std::mem::take(&mut view.schedules),
+                std::mem::take(&mut view.sounds),
+            )
         };
         for (x, y, z) in marks {
             self.mark_block_for_update(x, y, z);
         }
+        for s in schedules {
+            let (x, y, z) = s.pos;
+            let loaded = (0..256).contains(&y) && self.columns.contains_key(&(x >> 4, z >> 4));
+            self.ticks.schedule(
+                &self.blocks,
+                s.pos,
+                s.block,
+                s.delay,
+                0,
+                self.total_time,
+                loaded,
+            );
+        }
+        self.sounds.extend(sounds);
         result
+    }
+
+    /// `WorldServer.tickUpdates(false)`: runs the due scheduled updates.
+    /// An update that needs behaviour that is not ported is tried again
+    /// after the block's tick rate instead of running.
+    pub fn tick_updates(&mut self) {
+        let now = self.total_time;
+        for entry in self.ticks.take_due(&self.blocks, now) {
+            let (run, rate) = self.edit(|w| {
+                let run = w.run_tick(&entry);
+                let rate = w
+                    .blocks
+                    .behavior(entry.block)
+                    .cloned()
+                    .map_or(1, |b| b.tick_rate(w));
+                (run, rate)
+            });
+            match run {
+                // Re-scheduling for a missing chunk fails in vanilla, but
+                // still consumes an entry id.
+                TickRun::ChunkMissing => self.ticks.consume_probe_id(),
+                TickRun::Deferred(_) => {
+                    let pos = (entry.x, entry.y, entry.z);
+                    self.ticks.schedule(
+                        &self.blocks,
+                        pos,
+                        entry.block,
+                        rate,
+                        entry.priority,
+                        now,
+                        true,
+                    );
+                }
+                TickRun::Ran | TickRun::Skipped => {}
+            }
+        }
+    }
+
+    /// The sounds played since the last call.
+    pub fn take_sounds(&mut self) -> Vec<WorldSound> {
+        std::mem::take(&mut self.sounds)
     }
 
     /// `World.markBlockForUpdate` -> `PlayerManager.markBlockForUpdate` ->
@@ -510,11 +581,16 @@ impl World {
             }
             self.next_generation += 1;
             let generation = self.next_generation;
-            let revision = l.chunk.revision();
+            let mut chunk = l.chunk;
+            // readChunkFromNBT: the saved scheduled updates join the list.
+            if let Some(saved) = chunk.extras.tile_ticks.take() {
+                self.ticks.load_nbt(&self.blocks, &saved, self.total_time);
+            }
+            let revision = chunk.revision();
             self.columns.insert(
                 l.pos,
                 Column {
-                    chunk: l.chunk,
+                    chunk,
                     cached: None,
                     compressing: false,
                     generation,
@@ -549,11 +625,11 @@ impl World {
     }
 
     /// Snapshots the chunk for the I/O worker (which builds the NBT).
-    fn save_column(io: &mut ChunkIo, column: &mut Column, total_time: i64) {
-        io.save(
-            (column.chunk.x, column.chunk.z),
-            chunk_to_blob(&column.chunk, total_time),
-        );
+    fn save_column(io: &mut ChunkIo, ticks: &TickList, column: &mut Column, total_time: i64) {
+        let mut blob = chunk_to_blob(&column.chunk, total_time);
+        // getPendingBlockUpdates(chunk, false): the list keeps them.
+        blob.tile_ticks = ticks.to_nbt(column.chunk.x, column.chunk.z, total_time);
+        io.save((column.chunk.x, column.chunk.z), blob);
         column.chunk.modified = false;
     }
 
@@ -562,7 +638,7 @@ impl World {
         let time = self.total_time;
         for column in self.columns.values_mut() {
             if column.chunk.modified {
-                Self::save_column(&mut self.io, column, time);
+                Self::save_column(&mut self.io, &self.ticks, column, time);
             }
         }
     }
@@ -583,7 +659,7 @@ impl World {
             if let Some(mut column) = self.columns.remove(&pos)
                 && column.chunk.modified
             {
-                Self::save_column(&mut self.io, &mut column, time);
+                Self::save_column(&mut self.io, &self.ticks, &mut column, time);
             }
         }
     }
@@ -644,6 +720,40 @@ mod tests {
             mc_core::java_date::now_millis(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn water_flows_and_pending_ticks_survive_a_restart() {
+        let dir = temp_dir();
+        let mut world = world(&dir);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                wait_ready(&mut world, (x, z));
+            }
+        }
+        // Flowing water on the grass (surface y = 4).
+        assert!(world.edit(|w| w.set_block(8, 4, 8, 8, 0)));
+        for _ in 0..60 {
+            world.tick_time();
+            world.tick_updates();
+        }
+        let block = |w: &World, x: i32, z: i32| {
+            w.chunk((0, 0)).unwrap().block_id(x as usize, 4, z as usize)
+        };
+        assert_eq!(block(&world, 8, 8), 9, "the source settled to still water");
+        assert_eq!(block(&world, 15, 8), 9, "spread 7 blocks");
+        assert_eq!(block(&world, 8, 1), 9);
+        assert!(world.ticks.is_empty(), "everything settled");
+        // Saved while a flow is still pending: the tick is in TileTicks.
+        world.edit(|w| w.set_block(3, 4, 3, 8, 0));
+        assert_eq!(world.ticks.len(), 1);
+        world.flush();
+        drop(world);
+        let mut world = self::world(&dir);
+        world.total_time = 60;
+        wait_ready(&mut world, (0, 0));
+        assert_eq!(world.ticks.len(), 1, "restored from TileTicks");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

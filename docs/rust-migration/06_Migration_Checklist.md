@@ -259,8 +259,16 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
     - **Data:** the stairs' model blocks, `isFullBlock` of slabs and the `ItemSlab` parameters are extracted by `McWorldBlocks` / `McWorldItems`.
     - **Bounds:** for slabs, fences and panes, `getCollisionBoundingBoxFromPool` uses the class's default bounds. Vanilla uses whatever bounds the shared block instance was last left with by `setBlockBoundsBasedOnState`, which depends on earlier collision checks.
     - **Golems:** a pumpkin that would complete a snow or iron golem is refused, because golems are not ported.
+- [x] Scheduled block updates and liquids: `mc-world::tick::TickList` (`NextTickListEntry` `TreeSet` order, `HashSet` dedup with the redstone pairs as one block, the global entry-id counter incl. failed schedules, 1000 per tick, the `ArrayList` run order, re-scheduling for unloaded chunks), `TileTicks` save (entries within 2 blocks of the chunk, kept in the list) and load (`func_147446_b`), `notifyBlocksOfNeighborChange` dispatch, `onBlockAdded`, `setBlock` flags 1/2, `World.rand` in edits; `BlockLiquid` / `BlockDynamicLiquid` / `BlockStaticLiquid` (flow with the 4-step path search, sources, falling, settling, `setNotStationary`, lava hardening into obsidian/cobblestone/stone with the fizz sound)
+  - *Notes:*
+    - **Golden:** `McWorldLightGolden`'s `TestWorld` carries `WorldServer`'s tick-list code. It runs about 580 ticks of water and lava (seeded `World.rand`: lava's random speed-up and the fizz pitch), including a removed source, a hole and still water woken by a neighbour. All 20 snapshots match.
+    - **Deferred ticks:** a scheduled update whose block, or any block within its reach (2 for liquids), needs behaviour that is not ported is not run. It is scheduled again after the block's tick rate, so liquids wait at torches, plants, redstone and similar blocks.
+    - **Not ported here:**
+      - items washed away by water vanish (no item entities);
+      - still lava's fire spreading needs random ticks;
+      - `scheduledUpdatesAreImmediate` (world generation) is not used.
 - [ ] Port the remaining block behaviours behind `edit::Unsupported` (torches, doors, ladders, trapdoors, liquids, falling blocks, plants, snow, redstone, tile-entity blocks, `onBlockActivated` of the rest), lifting the refusals one block class at a time; many need scheduled ticks and dropped items first
-- [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), `NextTickListEntry`, `3` random ticks/section, `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
+- [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), `3` random ticks/section, `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
 - [ ] Pass `GenLayer` and `Bootstrap` golden tests
 
 ### Stage B6: `mc-server` (Full — `[[04_Modules/Server_Runtime_and_Modding]]`)

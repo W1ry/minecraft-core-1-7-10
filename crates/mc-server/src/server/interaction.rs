@@ -481,6 +481,20 @@ impl Server {
         }
     }
 
+    /// `WorldManager.playSound`: the sounds block edits played, to the
+    /// players within `16` blocks (`16 * volume` for loud sounds).
+    pub(super) fn send_world_sounds(&mut self) {
+        for s in self.world.take_sounds() {
+            let packet = SoundEffect::new(s.name, s.pos.0, s.pos.1, s.pos.2, s.volume, s.pitch);
+            let range = if s.volume > 1.0 {
+                f64::from(16.0 * s.volume)
+            } else {
+                16.0
+            };
+            self.send_to_all_near(None, s.pos, range, &packet);
+        }
+    }
+
     /// `PlayerManager.updatePlayerInstances`: each flagged chunk's packet to
     /// the players that already have the chunk.
     pub(super) fn send_block_updates(&mut self) {

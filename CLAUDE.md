@@ -68,12 +68,13 @@ Done:
 - Lighting.
 - Block and item registries and the player inventory.
 - Creative breaking and placing of plain blocks, plus the first block behaviours: logs, hay, quartz, leaves, stairs, slabs (incl. double), pumpkins, fences, panes.
+- Scheduled block updates (`TileTicks` saved) and liquids: water and lava flow and harden like vanilla.
 - Player visibility: entity tracker, `DataWatcher`, spawn/move/look/metadata/attribute/equipment/animation packets.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
 Take the remaining work in this order, highest visible gameplay value first. Each one is split into checklist-sized steps:
-1. **Core block behaviours** — the framework and the orientation-only blocks are done; next come scheduled ticks and dropped items, then torches, doors, ladders, liquids, falling blocks and plants, lifting `edit::Unsupported` refusals one block class at a time.
+1. **Core block behaviours** — the framework, the orientation-only blocks, scheduled ticks and liquids are done; next come dropped items (`EntityItem`), then torches, doors, ladders, falling blocks and plants, lifting `edit::Unsupported` refusals one block class at a time.
 2. **Survival** — digging with hardness and tools, `S25` break progress, `EntityItem` drops and pickup, health/damage/food, death and respawn, experience.
 3. **Crafting & containers** — `CraftingManager`, `FurnaceRecipes`, `C0E`/`C0D`/`C0F` window handling, tile-entity containers (chest, furnace, workbench).
 4. **World generation** — biomes, `GenLayer`, `ChunkProviderGenerate`, caves, ores, structures, population; then Nether/End and portals.
@@ -172,7 +173,8 @@ Expected to work:
 
 Expected limitations (not bugs at the current stage):
 - Torches, flowers, doors, ladders, chests, water and lava pop back after placing.
-- Edits next to sand, gravel or water are refused.
+- Edits next to sand, gravel, torches or plants are refused; water and lava wait at such blocks instead of flowing past them.
+- Water and lava cannot be placed yet (buckets are not ported); they flow in worlds that already contain them.
 - Damage, death and knockback between players do nothing.
 - Items dropped with Q vanish.
 - Survival digging does not break blocks.
