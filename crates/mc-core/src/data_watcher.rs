@@ -150,6 +150,24 @@ impl DataWatcher {
         }
     }
 
+    /// `setObjectWatched(id)`: the object goes out with the next
+    /// `getChanged` whatever its value.
+    pub fn set_watched(&mut self, id: u8) {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.entry.id == id) {
+            slot.watched = true;
+            self.object_changed = true;
+        }
+    }
+
+    /// Replaces the value of `id` without marking anything: the value a
+    /// Java watcher holds by reference changed in place (a watched item
+    /// stack whose size the owner changed).
+    pub fn set_silently(&mut self, id: u8, value: WatchedValue) {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.entry.id == id) {
+            slot.entry.value = value;
+        }
+    }
+
     /// `hasObjectChanged()`.
     #[must_use]
     pub fn has_changed(&self) -> bool {

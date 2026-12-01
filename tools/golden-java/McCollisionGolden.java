@@ -33,6 +33,7 @@ import net.minecraft.world.storage.SaveHandlerMP;
 public class McCollisionGolden {
     static final StringBuilder blocks = new StringBuilder();
     static final StringBuilder queries = new StringBuilder();
+    static final StringBuilder fullCubes = new StringBuilder();
     static int blockCount = 0, queryCount = 0;
 
     static class Provider implements IChunkProvider {
@@ -112,6 +113,9 @@ public class McCollisionGolden {
     static void queryCell(int x, int y, int z) {
         query(x - 0.25, y - 0.25, z - 0.25, x + 1.25, y + 1.75, z + 1.25);
         query(x + 0.3, y + 0.3, z + 0.3, x + 0.7, y + 1.6, z + 0.7);
+        // isBlockFullCube right after the cell's own collision boxes.
+        fullCubes.append("    (").append(x).append(", ").append(y).append(", ").append(z).append(", ")
+            .append(world.isBlockFullCube(x, y, z)).append("),\n");
     }
 
     public static void main(String[] args) throws Exception {
@@ -173,7 +177,9 @@ public class McCollisionGolden {
         out.append("/// Raw block writes: (x, y, z, id, metadata).\n");
         out.append("pub const BLOCKS: &[(i32, i32, i32, u16, u8)] = &[\n").append(blocks).append("];\n\n");
         out.append("/// Query box (f64 bits), number of boxes found, FNV-1a hash of their bits.\n");
-        out.append("pub const QUERIES: &[([u64; 6], usize, u64)] = &[\n").append(queries).append("];\n");
+        out.append("pub const QUERIES: &[([u64; 6], usize, u64)] = &[\n").append(queries).append("];\n\n");
+        out.append("/// World.isBlockFullCube after each cell's queries.\n");
+        out.append("pub const FULL_CUBES: &[(i32, i32, i32, bool)] = &[\n").append(fullCubes).append("];\n");
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
         System.out.println("wrote " + args[0] + " (" + blockCount + " blocks, " + queryCount + " queries)");
     }

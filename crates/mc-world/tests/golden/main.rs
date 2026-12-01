@@ -8,6 +8,10 @@ mod vectors;
 #[rustfmt::skip]
 mod collision_vectors;
 mod collision;
+#[rustfmt::skip]
+#[allow(clippy::type_complexity)]
+mod entity_item_vectors;
+mod entity_item;
 
 use std::collections::HashMap;
 

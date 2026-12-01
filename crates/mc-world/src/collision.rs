@@ -21,7 +21,10 @@ pub enum CollisionShape {
     Bounds,
     /// No collision (`getCollisionBoundingBoxFromPool` returns null).
     Empty,
-    /// A full cube whatever the bounds (`BlockFarmland`, `BlockPistonBase`).
+    /// No collision boxes, but a collision box from the bounds
+    /// (`BlockEndPortal`'s empty `addCollisionBoxesToList`).
+    NoBoxes,
+    /// A full cube whatever the bounds (`BlockFarmland`).
     FullCube,
     /// `BlockCactus`.
     Cactus,
@@ -108,8 +111,8 @@ impl CollisionShape {
             | "BlockPortal"
             | "BlockVine"
             | "BlockTripWire"
-            | "BlockTripWireHook"
-            | "BlockEndPortal" => Self::Empty,
+            | "BlockTripWireHook" => Self::Empty,
+            "BlockEndPortal" => Self::NoBoxes,
             // A moving piston's box comes from its tile entity; tile
             // entities are not modelled, so it has none (as vanilla without
             // the tile entity).
@@ -405,7 +408,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let meta = self.block_metadata(x, y, z);
         let f = |b: Bounds| at(x, y, z, widen(b));
         match fast.shape {
-            CollisionShape::Empty => {}
+            CollisionShape::Empty | CollisionShape::NoBoxes => {}
             CollisionShape::Bounds => push(out, mask, at(x, y, z, table())),
             CollisionShape::LilyPad => {
                 if !boat {
@@ -754,6 +757,66 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 for b in pair {
                     push(out, mask, f(b));
                 }
+            }
+        }
+    }
+
+    /// `World.isBlockFullCube(x, y, z)`: the block's
+    /// `getCollisionBoundingBoxFromPool` has an average edge of at least 1.
+    ///
+    /// Classes that do not override it return whatever bounds the shared
+    /// block instance holds; here those are the bounds its own
+    /// `addCollisionBoxesToList` leaves behind (stairs, hoppers, cauldrons
+    /// and piston heads end on a full cube, brewing stands and end portal
+    /// frames on their item shape, fences on their own connections), which
+    /// is the state after the collision checks entities run first.
+    #[must_use]
+    pub fn is_block_full_cube(&self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.block_or_air(x, y, z);
+        let full = |b: Bounds| at(x, y, z, widen(b)).average_edge_length() >= 1.0;
+        match self.blocks.fast(id).shape {
+            CollisionShape::Empty | CollisionShape::Pane => false,
+            CollisionShape::NoBoxes => {
+                let table = self.blocks.def(id).map_or([0.0; 6], |d| d.info.bounds);
+                at(x, y, z, table).average_edge_length() >= 1.0
+            }
+            CollisionShape::FullCube
+            | CollisionShape::Stairs
+            | CollisionShape::Hopper
+            | CollisionShape::Cauldron
+            | CollisionShape::PistonExtension => full([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            CollisionShape::BrewingStand => full([0.0, 0.0, 0.0, 1.0, 0.125, 1.0]),
+            CollisionShape::EndPortalFrame => full([0.0, 0.0, 0.0, 1.0, 0.8125, 1.0]),
+            CollisionShape::Fence => {
+                let n = self.fence_connects(id, x, y, z - 1);
+                let s = self.fence_connects(id, x, y, z + 1);
+                let w = self.fence_connects(id, x - 1, y, z);
+                let e = self.fence_connects(id, x + 1, y, z);
+                let pick = |c: bool, v: f32, o: f32| if c { v } else { o };
+                full([
+                    pick(w, 0.0, 0.375),
+                    0.0,
+                    pick(n, 0.0, 0.375),
+                    pick(e, 1.0, 0.625),
+                    1.0,
+                    pick(s, 1.0, 0.625),
+                ])
+            }
+            // The rest build their one box from the collision box itself.
+            _ => {
+                let mask = AxisAlignedBB::new(
+                    f64::from(x) - 1.0,
+                    f64::from(y) - 1.0,
+                    f64::from(z) - 1.0,
+                    f64::from(x) + 2.0,
+                    f64::from(y) + 2.0,
+                    f64::from(z) + 2.0,
+                );
+                let mut boxes = Vec::with_capacity(1);
+                self.add_collision_boxes(x, y, z, &mask, false, &mut boxes);
+                boxes
+                    .first()
+                    .is_some_and(|b| b.average_edge_length() >= 1.0)
             }
         }
     }

@@ -1,0 +1,270 @@
+//! The world's entities: `World.loadedEntityList` (tick order) and each
+//! chunk's sixteen `entityLists` (query order), with
+//! `World.updateEntities` / `updateEntityWithOptionalForce`,
+//! `spawnEntityInWorld` and `selectEntitiesWithinAABB`.
+
+use mc_core::math::{AxisAlignedBB, floor_double};
+use rustc_hash::FxHashMap;
+
+use super::item::EntityItem;
+use crate::item::ItemRegistry;
+use crate::light::{ChunkMap, Lighting};
+
+/// Something the tracker has to know about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityEvent {
+    /// `onEntityAdded`.
+    Added(i32),
+    /// `onEntityRemoved`.
+    Removed(i32),
+}
+
+/// The entities of one world.
+#[derive(Debug, Default)]
+pub struct EntityList {
+    /// `loadedEntityList`, in tick order.
+    loaded: Vec<i32>,
+    items: FxHashMap<i32, EntityItem>,
+    /// Each loaded chunk's `entityLists`.
+    chunks: FxHashMap<(i32, i32), [Vec<i32>; 16]>,
+    events: Vec<EntityEvent>,
+}
+
+fn list_index(y: f64) -> i32 {
+    floor_double(y / 16.0).clamp(0, 15)
+}
+
+impl EntityList {
+    /// An empty list.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The entity `id`.
+    #[must_use]
+    pub fn get(&self, id: i32) -> Option<&EntityItem> {
+        self.items.get(&id)
+    }
+
+    /// The entity `id`, mutably.
+    pub fn get_mut(&mut self, id: i32) -> Option<&mut EntityItem> {
+        self.items.get_mut(&id)
+    }
+
+    /// Ids in `loadedEntityList` order.
+    #[must_use]
+    pub fn ids(&self) -> &[i32] {
+        &self.loaded
+    }
+
+    /// Number of loaded entities.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.loaded.len()
+    }
+
+    /// No entity is loaded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.loaded.is_empty()
+    }
+
+    /// The additions and removals since the last call.
+    pub fn take_events(&mut self) -> Vec<EntityEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// `Chunk.addEntity`: into the chunk's list for the entity's height.
+    fn add_to_chunk(&mut self, cx: i32, cz: i32, e: &mut EntityItem) {
+        let i = list_index(e.base.pos[1]);
+        e.base.added_to_chunk = true;
+        e.base.chunk_coord = (cx, i, cz);
+        self.chunks.entry((cx, cz)).or_default()[i as usize].push(e.base.id);
+    }
+
+    /// `Chunk.removeEntityAtIndex`.
+    fn remove_from_chunk(&mut self, cx: i32, cz: i32, index: i32, id: i32) {
+        if let Some(lists) = self.chunks.get_mut(&(cx, cz)) {
+            let list = &mut lists[index.clamp(0, 15) as usize];
+            if let Some(p) = list.iter().position(|&x| x == id) {
+                list.remove(p);
+            }
+        }
+    }
+
+    /// `World.spawnEntityInWorld` for a non-player entity: refused when its
+    /// chunk is not loaded.
+    pub fn spawn<M: ChunkMap + ?Sized>(&mut self, w: &Lighting<'_, M>, mut e: EntityItem) -> bool {
+        let cx = floor_double(e.base.pos[0] / 16.0);
+        let cz = floor_double(e.base.pos[2] / 16.0);
+        if w.chunks.chunk(cx, cz).is_none() {
+            return false;
+        }
+        self.add_to_chunk(cx, cz, &mut e);
+        let id = e.base.id;
+        self.loaded.push(id);
+        self.items.insert(id, e);
+        self.events.push(EntityEvent::Added(id));
+        true
+    }
+
+    /// `Chunk.onChunkLoad` / `World.addLoadedEntities`: the entities read
+    /// with chunk `(cx, cz)` join it (whatever their position) and the
+    /// world.
+    pub fn load_chunk(&mut self, cx: i32, cz: i32, entities: Vec<EntityItem>) {
+        self.chunks.entry((cx, cz)).or_default();
+        for mut e in entities {
+            self.add_to_chunk(cx, cz, &mut e);
+            let id = e.base.id;
+            self.loaded.push(id);
+            self.items.insert(id, e);
+            self.events.push(EntityEvent::Added(id));
+        }
+    }
+
+    /// The entities chunk `(cx, cz)` saves (`Chunk.entityLists` order).
+    #[must_use]
+    pub fn chunk_entities(&self, cx: i32, cz: i32) -> Vec<&EntityItem> {
+        self.chunks.get(&(cx, cz)).map_or_else(Vec::new, |lists| {
+            lists
+                .iter()
+                .flatten()
+                .filter_map(|id| self.items.get(id))
+                .collect()
+        })
+    }
+
+    /// `Chunk.onChunkUnload` / `World.unloadEntities`: the chunk's
+    /// entities leave the world (the caller saved them first).
+    pub fn unload_chunk(&mut self, cx: i32, cz: i32) {
+        let Some(lists) = self.chunks.remove(&(cx, cz)) else {
+            return;
+        };
+        for id in lists.into_iter().flatten() {
+            if self.items.remove(&id).is_some() {
+                self.loaded.retain(|&x| x != id);
+                self.events.push(EntityEvent::Removed(id));
+            }
+        }
+    }
+
+    /// `selectEntitiesWithinAABB(EntityItem.class, bb)`: chunk by chunk
+    /// (x, then z) within two blocks, then list by list, in insertion
+    /// order.
+    #[must_use]
+    pub fn items_within(&self, bb: &AxisAlignedBB) -> Vec<i32> {
+        let mut out = Vec::new();
+        let (x0, x1) = (
+            floor_double((bb.min_x - 2.0) / 16.0),
+            floor_double((bb.max_x + 2.0) / 16.0),
+        );
+        let (z0, z1) = (
+            floor_double((bb.min_z - 2.0) / 16.0),
+            floor_double((bb.max_z + 2.0) / 16.0),
+        );
+        let y0 = floor_double((bb.min_y - 2.0) / 16.0).clamp(0, 15) as usize;
+        let y1 = floor_double((bb.max_y + 2.0) / 16.0).clamp(0, 15) as usize;
+        for cx in x0..=x1 {
+            for cz in z0..=z1 {
+                let Some(lists) = self.chunks.get(&(cx, cz)) else {
+                    continue;
+                };
+                for list in &lists[y0..=y1] {
+                    for &id in list {
+                        if self
+                            .items
+                            .get(&id)
+                            .is_some_and(|e| e.base.bb.intersects_with(bb))
+                        {
+                            out.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `World.updateEntities` (the regular entities): ticks each loaded
+    /// entity in order, moves it between chunk lists, and drops the dead.
+    pub fn update<M: ChunkMap + ?Sized>(&mut self, w: &mut Lighting<'_, M>, items: &ItemRegistry) {
+        let mut i = 0;
+        while i < self.loaded.len() {
+            let id = self.loaded[i];
+            let Some(mut e) = self.items.remove(&id) else {
+                self.loaded.remove(i);
+                continue;
+            };
+            if !e.base.dead {
+                self.update_entity(w, items, &mut e);
+            }
+            if e.base.dead {
+                let (cx, cy, cz) = e.base.chunk_coord;
+                if e.base.added_to_chunk && w.chunks.chunk(cx, cz).is_some() {
+                    self.remove_from_chunk(cx, cz, cy, id);
+                }
+                self.loaded.remove(i);
+                self.events.push(EntityEvent::Removed(id));
+                continue;
+            }
+            self.items.insert(id, e);
+            i += 1;
+        }
+    }
+
+    /// `updateEntityWithOptionalForce(entity, true)`.
+    fn update_entity<M: ChunkMap + ?Sized>(
+        &mut self,
+        w: &mut Lighting<'_, M>,
+        items: &ItemRegistry,
+        e: &mut EntityItem,
+    ) {
+        let bx = floor_double(e.base.pos[0]);
+        let bz = floor_double(e.base.pos[2]);
+        if !w.check_chunks_exist(bx - 32, 0, bz - 32, bx + 32, 0, bz + 32) {
+            return;
+        }
+        e.base.last_tick_pos = e.base.pos;
+        e.base.prev_yaw = e.base.yaw;
+        e.base.prev_pitch = e.base.pitch;
+        if e.base.added_to_chunk {
+            e.base.ticks_existed += 1;
+            if e.update_before_merge(w) {
+                // searchForOtherItemsNearby.
+                let near = self.items_within(&e.base.bb.expand(0.5, 0.0, 0.5));
+                for other in near {
+                    if let Some(o) = self.items.get_mut(&other) {
+                        e.combine(o, items);
+                    }
+                }
+            }
+            e.update_after_merge(w);
+        }
+        for k in 0..3 {
+            if !e.base.pos[k].is_finite() {
+                e.base.pos[k] = e.base.last_tick_pos[k];
+            }
+        }
+        if !e.base.pitch.is_finite() {
+            e.base.pitch = e.base.prev_pitch;
+        }
+        if !e.base.yaw.is_finite() {
+            e.base.yaw = e.base.prev_yaw;
+        }
+        let cx = floor_double(e.base.pos[0] / 16.0);
+        let cy = floor_double(e.base.pos[1] / 16.0);
+        let cz = floor_double(e.base.pos[2] / 16.0);
+        let (ox, oy, oz) = e.base.chunk_coord;
+        if !e.base.added_to_chunk || ox != cx || oy != cy || oz != cz {
+            if e.base.added_to_chunk && w.chunks.chunk(ox, oz).is_some() {
+                self.remove_from_chunk(ox, oz, oy, e.base.id);
+            }
+            if w.chunks.chunk(cx, cz).is_some() {
+                self.add_to_chunk(cx, cz, e);
+            } else {
+                e.base.added_to_chunk = false;
+            }
+        }
+    }
+}

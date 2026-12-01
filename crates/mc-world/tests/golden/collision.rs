@@ -8,7 +8,7 @@ use mc_world::block::lookup::RegistryLookup;
 use mc_world::{BlockRegistry, Chunk, LightQueue, Lighting};
 
 use super::Chunks;
-use super::collision_vectors::{BLOCKS, QUERIES};
+use super::collision_vectors::{BLOCKS, FULL_CUBES, QUERIES};
 
 fn hash(boxes: &[AxisAlignedBB]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -65,6 +65,11 @@ fn colliding_bounding_boxes_match_vanilla() {
             ));
         }
     }
+    let wrong: Vec<_> = FULL_CUBES
+        .iter()
+        .filter(|&&(x, y, z, full)| view.is_block_full_cube(x, y, z) != full)
+        .collect();
+    assert!(wrong.is_empty(), "isBlockFullCube differs at {wrong:?}");
     assert!(
         failures.is_empty(),
         "{} of {} queries differ:\n{}",
