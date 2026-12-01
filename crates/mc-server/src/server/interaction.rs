@@ -410,7 +410,7 @@ impl Server {
         let data = change.block_id + (i32::from(change.metadata) << 12);
         self.play_aux_sfx(Some(index), 2001, x, y, z, data);
         // check_harvest passed above, so this cannot be refused.
-        let _ = self.world.edit(|w| w.harvest_block(x, y, z));
+        let _ = self.world.edit(|w| w.harvest_block(x, y, z, true));
         self.send_block(index, x, y, z);
     }
 
@@ -522,7 +522,9 @@ impl Server {
                 .is_some_and(|d| d.info.overrides("onBlockActivated"));
             match blocks.behavior(clicked).cloned() {
                 Some(b) if b.ports("onBlockActivated") => {
-                    if self.world.edit(|w| b.on_block_activated(w, x, y, z)) {
+                    // Its effects go out after the packet, without this player.
+                    let used = self.world.edit(|w| b.on_block_activated(w, x, y, z));
+                    if used {
                         return;
                     }
                 }
@@ -592,6 +594,17 @@ impl Server {
         }
         if !creative && let Ok(slot) = usize::try_from(self.players[index].inventory.current_item) {
             self.players[index].inventory.set(slot, Some(stack));
+        }
+    }
+
+    /// `WorldManager.playAuxSFX`: the effects edits played, to the players
+    /// within 64 blocks; `actor` (the player the edit ran for) is left out
+    /// of the effects played on its behalf.
+    pub(super) fn send_world_effects(&mut self, actor: Option<usize>) {
+        for e in self.world.take_effects() {
+            let except = if e.by_player { actor } else { None };
+            let (x, y, z) = e.pos;
+            self.play_aux_sfx(except, e.effect_id, x, y, z, e.data);
         }
     }
 

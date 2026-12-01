@@ -63,6 +63,9 @@ pub trait BlockWorld {
     fn drop_item(&mut self, x: f64, y: f64, z: f64, stack: crate::item::ItemStack);
     /// The `doTileDrops` game rule.
     fn tile_drops(&self) -> bool;
+    /// `playAuxSFXAtEntity(player, id, x, y, z, data)` (`by_player`: the
+    /// acting player, who is not sent it; otherwise `null`).
+    fn play_aux_sfx(&mut self, by_player: bool, effect_id: i32, x: i32, y: i32, z: i32, data: i32);
 }
 
 /// The entity placing a block (`EntityLivingBase` in `onBlockPlacedBy`).
@@ -257,6 +260,27 @@ pub trait BlockBehavior: Send + Sync + Debug {
     fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
         let _ = (w, x, y, z);
         false
+    }
+
+    /// `onBlockHarvested(metadata, player)` before a player removes it.
+    fn on_block_harvested(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        creative: bool,
+    ) {
+        let _ = (w, x, y, z, metadata, creative);
+    }
+
+    /// Why this block's reaction to a neighbour change cannot run here yet
+    /// (`None` = it can), for reactions that depend on parts of the world
+    /// that are not ported (redstone power).
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let _ = (w, x, y, z);
+        None
     }
 
     /// `onBlockAdded`, after the block was set.
@@ -759,6 +783,182 @@ impl BlockBehavior for Ladder {
     }
 }
 
+/// `BlockDoor`: two halves (bit 8 marks the upper one; the lower one holds
+/// the facing (0..3) and open (4) bits, the upper one the hinge bit 1).
+///
+/// A door also opens and closes with redstone power
+/// (`isBlockIndirectlyGettingPowered`). Redstone is not ported, so a door
+/// with a power source within three blocks refuses to react
+/// ([`BlockBehavior::refuse_reaction`]); without one it is unpowered.
+#[derive(Debug)]
+struct Door {
+    id: u16,
+    iron: bool,
+    item: Option<u16>,
+}
+
+impl Door {
+    /// `func_150014_a(world, x, y, z, open)`: opens or closes (the lower
+    /// half stores it) with the door sound for everyone.
+    fn set_open(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, open: bool) {
+        let full = full_door_metadata(w, x, y, z);
+        if (full & 4 != 0) == open {
+            return;
+        }
+        let meta = (full & 7) ^ 4;
+        if full & 8 == 0 {
+            w.set_metadata_with_notify(x, y, z, meta, 2);
+        } else {
+            w.set_metadata_with_notify(x, y - 1, z, meta, 2);
+        }
+        w.play_aux_sfx(false, 1003, x, y, z, 0);
+    }
+}
+
+/// `BlockDoor.getFullMetadata`: the lower half's bits, 8 for the upper
+/// half, 16 for the hinge.
+fn full_door_metadata(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> i32 {
+    let meta = i32::from(w.metadata(x, y, z));
+    let upper = meta & 8 != 0;
+    let (lower, top) = if upper {
+        (i32::from(w.metadata(x, y - 1, z)), meta)
+    } else {
+        (meta, i32::from(w.metadata(x, y + 1, z)))
+    };
+    (lower & 7) | if upper { 8 } else { 0 } | if top & 1 != 0 { 16 } else { 0 }
+}
+
+impl BlockBehavior for Door {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "getItemDropped"
+                | "canPlaceBlockAt"
+                | "onBlockActivated"
+                | "onBlockClicked"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+                | "onBlockHarvested"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        2
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let lower = if w.metadata(x, y, z) & 8 != 0 {
+            y - 1
+        } else {
+            y
+        };
+        for dx in -3..=3 {
+            for dy in -3..=4 {
+                for dz in -3..=3 {
+                    let id = w.block(x + dx, lower + dy, z + dz);
+                    if w.blocks().def(id).is_some_and(|d| d.info.can_provide_power) {
+                        return Some("redstone power near a door");
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        y < 255
+            && has_solid_top_surface(w, x, y - 1, z)
+            && default_can_place(w, x, y, z)
+            && default_can_place(w, x, y + 1, z)
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.iron {
+            return true;
+        }
+        let full = full_door_metadata(w, x, y, z);
+        let meta = (full & 7) ^ 4;
+        if full & 8 == 0 {
+            w.set_metadata_with_notify(x, y, z, meta, 2);
+        } else {
+            w.set_metadata_with_notify(x, y - 1, z, meta, 2);
+        }
+        w.play_aux_sfx(true, 1003, x, y, z, 0);
+        true
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        neighbor: u16,
+    ) {
+        let meta = w.metadata(x, y, z);
+        if meta & 8 == 0 {
+            let mut broken = false;
+            if w.block(x, y + 1, z) != self.id {
+                set_block_to_air(w, x, y, z);
+                broken = true;
+            }
+            if !has_solid_top_surface(w, x, y - 1, z) {
+                set_block_to_air(w, x, y, z);
+                broken = true;
+                if w.block(x, y + 1, z) == self.id {
+                    set_block_to_air(w, x, y + 1, z);
+                }
+            }
+            if broken {
+                drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            } else {
+                // isBlockIndirectlyGettingPowered at either half: no power
+                // source is near (refuse_reaction), so it is false.
+                let powered = false;
+                let neighbor_powers = w
+                    .blocks()
+                    .def(neighbor)
+                    .is_some_and(|d| d.info.can_provide_power);
+                if (powered || neighbor_powers) && neighbor != self.id {
+                    self.set_open(w, x, y, z, powered);
+                }
+            }
+        } else {
+            if w.block(x, y - 1, z) != self.id {
+                set_block_to_air(w, x, y, z);
+            }
+            if neighbor != self.id {
+                self.on_neighbor_block_change(w, x, y - 1, z, neighbor);
+            }
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        if metadata & 8 != 0 { None } else { self.item }
+    }
+
+    fn on_block_harvested(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        creative: bool,
+    ) {
+        if creative && metadata & 8 != 0 && w.block(x, y - 1, z) == self.id {
+            set_block_to_air(w, x, y - 1, z);
+        }
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -782,6 +982,16 @@ pub(crate) fn vanilla_behavior(
         "BlockPumpkin" => Arc::new(Pumpkin),
         "BlockTorch" => Arc::new(Torch { id }),
         "BlockLadder" => Arc::new(Ladder { id }),
+        "BlockDoor" => {
+            let iron = blocks.def(id)?.material.name == "iron";
+            // getItemDropped: Items.wooden_door / Items.iron_door.
+            let item = match blocks.def(id)?.info.name {
+                "minecraft:wooden_door" => Some(324),
+                "minecraft:iron_door" => Some(330),
+                _ => None,
+            };
+            Arc::new(Door { id, iron, item })
+        }
         "BlockFence" => Arc::new(Fence),
         "BlockPane" | "BlockStainedGlassPane" => Arc::new(Pane),
         "BlockDynamicLiquid" | "BlockStaticLiquid" => {

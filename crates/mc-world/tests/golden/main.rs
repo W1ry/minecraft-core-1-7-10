@@ -19,8 +19,8 @@ use mc_core::JavaRandom;
 use mc_core::math::AxisAlignedBB;
 use mc_world::block::behavior::Placer;
 use mc_world::block::lookup::RegistryLookup;
+use mc_world::edit::{AuxEffect, Scheduled, TickRun};
 use mc_world::edit::{PlaceOutcome, User};
-use mc_world::edit::{Scheduled, TickRun};
 use mc_world::tick::TickList;
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, LightType, Lighting};
 use mc_world::{ItemRegistry, ItemStack};
@@ -106,10 +106,22 @@ fn lighting_matches_vanilla() {
     // dropped them) and what the port dropped, compared at the end.
     let mut expected_drops = Vec::new();
     let mut drops = Vec::new();
+    // playAuxSFX calls, the same way.
+    let mut expected_effects = Vec::new();
+    let mut effects = Vec::new();
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
         if name == "seed" {
             rand.set_seed(i64::from(a[0]));
+            continue;
+        }
+        if name == "aux" {
+            expected_effects.push(AuxEffect {
+                by_player: a[5] == 1,
+                effect_id: a[0],
+                pos: (a[1], a[2], a[3]),
+                data: a[4],
+            });
             continue;
         }
         if name == "drop" {
@@ -199,8 +211,16 @@ fn lighting_matches_vanilla() {
                     "step {step}: {name} {a:?}"
                 );
             }
+            "activate" => {
+                let id = light.block_id(a[0], a[1], a[2]);
+                let used = blocks
+                    .behavior(id)
+                    .cloned()
+                    .is_some_and(|b| b.on_block_activated(&mut light, a[0], a[1], a[2]));
+                assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
+            }
             "harvest" => assert_eq!(
-                light.harvest_block(a[0], a[1], a[2]),
+                light.harvest_block(a[0], a[1], a[2], a[4] == 1),
                 Ok(a[3] == 1),
                 "step {step}: {name} {a:?}"
             ),
@@ -221,6 +241,7 @@ fn lighting_matches_vanilla() {
                         }
                         let schedules = std::mem::take(&mut view.schedules);
                         drops.append(&mut view.drops);
+                        effects.append(&mut view.effects);
                         drop(view);
                         apply(&mut ticks, &chunks, &blocks, schedules, now);
                     }
@@ -275,6 +296,7 @@ fn lighting_matches_vanilla() {
         }
         let schedules = std::mem::take(&mut light.schedules);
         drops.append(&mut light.drops);
+        effects.append(&mut light.effects);
         drop(light);
         apply(&mut ticks, &chunks, &blocks, schedules, now);
     }
@@ -282,6 +304,7 @@ fn lighting_matches_vanilla() {
     // Every drop spawns with the 10-tick pickup delay of dropBlockAsItem.
     let got: Vec<_> = drops.into_iter().map(|d| (d.pos, d.stack, 10)).collect();
     assert_eq!(got, expected_drops, "block drops");
+    assert_eq!(effects, expected_effects, "aux effects");
 }
 
 /// Adds the recorded `scheduleBlockUpdate` calls to the tick list (the

@@ -170,6 +170,8 @@ pub struct World {
     pub do_daylight_cycle: bool,
     /// The `doTileDrops` game rule.
     pub tile_drops: bool,
+    /// `playAuxSFXAtEntity` calls of edits, for the server to send.
+    effects: Vec<mc_world::edit::AuxEffect>,
     /// World spawn point (`SpawnX/Y/Z`).
     pub spawn: (i32, i32, i32),
 }
@@ -212,6 +214,7 @@ struct Recorded {
     schedules: Vec<mc_world::edit::Scheduled>,
     sounds: Vec<WorldSound>,
     drops: Vec<mc_world::edit::BlockDrop>,
+    effects: Vec<mc_world::edit::AuxEffect>,
 }
 
 impl Recorded {
@@ -221,6 +224,7 @@ impl Recorded {
             schedules: std::mem::take(&mut view.schedules),
             sounds: std::mem::take(&mut view.sounds),
             drops: std::mem::take(&mut view.drops),
+            effects: std::mem::take(&mut view.effects),
         }
     }
 }
@@ -253,6 +257,7 @@ impl World {
             world_time: 0,
             do_daylight_cycle: true,
             tile_drops: true,
+            effects: Vec::new(),
             spawn: (0, 4, 0),
         }
     }
@@ -459,7 +464,9 @@ impl World {
             schedules,
             sounds,
             drops,
+            effects,
         } = recorded;
+        self.effects.extend(effects);
         for d in drops {
             let mut item = self.new_item(d.pos.0, d.pos.1, d.pos.2, d.stack);
             item.pickup_delay = 10;
@@ -518,6 +525,11 @@ impl World {
                 TickRun::Ran | TickRun::Skipped => {}
             }
         }
+    }
+
+    /// The aux effects (`S28`) played since the last call.
+    pub fn take_effects(&mut self) -> Vec<mc_world::edit::AuxEffect> {
+        std::mem::take(&mut self.effects)
     }
 
     /// The sounds played since the last call.

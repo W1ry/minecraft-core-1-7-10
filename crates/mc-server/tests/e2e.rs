@@ -1521,3 +1521,104 @@ async fn a_torch_drops_when_its_block_is_broken() {
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_door_is_placed_and_opened() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-door-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    walk_east(&mut alex, &alex_spawn, 0).await;
+
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let lower = (ground.0, 4, ground.2);
+    let upper = (ground.0, 5, ground.2);
+    wait_for_chunk(&mut alex, (lower.0 >> 4, lower.2 >> 4)).await;
+    let door = ItemStackWire {
+        item_id: 324,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(door.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(door),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    // walk_east faced the player east (yaw 90): facing 2, hinge bit clear.
+    let placed = block_change_at(&mut steve, lower).await;
+    assert_eq!((placed.block_id, placed.metadata), (64, 2));
+    // Both halves changed in one chunk: Alex gets them as one S22.
+    let top = next_matching(&mut alex, |p| match p {
+        PlayClientbound::MultiBlockChange(m) => m.records.iter().find_map(|&(pos, state)| {
+            let (x, z, y) = (
+                i32::from(pos >> 12),
+                i32::from((pos >> 8) & 15),
+                i32::from(pos & 255),
+            );
+            ((m.chunk_x * 16 + x, y, m.chunk_z * 16 + z) == upper)
+                .then_some((state >> 4, state & 15))
+        }),
+        PlayClientbound::BlockChange(b) if (b.x, i32::from(b.y), b.z) == upper => {
+            Some((b.block_id as u16, u16::from(b.metadata)))
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(top, (64, 8));
+
+    // Alex opens it with an empty hand: Steve sees the sound effect and
+    // the open lower half.
+    alex.play(serverbound::PlayerBlockPlacement {
+        x: lower.0,
+        y: lower.1 as u8,
+        z: lower.2,
+        direction: 1,
+        stack: None,
+        facing_x: 0.5,
+        facing_y: 0.5,
+        facing_z: 0.5,
+    })
+    .await;
+    next_matching(&mut steve, |p| match p {
+        PlayClientbound::Effect(e) if e.effect_id == 1003 => {
+            assert_eq!((e.x, i32::from(e.y), e.z), lower);
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    loop {
+        let b = block_change_at(&mut steve, lower).await;
+        if b.metadata & 4 != 0 {
+            assert_eq!((b.block_id, b.metadata), (64, 6));
+            break;
+        }
+    }
+    drop((steve, alex));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

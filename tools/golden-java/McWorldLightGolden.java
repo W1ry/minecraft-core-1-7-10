@@ -217,14 +217,27 @@ public class McWorldLightGolden {
         op("use", item, damage, x, y, z, side, hx, hy, hz, bits(yaw), r ? 1 : 0, stack.stackSize);
     }
 
+    /** Block.onBlockActivated by the player (side 1, hit in the middle). */
+    static void activate(int x, int y, int z) {
+        boolean r = world.getBlock(x, y, z).onBlockActivated(world, x, y, z, player, 1, 0.5F, 0.5F, 0.5F);
+        op("activate", x, y, z, r ? 1 : 0);
+    }
+
     /** ItemInWorldManager.removeBlock. */
     static void harvest(int x, int y, int z) {
+        harvest(x, y, z, false);
+    }
+
+    /** ItemInWorldManager.removeBlock by a player in creative or survival mode. */
+    static void harvest(int x, int y, int z, boolean creative) {
+        player.capabilities.isCreativeMode = creative;
         Block b = world.getBlock(x, y, z);
         int meta = world.getBlockMetadata(x, y, z);
         b.onBlockHarvested(world, x, y, z, meta, player);
         boolean r = world.setBlockToAir(x, y, z);
         if (r) b.onBlockDestroyedByPlayer(world, x, y, z, meta);
-        op("harvest", x, y, z, r ? 1 : 0);
+        op("harvest", x, y, z, r ? 1 : 0, creative ? 1 : 0);
+        player.capabilities.isCreativeMode = false;
     }
 
     static void seed(long s) {
@@ -328,6 +341,23 @@ public class McWorldLightGolden {
         queuedChecks.setAccessible(true);
 
         world = new TestWorld();
+        world.addWorldAccess(new net.minecraft.world.IWorldAccess() {
+            public void markBlockForUpdate(int x, int y, int z) {}
+            public void markBlockForRenderUpdate(int x, int y, int z) {}
+            public void markBlockRangeForRenderUpdate(int a, int b, int c, int d, int e, int f) {}
+            public void playSound(String n, double x, double y, double z, float v, float p) {}
+            public void playSoundToNearExcept(EntityPlayer p, String n, double x, double y, double z, float v, float pi) {}
+            public void spawnParticle(String n, double a, double b, double c, double d, double e, double f) {}
+            public void onEntityCreate(Entity e) {}
+            public void onEntityDestroy(Entity e) {}
+            public void playRecord(String n, int x, int y, int z) {}
+            public void broadcastSound(int a, int b, int c, int d, int e) {}
+            public void playAuxSFX(EntityPlayer p, int id, int x, int y, int z, int data) {
+                op("aux", id, x, y, z, data, p != null ? 1 : 0);
+            }
+            public void destroyBlockPartially(int a, int b, int c, int d, int e) {}
+            public void onStaticEntitiesChanged() {}
+        });
         player = new EntityPlayer(world, new com.mojang.authlib.GameProfile(UUID.fromString("069a79f4-44e9-4726-a5be-fca90e38aaf5"), "Notch")) {
             public void addChatMessage(IChatComponent message) {}
             public boolean canCommandSenderUseCommand(int level, String command) { return false; }
@@ -600,6 +630,37 @@ public class McWorldLightGolden {
         use(50, 0, 41, 4, 41, 1, 8, 16, 8, 0.0F);
         setBlock(40, 5, 41, 8, 0);
         ticks(12);
+        snapshot();
+
+        // Doors (chunk (2, 1)): hinges, facings, refusals, opening, breaking.
+        seed(888);
+        fill(34, 5, 18, 34, 6, 18, 1, 0);
+        use(324, 0, 35, 4, 18, 1, 8, 16, 8, 0.0F);
+        use(324, 0, 36, 4, 18, 1, 8, 16, 8, 0.0F);
+        use(330, 0, 38, 4, 18, 1, 8, 16, 8, 90.0F);
+        use(330, 0, 40, 4, 18, 1, 8, 16, 8, 180.0F);
+        use(324, 0, 42, 4, 18, 1, 8, 16, 8, 270.0F);
+        use(324, 0, 44, 4, 18, 2, 8, 8, 0, 0.0F);
+        fill(44, 5, 20, 44, 5, 20, 44, 0);
+        use(324, 0, 44, 5, 20, 1, 8, 16, 8, 0.0F);
+        fill(46, 6, 22, 46, 6, 22, 1, 0);
+        use(324, 0, 46, 4, 22, 1, 8, 16, 8, 0.0F);
+        use(324, 0, 38, 4, 24, 1, 8, 16, 8, -45.0F);
+        fill(40, 5, 26, 40, 6, 26, 1, 0);
+        use(324, 0, 41, 4, 26, 1, 8, 16, 8, 0.0F);
+        snapshot();
+        activate(35, 5, 18);
+        activate(35, 6, 18);
+        activate(36, 6, 18);
+        activate(38, 5, 18);
+        activate(42, 5, 18);
+        snapshot();
+        harvest(35, 6, 18);
+        harvest(36, 6, 18, true);
+        harvest(40, 4, 18);
+        harvest(42, 5, 18);
+        harvest(38, 6, 24, true);
+        harvest(41, 5, 26, true);
         snapshot();
 
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) setPopulated(cx, cz);

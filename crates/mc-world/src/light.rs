@@ -116,6 +116,8 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub drops: Vec<crate::edit::BlockDrop>,
     /// The `doTileDrops` game rule.
     pub tile_drops: bool,
+    /// `playAuxSFXAtEntity` calls, for the caller to send.
+    pub effects: Vec<crate::edit::AuxEffect>,
     /// `World.rand` (a private one when the caller gave none).
     pub(crate) rand: Option<&'a mut mc_core::JavaRandom>,
     pub(crate) own_rand: Option<mc_core::JavaRandom>,
@@ -147,6 +149,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             sounds: Vec::new(),
             drops: Vec::new(),
             tile_drops: true,
+            effects: Vec::new(),
             rand: None,
             own_rand: None,
         }

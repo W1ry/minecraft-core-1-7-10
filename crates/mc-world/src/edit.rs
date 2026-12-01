@@ -108,6 +108,20 @@ pub struct BlockDrop {
     pub stack: crate::item::ItemStack,
 }
 
+/// A `playAuxSFXAtEntity(player, id, x, y, z, data)` call: `S28` to the
+/// players within 64 blocks, except the acting player when `by_player`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuxEffect {
+    /// Played on behalf of the acting player (who is not sent it).
+    pub by_player: bool,
+    /// Effect id.
+    pub effect_id: i32,
+    /// Position.
+    pub pos: (i32, i32, i32),
+    /// Effect data.
+    pub data: i32,
+}
+
 /// What running a scheduled update did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickRun {
@@ -165,7 +179,7 @@ pub fn item_block_metadata(item: &VanillaItem, damage: i32) -> Option<i32> {
 /// Whether [`Lighting::use_item`] knows how `item` places blocks.
 #[must_use]
 pub fn places_blocks(item: &VanillaItem) -> bool {
-    item_block_metadata(item, 0).is_some()
+    item_block_metadata(item, 0).is_some() || item.class == "ItemDoor"
 }
 
 /// A block placed by an item.
@@ -287,6 +301,14 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn tile_drops(&self) -> bool {
         self.tile_drops
     }
+    fn play_aux_sfx(&mut self, by_player: bool, effect_id: i32, x: i32, y: i32, z: i32, data: i32) {
+        self.effects.push(AuxEffect {
+            by_player,
+            effect_id,
+            pos: (x, y, z),
+            data,
+        });
+    }
 }
 
 impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
@@ -332,9 +354,13 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             }
             if let Some(b) = self.blocks.behavior(id)
                 && b.ports("onNeighborBlockChange")
-                && b.reach() > 0
             {
-                self.check_area(nx, ny, nz, b.reach())?;
+                if let Some(what) = b.refuse_reaction(self, nx, ny, nz) {
+                    return Err(Unsupported { block: id, what });
+                }
+                if b.reach() > 0 {
+                    self.check_area(nx, ny, nz, b.reach())?;
+                }
             }
         }
         Ok(())
@@ -370,6 +396,13 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     let id = self.block_at(bx, by, bz);
                     if let Some(u) = missing_hook(self.blocks, id, AREA_HOOKS) {
                         return Err(u);
+                    }
+                    if let Some(what) = self
+                        .blocks
+                        .behavior(id)
+                        .and_then(|b| b.refuse_reaction(self, bx, by, bz))
+                    {
+                        return Err(Unsupported { block: id, what });
                     }
                     // A block that does not stop movement can be washed
                     // away or knocked off and drop as an item.
@@ -461,8 +494,19 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// and, when that changed the world, `onBlockDestroyedByPlayer` (none of
     /// the ported blocks act in either hook). Returns whether the block was
     /// removed.
-    pub fn harvest_block(&mut self, x: i32, y: i32, z: i32) -> Result<bool, Unsupported> {
+    pub fn harvest_block(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        creative: bool,
+    ) -> Result<bool, Unsupported> {
         self.check_harvest(x, y, z)?;
+        let id = self.block_at(x, y, z);
+        let meta = self.block_metadata(x, y, z);
+        if let Some(b) = self.behavior(id) {
+            b.on_block_harvested(self, x, y, z, meta, creative);
+        }
         Ok(self.set_block(x, y, z, 0, 0))
     }
 
@@ -749,7 +793,76 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 return self.merge_slab(stack, (ax, ay, az), double, adjacent_meta, &everyone);
             }
         }
+        if item.class == "ItemDoor" {
+            return self.use_door(item, stack, (x, y, z), side, user.placer);
+        }
         self.use_item_block(item, stack, (x, y, z), side, hit, user.placer, others)
+    }
+
+    /// `ItemDoor.onItemUse`: a door (wooden for the wooden door item, iron
+    /// otherwise) on the top face, facing away from the player, its hinge
+    /// chosen by `placeDoorBlock`. Doors ignore entities in the way and
+    /// play no place sound.
+    fn use_door(
+        &mut self,
+        item: &VanillaItem,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        side: i32,
+        placer: Placer,
+    ) -> PlaceOutcome {
+        if side != 1 {
+            return PlaceOutcome::Refused;
+        }
+        let y = y + 1;
+        let name = if item.name == "minecraft:wooden_door" {
+            "wooden_door"
+        } else {
+            "iron_door"
+        };
+        let Some(door) = self.blocks.id_from_name(name) else {
+            return PlaceOutcome::Refused;
+        };
+        let Some(behavior) = self.behavior(door) else {
+            return PlaceOutcome::Unsupported(Unsupported {
+                block: door,
+                what: "door behaviour",
+            });
+        };
+        if !behavior.can_place_block_at(self, x, y, z) {
+            return PlaceOutcome::Refused;
+        }
+        for py in [y, y + 1] {
+            if let Err(u) = self.check_set_block(x, py, z, door) {
+                return PlaceOutcome::Unsupported(u);
+            }
+        }
+        let facing =
+            mc_core::math::floor_double(f64::from((placer.yaw + 180.0) * 4.0 / 360.0) - 0.5) & 3;
+        // placeDoorBlock: hinge on the side with fewer normal cubes, or
+        // next to a door on the other side.
+        let (dx, dz) = match facing {
+            0 => (0, 1),
+            1 => (-1, 0),
+            2 => (0, -1),
+            _ => (1, 0),
+        };
+        let cube = |w: &Self, x: i32, y: i32, z: i32| {
+            i32::from(w.blocks.fast(w.block_at(x, y, z)).is_normal_cube)
+        };
+        let left = cube(self, x - dx, y, z - dz) + cube(self, x - dx, y + 1, z - dz);
+        let right = cube(self, x + dx, y, z + dz) + cube(self, x + dx, y + 1, z + dz);
+        let left_door = self.block_at(x - dx, y, z - dz) == door
+            || self.block_at(x - dx, y + 1, z - dz) == door;
+        let right_door = self.block_at(x + dx, y, z + dz) == door
+            || self.block_at(x + dx, y + 1, z + dz) == door;
+        let flip = (left_door && !right_door) || right > left;
+        self.set_block_with_flags(x, y, z, door, facing, 2);
+        self.set_block_with_flags(x, y + 1, z, door, 8 | i32::from(flip), 2);
+        self.notify_neighbours(x, y, z, door);
+        self.notify_neighbours(x, y + 1, z, door);
+        stack.size -= 1;
+        PlaceOutcome::Used(None)
     }
 
     /// The double slab of `ItemSlab.onItemUse` / `func_150946_a`.
@@ -949,7 +1062,7 @@ mod tests {
         ));
         assert_eq!(world.block_id(8, 5, 8), 0);
 
-        assert_eq!(world.harvest_block(5, 5, 5), Ok(true));
+        assert_eq!(world.harvest_block(5, 5, 5, false), Ok(true));
         assert_eq!(world.height_value(5, 5), 5);
         assert_eq!(world.saved_light(LightType::Sky, 5, 5, 5), 15);
         assert!(!world.set_block(5, 256, 5, 1, 0));
@@ -1021,7 +1134,7 @@ mod tests {
         // Breaking a log flags nearby leaves for a decay check.
         use_item(&mut world, 18, 0, (3, 4, 3), 1, TOP);
         assert_eq!(world.block_metadata(3, 5, 3), 4, "player-placed: no decay");
-        assert_eq!(world.harvest_block(2, 5, 2), Ok(true));
+        assert_eq!(world.harvest_block(2, 5, 2, false), Ok(true));
         assert_eq!(world.block_metadata(3, 5, 3), 4 | 8);
     }
 
@@ -1048,5 +1161,44 @@ mod tests {
             "chunk not loaded"
         );
         assert!(world.check_harvest(10, 0, 10).is_ok());
+    }
+
+    #[test]
+    fn doors_refuse_to_react_near_redstone_power() {
+        let blocks = BlockRegistry::vanilla();
+        let items = ItemRegistry::vanilla();
+        let mut grid = flat(&blocks);
+        let mut queue = LightQueue::default();
+        let mut world = Lighting::new(&mut grid, &blocks, true, &mut queue);
+        let mut door = ItemStack::new(324, 1, 0);
+        let user = User {
+            placer: NORTH,
+            bounding_box: AxisAlignedBB::new(100.0, 5.0, 100.0, 100.6, 6.8, 100.6),
+        };
+        let placed = world.use_item(
+            items.get(324).unwrap(),
+            &mut door,
+            (3, 4, 3),
+            1,
+            TOP,
+            user,
+            &[],
+        );
+        assert_eq!(placed, PlaceOutcome::Used(None));
+        assert_eq!(world.block_id(3, 5, 3), 64);
+        assert_eq!(world.block_id(3, 6, 3), 64);
+        // Without power around, the block beside it can go.
+        assert!(world.set_block(4, 5, 3, 1, 0));
+        assert!(world.check_set_block(4, 5, 3, 0).is_ok());
+        // A lever three blocks away could power it: refused.
+        let lever = blocks.id_from_name("lever").unwrap();
+        world.set_block_with_flags(6, 5, 3, lever, 0, 2);
+        assert_eq!(
+            world.check_set_block(4, 5, 3, 0),
+            Err(Unsupported {
+                block: 64,
+                what: "redstone power near a door",
+            })
+        );
     }
 }

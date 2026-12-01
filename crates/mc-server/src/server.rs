@@ -327,6 +327,7 @@ impl Server {
         self.sync_entity_events();
         self.send_block_updates();
         self.send_world_sounds();
+        self.send_world_effects(None);
         self.world.poll_compressed();
         self.sync_entity_events();
         // EntityPlayerMP.onUpdate: inventory changes, removed entities,
@@ -434,6 +435,7 @@ impl Server {
                         self.handle_packet(i, packet);
                         self.flush_entity_outbox(i);
                         self.sync_entity_events();
+                        self.send_world_effects(Some(i));
                         self.send_world_sounds();
                     }
                     InboundEvent::Disconnected(reason) => {

@@ -60,4 +60,7 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | `dropBlockAsItemWithChance` draws `rand.nextFloat()` for every stack even at chance 1, so every drop advances `World.rand` once more than needed. | `Block.dropBlockAsItemWithChance` | **Kept.** |
 | `BlockAir` overrides `dropBlockAsItemWithChance` with an empty method, so water flowing into air draws nothing from `World.rand`, while washing any other block away does. | `BlockAir`, `BlockDynamicLiquid.func_149813_h` | **Kept.** |
 | A torch's `canPlaceBlockAt` uses `isBlockNormalCubeDefault(..., true)`: next to an unloaded chunk it counts as supported and never drops. | `BlockTorch` | **Kept.** |
+| Breaking a door's upper half in creative removes the lower half first (`onBlockHarvested`), which already removes the upper one, so `removeBlock` reports that nothing was removed. | `BlockDoor.onBlockHarvested` | **Kept.** |
+| Breaking a door's lower half by hand drops nothing through its neighbour reaction: the upper half only checks the block below and is removed without a drop (survival drops come from `harvestBlock`). | `BlockDoor.onNeighborBlockChange` | **Kept.** |
+| `ItemDoor` places a door inside players and mobs: unlike `ItemBlock` it never checks for entities in the way, and it plays no place sound. | `ItemDoor.onItemUse` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |
