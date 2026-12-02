@@ -133,15 +133,45 @@ fn lighting_matches_vanilla() {
     let mut item_rand = JavaRandom::new(0);
     // BlockRedstoneTorch's toggle list for the world.
     let mut toggles = Vec::new();
+    // Block events (WorldServer's queue), the piston tile entities in
+    // ticking order, and the block events sent (S24), as the generator
+    // recorded them and as the port ran them.
+    let mut block_events = mc_world::tile::BlockEventQueue::default();
+    let mut tiles: mc_world::tile::TileList = Vec::new();
+    let mut expected_actions = Vec::new();
+    let mut item_positions: Vec<[f64; 3]> = Vec::new();
+    let mut actions = Vec::new();
     // The generator's player's rotation (activate uses it).
     let mut player_look = Placer {
         yaw: 0.0,
         pitch: 0.0,
+        pos: (0.5, 0.0, 0.5),
     };
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
         if name == "seed" {
             rand.set_seed(i64::from(a[0]));
+            continue;
+        }
+        if name == "items" {
+            // The item entities' positions, in loaded order, follow.
+            item_positions = entities
+                .ids()
+                .iter()
+                .filter_map(|&id| entities.get_item(id).map(|e| e.base.pos))
+                .collect();
+            item_positions.reverse();
+            continue;
+        }
+        if name == "item_pos" {
+            let bits = |hi: i32, lo: i32| (u64::from(hi as u32) << 32) | u64::from(lo as u32);
+            let want = [bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])];
+            let got = item_positions.pop().map(|p| p.map(f64::to_bits));
+            assert_eq!(got, Some(want), "step {step}: item position");
+            continue;
+        }
+        if name == "block_action" {
+            expected_actions.push((a[0], a[1], a[2], a[3], a[4], a[5]));
             continue;
         }
         if name == "item_rand" {
@@ -284,6 +314,7 @@ fn lighting_matches_vanilla() {
                 player_look = Placer {
                     yaw: f32::from_bits(a[9] as u32),
                     pitch: 0.0,
+                    pos: player_look.pos,
                 };
                 let user = User {
                     placer: player_look,
@@ -346,6 +377,14 @@ fn lighting_matches_vanilla() {
                 assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
             }
             "drop_block" => light.drop_block_as_item(a[0], a[1], a[2], a[3]),
+            "stand" => {
+                // The generator's player stands there (yOffset 0).
+                player_look.pos = (
+                    f64::from(a[0]) / 16.0,
+                    f64::from(a[1]) / 16.0,
+                    f64::from(a[2]) / 16.0,
+                );
+            }
             "spawn_item" => {
                 // A resting item entity: rand seeded 7000 + n, yaw 0.
                 let seed = 7000 + i64::from(a[6]);
@@ -379,6 +418,7 @@ fn lighting_matches_vanilla() {
                 player_look = Placer {
                     yaw: look.0,
                     pitch: look.1,
+                    pos: feet,
                 };
                 let liquids = item.name == "minecraft:bucket";
                 let hit = light.player_look_hit(feet, look, liquids).expect("ported");
@@ -439,6 +479,10 @@ fn lighting_matches_vanilla() {
                         drops.append(&mut view.drops);
                         effects.append(&mut view.effects);
                         sounds.append(&mut view.sounds);
+                        for e in view.block_events.drain(..) {
+                            block_events.add(e);
+                        }
+                        tiles.append(&mut view.tiles_added);
                         for f in std::mem::take(&mut view.falling) {
                             let base = Entity::new(next_id, JavaRandom::new(0), (0, 0), 0);
                             next_id += 1;
@@ -451,12 +495,51 @@ fn lighting_matches_vanilla() {
                         drop(view);
                         apply(&mut ticks, &chunks, &blocks, schedules, now);
                     }
-                    // updateEntities.
+                    // func_147488_Z: the block events.
+                    let mut pending = Vec::new();
+                    let sent = block_events.run(|e| {
+                        let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
+                            .with_rand(&mut rand)
+                            .with_item_rand(&mut item_rand)
+                            .with_torch_toggles(&mut toggles);
+                        view.skylight_subtracted = skylight;
+                        view.difficulty = difficulty;
+                        view.total_time = now;
+                        view.entity_boxes = entities.boxes();
+                        let outcome = view.run_block_event(e);
+                        assert!(
+                            outcome.is_some(),
+                            "step {step}: block event {e:?} not ported"
+                        );
+                        let queued = std::mem::take(&mut view.block_events);
+                        pending.push(std::mem::take(&mut view.schedules));
+                        drops.append(&mut view.drops);
+                        effects.append(&mut view.effects);
+                        sounds.append(&mut view.sounds);
+                        tiles.append(&mut view.tiles_added);
+                        drop(view);
+                        for s in pending.drain(..) {
+                            apply(&mut ticks, &chunks, &blocks, s, now);
+                        }
+                        (outcome, queued)
+                    });
+                    actions.extend(
+                        sent.iter().map(|e| {
+                            (e.pos.0, e.pos.1, e.pos.2, i32::from(e.block), e.id, e.param)
+                        }),
+                    );
+                    // updateEntities: the entities, then the tile entities.
                     let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
                         .with_rand(&mut rand)
                         .with_item_rand(&mut item_rand)
                         .with_torch_toggles(&mut toggles);
+                    view.total_time = now;
                     entities.update(&mut view, &items);
+                    view.entity_boxes = entities.boxes();
+                    view.tick_tiles(&mut entities, &items, &mut tiles);
+                    for e in view.block_events.drain(..) {
+                        block_events.add(e);
+                    }
                     let schedules = std::mem::take(&mut view.schedules);
                     sounds.append(&mut view.sounds);
                     drops.append(&mut view.drops);
@@ -516,6 +599,10 @@ fn lighting_matches_vanilla() {
         drops.append(&mut light.drops);
         effects.append(&mut light.effects);
         sounds.append(&mut light.sounds);
+        for e in light.block_events.drain(..) {
+            block_events.add(e);
+        }
+        tiles.append(&mut light.tiles_added);
         drop(light);
         apply(&mut ticks, &chunks, &blocks, schedules, now);
     }
@@ -537,6 +624,7 @@ fn lighting_matches_vanilla() {
         })
         .collect();
     assert_eq!(got, expected_sounds, "sounds");
+    assert_eq!(actions, expected_actions, "block events sent (S24)");
 }
 
 /// Adds the recorded `scheduleBlockUpdate` calls to the tick list (the

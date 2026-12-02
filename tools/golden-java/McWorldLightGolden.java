@@ -82,6 +82,32 @@ public class McWorldLightGolden {
 
         int skylight() { return this.skylightSubtracted; }
 
+        /** WorldServer.field_147490_S and blockEventCacheIndex. */
+        final List<net.minecraft.block.BlockEventData>[] blockEvents = new List[] {new ArrayList(), new ArrayList()};
+        int blockEventIndex = 0;
+
+        /** WorldServer.addBlockEvent: queued (not run at once as in World). */
+        public void addBlockEvent(int x, int y, int z, Block b, int id, int param) {
+            net.minecraft.block.BlockEventData e = new net.minecraft.block.BlockEventData(x, y, z, b, id, param);
+            for (Object o : blockEvents[blockEventIndex]) if (o.equals(e)) return;
+            blockEvents[blockEventIndex].add(e);
+        }
+
+        /** WorldServer.func_147488_Z; the events sent (S24) are recorded. */
+        void runBlockEvents() {
+            while (!blockEvents[blockEventIndex].isEmpty()) {
+                int cur = blockEventIndex;
+                blockEventIndex ^= 1;
+                for (Object o : blockEvents[cur]) {
+                    net.minecraft.block.BlockEventData e = (net.minecraft.block.BlockEventData) o;
+                    Block b = getBlock(e.func_151340_a(), e.func_151342_b(), e.func_151341_c());
+                    if (b == e.getBlock() && b.onBlockEventReceived(this, e.func_151340_a(), e.func_151342_b(), e.func_151341_c(), e.getEventID(), e.getEventParameter()))
+                        op("block_action", e.func_151340_a(), e.func_151342_b(), e.func_151341_c(), Block.getIdFromBlock(b), e.getEventID(), e.getEventParameter());
+                }
+                blockEvents[cur].clear();
+            }
+        }
+
         void setTimeOfDay(long t) {
             this.worldInfo.setWorldTime(t);
             this.skylightSubtracted = this.calculateSkylightSubtracted(1.0F);
@@ -382,6 +408,25 @@ public class McWorldLightGolden {
         realItems = false;
     }
 
+    /** The player stands at (x, y, z) in sixteenths with an
+     *  EntityPlayerMP's yOffset of 0 (piston facing reads it). */
+    static void stand(int x16, int y16, int z16) {
+        op("stand", x16, y16, z16);
+        player.yOffset = 0.0F;
+        player.setPosition(x16 / 16.0, y16 / 16.0, z16 / 16.0);
+    }
+
+    /** Every item entity's position, in loadedEntityList order. */
+    static void checkItems() {
+        op("items");
+        for (Object o : world.loadedEntityList) {
+            if (!(o instanceof net.minecraft.entity.item.EntityItem)) continue;
+            net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
+            long x = Double.doubleToRawLongBits(e.posX), y = Double.doubleToRawLongBits(e.posY), z = Double.doubleToRawLongBits(e.posZ);
+            op("item_pos", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z);
+        }
+    }
+
     /** World.difficultySetting. */
     static void difficulty(int d) {
         op("difficulty", d);
@@ -437,6 +482,7 @@ public class McWorldLightGolden {
         for (int i = 0; i < n; i++) {
             world.getWorldInfo().incrementTotalWorldTime(world.getWorldInfo().getWorldTotalTime() + 1L);
             world.tickUpdates(false);
+            world.runBlockEvents();
             world.updateEntities();
         }
     }
@@ -1510,6 +1556,62 @@ public class McWorldLightGolden {
         for (int i = 0; i < 4; i++) { ticks(1); snapshot(); }
         fill(1, 40, 1, 12, 42, 12, 0, 0);
         ticks(2);
+
+        // Pistons (on a platform at y 50 over chunk (0, 0)): a piston pushing
+        // two blocks and an item and retracting, a sticky piston pulling its
+        // block back, thirteen blocks (too many), a torch in the way
+        // (destroyed), a piston placed facing down from below it pushing
+        // the platform, one powered only from beside the block above it
+        // (moving on a later neighbour change), and a head broken by a
+        // player. A snapshot every tick while they move.
+        seed(6666);
+        fill(1, 50, 1, 14, 50, 14, 1, 0);
+        stand(0, 51 * 16, 200 * 16);
+        use(33, 0, 2, 50, 2, 1, 8, 16, 8, 90.0F);
+        use(1, 0, 3, 50, 2, 1, 8, 16, 8, 90.0F);
+        use(1, 0, 4, 50, 2, 1, 8, 16, 8, 90.0F);
+        use(69, 0, 2, 50, 1, 1, 8, 16, 8, 0.0F);
+        use(29, 0, 2, 50, 5, 1, 8, 16, 8, 90.0F);
+        use(1, 0, 3, 50, 5, 1, 8, 16, 8, 90.0F);
+        use(69, 0, 2, 50, 4, 1, 8, 16, 8, 0.0F);
+        use(33, 0, 1, 50, 8, 1, 8, 16, 8, 90.0F);
+        fill(2, 51, 8, 14, 51, 8, 4, 0);
+        use(69, 0, 1, 50, 7, 1, 8, 16, 8, 0.0F);
+        use(33, 0, 2, 50, 11, 1, 8, 16, 8, 90.0F);
+        use(50, 0, 3, 50, 11, 1, 8, 16, 8, 0.0F);
+        use(69, 0, 2, 50, 10, 1, 8, 16, 8, 0.0F);
+        stand(12 * 16 + 8, 47 * 16, 12 * 16 + 8);
+        use(33, 0, 12, 50, 12, 1, 8, 16, 8, 0.0F);
+        stand(0, 51 * 16, 200 * 16);
+        use(69, 0, 13, 50, 12, 1, 8, 16, 8, 0.0F);
+        use(33, 0, 6, 50, 12, 1, 8, 16, 8, 90.0F);
+        setBlock(8, 52, 12, 1, 0);
+        use(69, 0, 8, 52, 12, 4, 0, 8, 8, 0.0F);
+        spawnItem(5 * 16 + 8, 51 * 16 + 4, 2 * 16 + 8, 4, 1, 0);
+        use(33, 0, 9, 50, 3, 1, 8, 16, 8, 90.0F);
+        setBlock(10, 51, 3, 49, 0);
+        use(69, 0, 9, 50, 4, 1, 8, 16, 8, 0.0F);
+        ticks(2);
+        snapshot();
+        activate(2, 51, 1);
+        activate(2, 51, 4);
+        activate(1, 51, 7);
+        activate(2, 51, 10);
+        activate(13, 51, 12);
+        activate(7, 52, 12);
+        activate(9, 51, 4);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        setBlock(6, 51, 13, 1, 0);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        checkItems();
+        activate(2, 51, 1);
+        activate(2, 51, 4);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        harvest(13, 51, 12);
+        harvest(7, 51, 12);
+        for (int i = 0; i < 4; i++) { ticks(1); snapshot(); }
+        fill(1, 49, 1, 14, 53, 14, 0, 0);
+        ticks(4);
 
         // Random ticks (WorldServer.func_147456_g) around a player in
         // chunk (0, 0): the active chunks in HashSet order, the light check,

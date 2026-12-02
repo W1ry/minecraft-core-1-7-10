@@ -19,6 +19,7 @@ pub mod light;
 pub mod random_tick;
 pub mod raytrace;
 pub mod tick;
+pub mod tile;
 pub mod worldgen;
 
 pub use block::{BlockFastProps, BlockRegistry};

@@ -165,7 +165,12 @@ const AREA_HOOKS: &[&str] = &[
 /// not port (tile entities are not ported at all).
 fn missing_hook(blocks: &BlockRegistry, id: u16, hooks: &[&'static str]) -> Option<Unsupported> {
     let def = blocks.def(id)?;
-    if def.info.has_tile_entity {
+    // Tile entities are refused unless the behaviour models them.
+    if def.info.has_tile_entity
+        && !blocks
+            .behavior(id)
+            .is_some_and(|b| b.ports("createNewTileEntity"))
+    {
         return Some(Unsupported {
             block: id,
             what: "tile entity",
@@ -188,6 +193,8 @@ pub fn item_block_metadata(item: &VanillaItem, damage: i32) -> Option<i32> {
         "ItemBlock" => Some(0),
         "ItemCloth" | "ItemMultiTexture" | "ItemColored" | "ItemSlab" => Some(damage),
         "ItemLeaves" => Some(damage | 4),
+        // ItemPiston.getMetadata: 7 (no facing yet; onBlockPlacedBy sets it).
+        "ItemPiston" => Some(7),
         _ => None,
     }
 }
@@ -373,6 +380,27 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn total_time(&self) -> i64 {
         self.total_time
+    }
+    fn piston_tile(&self, x: i32, y: i32, z: i32) -> Option<crate::tile::PistonTile> {
+        self.piston_tile_at(x, y, z)
+    }
+    fn set_piston_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::PistonTile) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        self.store_piston_tile(x, y, z, tile);
+        self.tiles_added.push(((x, y, z), tile.serial));
+    }
+    fn remove_piston_tile(&mut self, x: i32, y: i32, z: i32) {
+        Lighting::remove_piston_tile(self, x, y, z);
+    }
+    fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32) {
+        self.block_events.push(crate::tile::BlockEvent {
+            pos: (x, y, z),
+            block,
+            id,
+            param,
+        });
     }
     fn entities_touching(&self, bb: &AxisAlignedBB, living: bool) -> usize {
         self.entity_boxes
@@ -1668,6 +1696,7 @@ mod tests {
     const NORTH: Placer = Placer {
         yaw: 180.0,
         pitch: 0.0,
+        pos: (1000.0, 0.0, 1000.0),
     };
     const TOP: (f32, f32, f32) = (0.5, 1.0, 0.5);
 
@@ -1743,6 +1772,7 @@ mod tests {
             placer: Placer {
                 yaw: 90.0,
                 pitch: 0.0,
+                pos: (-20.0, 5.0, -20.0),
             },
             bounding_box: AxisAlignedBB::new(-20.3, 5.0, -20.3, -19.7, 6.8, -19.7),
         };

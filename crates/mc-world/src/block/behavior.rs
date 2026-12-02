@@ -78,6 +78,14 @@ pub trait BlockWorld {
     fn fire_tick(&self) -> bool;
     /// `getTotalWorldTime()`.
     fn total_time(&self) -> i64;
+    /// The `TileEntityPiston` at a position.
+    fn piston_tile(&self, x: i32, y: i32, z: i32) -> Option<crate::tile::PistonTile>;
+    /// `setTileEntity` of a piston tile entity (it starts ticking).
+    fn set_piston_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::PistonTile);
+    /// `removeTileEntity`.
+    fn remove_piston_tile(&mut self, x: i32, y: i32, z: i32);
+    /// `addBlockEvent(x, y, z, block, id, param)`.
+    fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32);
     /// How many entities' boxes intersect `bb` (`getEntitiesWithinAABB`;
     /// `living`: only `EntityLivingBase`).
     fn entities_touching(&self, bb: &mc_core::math::AxisAlignedBB, living: bool) -> usize;
@@ -143,6 +151,8 @@ pub struct Placer {
     pub yaw: f32,
     /// `rotationPitch`.
     pub pitch: f32,
+    /// `posX`, `posY`, `posZ` (feet; `yOffset` is 0 for players).
+    pub pos: (f64, f64, f64),
 }
 
 /// `Block`'s default `canPlaceBlockAt`: the block there is replaceable.
@@ -436,6 +446,34 @@ pub trait BlockBehavior: Send + Sync + Debug {
     /// `onEntityCollidedWithBlock` for an entity that is not an arrow.
     fn on_entity_collided(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
         let _ = (w, x, y, z);
+    }
+
+    /// `onBlockEventReceived(id, param)`: whether clients are sent it.
+    fn on_block_event(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        id: i32,
+        param: i32,
+    ) -> bool {
+        let _ = (w, x, y, z, id, param);
+        false
+    }
+
+    /// Why this block's event cannot run here yet (`None` = it can).
+    fn refuse_block_event(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        id: i32,
+        param: i32,
+    ) -> Option<&'static str> {
+        let _ = (w, x, y, z, id, param);
+        None
     }
 
     /// `isProvidingWeakPower(x, y, z, side)`.
@@ -4772,6 +4810,631 @@ impl BlockBehavior for Plate {
     }
 }
 
+/// `Facing.offsetsXForSide` etc. by a piston facing (clamped to 0..5).
+fn facing_offset(facing: i32) -> (i32, i32, i32) {
+    crate::tile::FACING_OFFSETS[facing.clamp(0, 5) as usize]
+}
+
+fn is_piston(w: &dyn BlockWorld, id: u16) -> bool {
+    ["piston", "sticky_piston"]
+        .iter()
+        .any(|n| w.blocks().id_from_name(n) == Some(id))
+}
+
+fn moving_id(w: &dyn BlockWorld) -> u16 {
+    w.blocks().id_from_name("piston_extension").unwrap_or(36)
+}
+
+/// `TileEntityPiston.clearPistonTileEntity`: a block still moving there
+/// lands at once.
+fn clear_piston(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+    let Some(t) = w.piston_tile(x, y, z) else {
+        return;
+    };
+    if t.last_progress >= 1.0 {
+        return;
+    }
+    w.remove_piston_tile(x, y, z);
+    if w.block(x, y, z) == moving_id(w) {
+        w.set_block_with_flags(x, y, z, t.block, i32::from(t.meta), 3);
+        w.notify_block(x, y, z, t.block);
+    }
+}
+
+/// `BlockPistonBase` (normal and sticky): pushes up to twelve blocks one
+/// step when powered (through block events), pulls one back when sticky.
+#[derive(Debug)]
+struct PistonBase {
+    id: u16,
+    sticky: bool,
+}
+
+impl PistonBase {
+    /// `isIndirectlyPowered`: power from any side but its front, or from
+    /// around the block above it.
+    fn powered(w: &dyn BlockWorld, x: i32, y: i32, z: i32, facing: i32) -> bool {
+        let p = |x: i32, y: i32, z: i32, side: i32| indirect_power_to(w, x, y, z, side) > 0;
+        (facing != 0 && p(x, y - 1, z, 0))
+            || (facing != 1 && p(x, y + 1, z, 1))
+            || (facing != 2 && p(x, y, z - 1, 2))
+            || (facing != 3 && p(x, y, z + 1, 3))
+            || (facing != 5 && p(x + 1, y, z, 5))
+            || (facing != 4 && p(x - 1, y, z, 4))
+            || p(x, y, z, 0)
+            || p(x, y + 2, z, 1)
+            || p(x, y + 1, z - 1, 2)
+            || p(x, y + 1, z + 1, 3)
+            || p(x - 1, y + 1, z, 4)
+            || p(x + 1, y + 1, z, 5)
+    }
+
+    /// `canPushBlock(block, x, y, z, destroyable)`.
+    fn can_push(w: &dyn BlockWorld, id: u16, x: i32, y: i32, z: i32, destroyable: bool) -> bool {
+        let Some(def) = w.blocks().def(id) else {
+            return false;
+        };
+        if def.info.name == "minecraft:obsidian" {
+            return false;
+        }
+        if is_piston(w, id) {
+            if w.metadata(x, y, z) & 8 != 0 {
+                return false;
+            }
+        } else {
+            if def.info.hardness == -1.0 {
+                return false;
+            }
+            match def.info.mobility {
+                2 => return false,
+                1 => return destroyable,
+                _ => {}
+            }
+        }
+        !def.info.has_tile_entity
+    }
+
+    /// `canExtend` / the first loop of `tryExtend`: the blocks in front
+    /// that would move (and one a destroyable block where the line ends,
+    /// if any), or `None` when it cannot extend.
+    #[allow(clippy::type_complexity)]
+    fn line(
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        facing: i32,
+    ) -> Option<(Vec<(i32, i32, i32)>, Option<(i32, i32, i32)>)> {
+        let (dx, dy, dz) = facing_offset(facing);
+        let (mut cx, mut cy, mut cz) = (x + dx, y + dy, z + dz);
+        let mut moved = Vec::new();
+        for n in 0..13 {
+            if cy <= 0 || cy >= 255 {
+                return None;
+            }
+            let id = w.block(cx, cy, cz);
+            if w.blocks().fast(id).is_air {
+                return Some((moved, None));
+            }
+            if !Self::can_push(w, id, cx, cy, cz, true) {
+                return None;
+            }
+            if w.blocks().def(id).is_some_and(|d| d.info.mobility == 1) {
+                return Some((moved, Some((cx, cy, cz))));
+            }
+            if n == 12 {
+                return None;
+            }
+            moved.push((cx, cy, cz));
+            cx += dx;
+            cy += dy;
+            cz += dz;
+        }
+        Some((moved, None))
+    }
+
+    /// `updatePistonState`.
+    fn update_state(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let meta = i32::from(w.metadata(x, y, z));
+        let facing = meta & 7;
+        if facing == 7 {
+            return;
+        }
+        let powered = Self::powered(w, x, y, z, facing);
+        let extended = meta & 8 != 0;
+        if powered && !extended {
+            if Self::line(w, x, y, z, facing).is_some() {
+                w.add_block_event(x, y, z, self.id, 0, facing);
+            }
+        } else if !powered && extended {
+            w.set_metadata_with_notify(x, y, z, facing, 2);
+            w.add_block_event(x, y, z, self.id, 1, facing);
+        }
+    }
+
+    /// `tryExtend`: the blocks move into piston tile entities, the head in
+    /// front, then each moved block's old spot tells its neighbours.
+    fn try_extend(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, facing: i32) -> bool {
+        let Some((moved, destroyed)) = Self::line(w, x, y, z, facing) else {
+            return false;
+        };
+        if let Some((dx_, dy_, dz_)) = destroyed {
+            let meta = w.metadata(dx_, dy_, dz_);
+            let id = w.block(dx_, dy_, dz_);
+            drop_block_as_item(w, id, dx_, dy_, dz_, meta, 0);
+            set_block_to_air(w, dx_, dy_, dz_);
+        }
+        let (dx, dy, dz) = facing_offset(facing);
+        // The end of the line: one past the last moved block.
+        let (ex, ey, ez) = moved
+            .last()
+            .map_or((x + dx, y + dy, z + dz), |&(mx, my, mz)| {
+                (mx + dx, my + dy, mz + dz)
+            });
+        let moving = moving_id(w);
+        let head = w.blocks().id_from_name("piston_head").unwrap_or(34);
+        let mut carried = Vec::new();
+        let (mut cx, mut cy, mut cz) = (ex, ey, ez);
+        while (cx, cy, cz) != (x, y, z) {
+            let (bx, by, bz) = (cx - dx, cy - dy, cz - dz);
+            let id = w.block(bx, by, bz);
+            let meta = i32::from(w.metadata(bx, by, bz));
+            if id == self.id && (bx, by, bz) == (x, y, z) {
+                let m = facing | if self.sticky { 8 } else { 0 };
+                w.set_block_with_flags(cx, cy, cz, moving, m, 4);
+                w.set_piston_tile(
+                    cx,
+                    cy,
+                    cz,
+                    crate::tile::PistonTile::new(head, m, facing, true, false),
+                );
+            } else {
+                w.set_block_with_flags(cx, cy, cz, moving, meta, 4);
+                w.set_piston_tile(
+                    cx,
+                    cy,
+                    cz,
+                    crate::tile::PistonTile::new(id, meta, facing, true, false),
+                );
+            }
+            carried.push(id);
+            (cx, cy, cz) = (bx, by, bz);
+        }
+        let (mut cx, mut cy, mut cz) = (ex, ey, ez);
+        let mut i = 0;
+        while (cx, cy, cz) != (x, y, z) {
+            let (bx, by, bz) = (cx - dx, cy - dy, cz - dz);
+            w.notify_neighbours(bx, by, bz, carried[i]);
+            i += 1;
+            (cx, cy, cz) = (bx, by, bz);
+        }
+        true
+    }
+}
+
+impl BlockBehavior for PistonBase {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "onBlockActivated"
+                | "onBlockPlacedBy"
+                | "getCollisionBoundingBoxFromPool"
+                | "addCollisionBoxesToList"
+                | "setBlockBoundsBasedOnState"
+                | "onBlockEventReceived"
+        )
+    }
+
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        // determineOrientation: up or down when the player is close.
+        let (px, py, pz) = placer.pos;
+        let mut facing = None;
+        if (px as f32 - x as f32).abs() < 2.0 && (pz as f32 - z as f32).abs() < 2.0 {
+            let eye = py + 1.82;
+            if eye - f64::from(y) > 2.0 {
+                facing = Some(1);
+            } else if f64::from(y) - eye > 0.0 {
+                facing = Some(0);
+            }
+        }
+        let facing = facing.unwrap_or_else(|| {
+            match mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 3 {
+                0 => 2,
+                1 => 5,
+                2 => 3,
+                _ => 4,
+            }
+        });
+        w.set_metadata_with_notify(x, y, z, facing, 2);
+        self.update_state(w, x, y, z);
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.piston_tile(x, y, z).is_none() {
+            self.update_state(w, x, y, z);
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        self.update_state(w, x, y, z);
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y + 1, z, 2).or_else(|| unported_power_near(w, x, y, z, 2))
+    }
+
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        self.refuse_reaction(w, x, y, z)
+    }
+
+    fn refuse_block_event(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        id: i32,
+        param: i32,
+    ) -> Option<&'static str> {
+        let moving = moving_id(w);
+        let (dx, dy, dz) = facing_offset(param);
+        if id == 0 {
+            let (moved, destroyed) = Self::line(w, x, y, z, param)?;
+            if let Some((ax, ay, az)) = destroyed {
+                if let Some(what) = w.check_edit(ax, ay, az, 0) {
+                    return Some(what);
+                }
+            }
+            let mut spots = vec![(x + dx, y + dy, z + dz)];
+            spots.extend(
+                moved
+                    .iter()
+                    .map(|&(mx, my, mz)| (mx + dx, my + dy, mz + dz)),
+            );
+            for &(mx, my, mz) in &moved {
+                let def = w.blocks().def(w.block(mx, my, mz))?;
+                if !crate::tile::stored_box_ported(def) {
+                    return Some("moving collision of the pushed block not ported");
+                }
+            }
+            for (sx, sy, sz) in spots {
+                if let Some(what) = w.check_edit(sx, sy, sz, moving) {
+                    return Some(what);
+                }
+            }
+            return w.check_notify(x, y, z);
+        }
+        let front = (x + dx, y + dy, z + dz);
+        if let Some(t) = w.piston_tile(front.0, front.1, front.2) {
+            if let Some(what) = w.check_edit(front.0, front.1, front.2, t.block) {
+                return Some(what);
+            }
+        }
+        if let Some(what) = w.check_edit(x, y, z, moving) {
+            return Some(what);
+        }
+        let far = (x + 2 * dx, y + 2 * dy, z + 2 * dz);
+        if self.sticky {
+            let def = w.blocks().def(w.block(far.0, far.1, far.2))?;
+            if !crate::tile::stored_box_ported(def) {
+                return Some("moving collision of the pulled block not ported");
+            }
+            if let Some(what) = w
+                .check_edit(far.0, far.1, far.2, 0)
+                .or_else(|| w.check_edit(front.0, front.1, front.2, moving))
+            {
+                return Some(what);
+            }
+            if let Some(t) = w.piston_tile(far.0, far.1, far.2) {
+                if let Some(what) = w.check_edit(far.0, far.1, far.2, t.block) {
+                    return Some(what);
+                }
+            }
+        }
+        w.check_edit(front.0, front.1, front.2, 0)
+    }
+
+    fn on_block_event(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        id: i32,
+        param: i32,
+    ) -> bool {
+        let powered = Self::powered(w, x, y, z, param);
+        if powered && id == 1 {
+            w.set_metadata_with_notify(x, y, z, param | 8, 2);
+            return false;
+        }
+        if !powered && id == 0 {
+            return false;
+        }
+        if id == 0 {
+            if !self.try_extend(w, x, y, z, param) {
+                return false;
+            }
+            w.set_metadata_with_notify(x, y, z, param | 8, 2);
+            let pitch = w.rand().next_float() * 0.25 + 0.6;
+            w.play_sound(
+                "tile.piston.out",
+                f64::from(x) + 0.5,
+                f64::from(y) + 0.5,
+                f64::from(z) + 0.5,
+                0.5,
+                pitch,
+            );
+        } else if id == 1 {
+            let (dx, dy, dz) = facing_offset(param);
+            let front = (x + dx, y + dy, z + dz);
+            clear_piston(w, front.0, front.1, front.2);
+            let moving = moving_id(w);
+            w.set_block_with_flags(x, y, z, moving, param, 3);
+            w.set_piston_tile(
+                x,
+                y,
+                z,
+                crate::tile::PistonTile::new(self.id, param, param, false, true),
+            );
+            let mut sound_at = (x, y, z);
+            if self.sticky {
+                let far = (x + 2 * dx, y + 2 * dy, z + 2 * dz);
+                let mut block = w.block(far.0, far.1, far.2);
+                let mut meta = i32::from(w.metadata(far.0, far.1, far.2));
+                let mut pulled = false;
+                if block == moving
+                    && let Some(t) = w.piston_tile(far.0, far.1, far.2)
+                    && i32::from(t.facing) == param
+                    && t.extending
+                {
+                    clear_piston(w, far.0, far.1, far.2);
+                    block = t.block;
+                    meta = i32::from(t.meta);
+                    pulled = true;
+                }
+                let movable = !w.blocks().fast(block).is_air
+                    && Self::can_push(w, block, far.0, far.1, far.2, false)
+                    && (w.blocks().def(block).is_some_and(|d| d.info.mobility == 0)
+                        || is_piston(w, block));
+                if !pulled && movable {
+                    sound_at = front;
+                    w.set_block_with_flags(front.0, front.1, front.2, moving, meta, 3);
+                    w.set_piston_tile(
+                        front.0,
+                        front.1,
+                        front.2,
+                        crate::tile::PistonTile::new(block, meta, param, false, false),
+                    );
+                    set_block_to_air(w, far.0, far.1, far.2);
+                } else if !pulled {
+                    set_block_to_air(w, front.0, front.1, front.2);
+                }
+            } else {
+                set_block_to_air(w, front.0, front.1, front.2);
+            }
+            let pitch = w.rand().next_float() * 0.15 + 0.6;
+            let (sx, sy, sz) = sound_at;
+            w.play_sound(
+                "tile.piston.in",
+                f64::from(sx) + 0.5,
+                f64::from(sy) + 0.5,
+                f64::from(sz) + 0.5,
+                0.5,
+                pitch,
+            );
+        }
+        true
+    }
+}
+
+/// `BlockPistonExtension`: the head of an extended piston.
+#[derive(Debug)]
+struct PistonHead {
+    id: u16,
+}
+
+impl PistonHead {
+    /// The piston it belongs to.
+    fn base(_w: &dyn BlockWorld, x: i32, y: i32, z: i32, meta: i32) -> (i32, i32, i32) {
+        let (dx, dy, dz) = facing_offset(meta & 7);
+        (x - dx, y - dy, z - dz)
+    }
+}
+
+impl BlockBehavior for PistonHead {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "breakBlock"
+                | "quantityDropped"
+                | "canPlaceBlockOnSide"
+                | "canPlaceBlockAt"
+                | "addCollisionBoxesToList"
+                | "setBlockBoundsBasedOnState"
+                | "onBlockHarvested"
+                | "getItem"
+        )
+    }
+
+    fn can_place_block_at(&self, _w: &dyn BlockWorld, _x: i32, _y: i32, _z: i32) -> bool {
+        false
+    }
+
+    fn can_place_block_on_side(
+        &self,
+        _w: &dyn BlockWorld,
+        _x: i32,
+        _y: i32,
+        _z: i32,
+        _side: i32,
+    ) -> bool {
+        false
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        0
+    }
+
+    fn on_block_harvested(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        creative: bool,
+    ) {
+        if creative {
+            let (bx, by, bz) = Self::base(w, x, y, z, i32::from(metadata));
+            if is_piston(w, w.block(bx, by, bz)) {
+                set_block_to_air(w, bx, by, bz);
+            }
+        }
+    }
+
+    fn refuse_break(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let (bx, by, bz) = Self::base(w, x, y, z, i32::from(w.metadata(x, y, z)));
+        if is_piston(w, w.block(bx, by, bz)) {
+            w.check_edit(bx, by, bz, 0)
+        } else {
+            None
+        }
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, metadata: u8) {
+        let (bx, by, bz) = Self::base(w, x, y, z, i32::from(metadata));
+        let base = w.block(bx, by, bz);
+        if is_piston(w, base) {
+            let m = w.metadata(bx, by, bz);
+            if m & 8 != 0 {
+                drop_block_as_item(w, base, bx, by, bz, m, 0);
+                set_block_to_air(w, bx, by, bz);
+            }
+        }
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let (bx, by, bz) = Self::base(w, x, y, z, i32::from(w.metadata(x, y, z)));
+        if is_piston(w, w.block(bx, by, bz)) {
+            unported_power_near(w, bx, by + 1, bz, 2)
+                .or_else(|| unported_power_near(w, bx, by, bz, 2))
+        } else {
+            w.check_reactions(x, y, z, self.id)
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        neighbor: u16,
+    ) {
+        let (bx, by, bz) = Self::base(w, x, y, z, i32::from(w.metadata(x, y, z)));
+        let base = w.block(bx, by, bz);
+        if is_piston(w, base) {
+            if let Some(b) = w.blocks().behavior(base).cloned() {
+                b.on_neighbor_block_change(w, bx, by, bz, neighbor);
+            }
+        } else {
+            set_block_to_air(w, x, y, z);
+        }
+    }
+}
+
+/// `BlockPistonMoving`: the spot a block moves through, carrying its
+/// `TileEntityPiston`.
+#[derive(Debug)]
+struct PistonMoving;
+
+impl BlockBehavior for PistonMoving {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "getItemDropped"
+                | "dropBlockAsItemWithChance"
+                | "canPlaceBlockOnSide"
+                | "canPlaceBlockAt"
+                | "onBlockActivated"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+                | "onBlockEventReceived"
+                | "getItem"
+                | "createNewTileEntity"
+        )
+    }
+
+    fn can_place_block_at(&self, _w: &dyn BlockWorld, _x: i32, _y: i32, _z: i32) -> bool {
+        false
+    }
+
+    fn can_place_block_on_side(
+        &self,
+        _w: &dyn BlockWorld,
+        _x: i32,
+        _y: i32,
+        _z: i32,
+        _side: i32,
+    ) -> bool {
+        false
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if w.piston_tile(x, y, z).is_none() {
+            set_block_to_air(w, x, y, z);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        // While it is being replaced the spot no longer holds a moving
+        // block, so this only removes the tile entity.
+        clear_piston(w, x, y, z);
+    }
+
+    fn drop_as_item(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _meta: u8,
+        _fortune: i32,
+    ) -> bool {
+        if let Some(t) = w.piston_tile(x, y, z) {
+            drop_block_as_item(w, t.block, x, y, z, t.meta, 0);
+        }
+        true
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        None
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -4864,6 +5527,12 @@ pub(crate) fn vanilla_behavior(
             iron: blocks.def(id)?.material.name == "iron",
         }),
         "BlockFenceGate" => Arc::new(FenceGate),
+        "BlockPistonBase" => Arc::new(PistonBase {
+            id,
+            sticky: blocks.def(id)?.info.name == "minecraft:sticky_piston",
+        }),
+        "BlockPistonExtension" => Arc::new(PistonHead { id }),
+        "BlockPistonMoving" => Arc::new(PistonMoving),
         "BlockPressurePlate" => Arc::new(Plate {
             id,
             kind: if blocks.def(id)?.material.name == "wood" {

@@ -88,6 +88,16 @@ impl EntityFallingBlock {
     /// checked when it started to fall; should the world around have
     /// changed so that one needs behaviour that is not ported, the entity
     /// gives up before its removal, or waits in the air before landing.
+    /// `moveEntity(d)` from outside its own update (a piston pushing it).
+    pub fn move_by<M: ChunkMap + ?Sized>(&mut self, w: &mut Lighting<'_, M>, d: (f64, f64, f64)) {
+        let mut damage = |e: &mut Entity, _s: super::DamageSource, _a: f32| {
+            if !e.invulnerable {
+                e.velocity_changed = true;
+            }
+        };
+        w.move_entity(&mut self.base, d.0, d.1, d.2, false, &mut damage);
+    }
+
     pub fn update<M: ChunkMap + ?Sized>(&mut self, w: &mut Lighting<'_, M>, _items: &ItemRegistry) {
         if w.blocks.fast(self.block).is_air {
             self.base.set_dead();

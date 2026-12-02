@@ -179,6 +179,12 @@ pub struct World {
     pub difficulty: i32,
     /// `Item.itemRand` (unseeded, shared by every item).
     item_rand: JavaRandom,
+    /// `WorldServer.field_147490_S`: queued block events.
+    block_events: mc_world::tile::BlockEventQueue,
+    /// Block events run this tick, for the server to send (`S24`).
+    pub sent_block_events: Vec<mc_world::tile::BlockEvent>,
+    /// `loadedTileEntityList` (piston tile entities).
+    tile_list: mc_world::tile::TileList,
     /// The players' boxes (`getEntitiesWithinAABB` sees players too).
     pub player_boxes: Vec<mc_world::entity::EntityBox>,
     /// `BlockRedstoneTorch.field_150112_b` for this world.
@@ -229,6 +235,8 @@ struct Recorded {
     drops: Vec<mc_world::edit::BlockDrop>,
     effects: Vec<mc_world::edit::AuxEffect>,
     falling: Vec<mc_world::edit::FallingSpawn>,
+    block_events: Vec<mc_world::tile::BlockEvent>,
+    tiles_added: mc_world::tile::TileList,
 }
 
 impl Recorded {
@@ -240,6 +248,8 @@ impl Recorded {
             drops: std::mem::take(&mut view.drops),
             effects: std::mem::take(&mut view.effects),
             falling: std::mem::take(&mut view.falling),
+            block_events: std::mem::take(&mut view.block_events),
+            tiles_added: std::mem::take(&mut view.tiles_added),
         }
     }
 }
@@ -282,6 +292,9 @@ impl World {
             item_rand: JavaRandom::new_unseeded(),
             torch_toggles: Vec::new(),
             player_boxes: Vec::new(),
+            block_events: mc_world::tile::BlockEventQueue::default(),
+            sent_block_events: Vec::new(),
+            tile_list: Vec::new(),
             effects: Vec::new(),
             spawn: (0, 4, 0),
         }
@@ -353,6 +366,8 @@ impl World {
             view.total_time = total_time;
             view.entity_boxes = boxes;
             self.entities.update(&mut view, &self.items);
+            // Then the tile entities.
+            view.tick_tiles(&mut self.entities, &self.items, &mut self.tile_list);
             Recorded::take(&mut view)
         };
         self.finish_edit(recorded);
@@ -537,7 +552,13 @@ impl World {
             drops,
             effects,
             falling,
+            block_events,
+            tiles_added,
         } = recorded;
+        for e in block_events {
+            self.block_events.add(e);
+        }
+        self.tile_list.extend(tiles_added);
         for f in falling {
             let base = self.new_entity_base();
             let e = EntityFallingBlock::new(base, f.pos.0, f.pos.1, f.pos.2, f.block, f.metadata);
@@ -576,6 +597,27 @@ impl World {
             );
         }
         self.sounds.extend(sounds);
+    }
+
+    /// `func_147488_Z`: runs the queued block events (each in its own
+    /// edit); those that happened are kept for the server to send.
+    pub fn run_block_events(&mut self) {
+        let mut queue = std::mem::take(&mut self.block_events);
+        let mut sent = Vec::new();
+        let run = queue.run(|e| {
+            let (outcome, queued) = self.edit(|w| {
+                let o = w.run_block_event(e);
+                (o, std::mem::take(&mut w.block_events))
+            });
+            (outcome, queued)
+        });
+        sent.extend(run);
+        // Events queued by other edits meanwhile.
+        for e in std::mem::take(&mut self.block_events.clone_pending()) {
+            queue.add(e);
+        }
+        self.block_events = queue;
+        self.sent_block_events.extend(sent);
     }
 
     /// `WorldServer.tickUpdates(false)`: runs the due scheduled updates.
@@ -831,6 +873,25 @@ impl World {
                 },
             );
             self.load_entities(l.pos);
+            // onChunkLoad: its tile entities start ticking.
+            if let Some(column) = self.columns.get(&l.pos) {
+                let (cx, cz) = (column.chunk.x, column.chunk.z);
+                let mut keys: Vec<_> = column
+                    .chunk
+                    .pistons
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                keys.sort_unstable();
+                for (k, serial) in keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
+            }
         }
         while let Ok(done) = self.done_rx.try_recv() {
             let Some(column) = self.columns.get_mut(&done.pos) else {

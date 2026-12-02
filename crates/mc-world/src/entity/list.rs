@@ -228,6 +228,66 @@ impl EntityList {
         out
     }
 
+    /// `getEntitiesWithinAABBExcludingEntity(null, bb)`: every entity whose
+    /// box meets `bb`, chunk by chunk and list by list.
+    #[must_use]
+    pub fn entities_within(&self, bb: &AxisAlignedBB) -> Vec<i32> {
+        let mut out = Vec::new();
+        let (x0, x1) = (
+            floor_double((bb.min_x - 2.0) / 16.0),
+            floor_double((bb.max_x + 2.0) / 16.0),
+        );
+        let (z0, z1) = (
+            floor_double((bb.min_z - 2.0) / 16.0),
+            floor_double((bb.max_z + 2.0) / 16.0),
+        );
+        let y0 = floor_double((bb.min_y - 2.0) / 16.0).clamp(0, 15) as usize;
+        let y1 = floor_double((bb.max_y + 2.0) / 16.0).clamp(0, 15) as usize;
+        for cx in x0..=x1 {
+            for cz in z0..=z1 {
+                let Some(lists) = self.chunks.get(&(cx, cz)) else {
+                    continue;
+                };
+                for list in &lists[y0..=y1] {
+                    for &id in list {
+                        if self
+                            .items
+                            .get(&id)
+                            .is_some_and(|e| e.base().bb.intersects_with(bb))
+                        {
+                            out.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `TileEntityPiston.func_145863_a`: the entities in `bb` are moved by
+    /// `d` (`moveEntity`).
+    pub fn push_within<M: ChunkMap + ?Sized>(
+        &mut self,
+        w: &mut Lighting<'_, M>,
+        _items: &ItemRegistry,
+        bb: &AxisAlignedBB,
+        d: (f64, f64, f64),
+    ) {
+        for id in self.entities_within(bb) {
+            let Some(mut e) = self.items.remove(&id) else {
+                continue;
+            };
+            match &mut e {
+                WorldEntity::Item(item) => item.move_by(w, d),
+                WorldEntity::FallingBlock(f) => f.move_by(w, d),
+            }
+            if let Some(b) = w.entity_boxes.iter_mut().find(|b| b.id == id) {
+                b.bb = e.base().bb;
+            }
+            self.items.insert(id, e);
+        }
+    }
+
     /// `World.updateEntities` (the regular entities): ticks each loaded
     /// entity in order, moves it between chunk lists, and drops the dead.
     pub fn update<M: ChunkMap + ?Sized>(&mut self, w: &mut Lighting<'_, M>, items: &ItemRegistry) {

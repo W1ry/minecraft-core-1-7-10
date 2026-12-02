@@ -57,6 +57,8 @@ pub struct Chunk {
     pub modified: bool,
     /// Unmodelled data.
     pub extras: ChunkExtras,
+    /// `TileEntityPiston`s, by [`crate::tile::local_key`].
+    pub pistons: rustc_hash::FxHashMap<u16, crate::tile::PistonTile>,
 }
 
 impl Chunk {
@@ -84,6 +86,7 @@ impl Chunk {
             inhabited_time: 0,
             modified: false,
             extras: ChunkExtras::default(),
+            pistons: rustc_hash::FxHashMap::default(),
         }
     }
 

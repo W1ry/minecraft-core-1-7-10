@@ -674,6 +674,7 @@ impl Server {
                     let player = Placer {
                         yaw: player.rotation.0,
                         pitch: player.rotation.1,
+                        pos: player.pos,
                     };
                     let used = self
                         .world
@@ -711,6 +712,7 @@ impl Server {
             placer: Placer {
                 yaw: player.rotation.0,
                 pitch: player.rotation.1,
+                pos: player.pos,
             },
             bounding_box: player_box(player.pos),
         };
@@ -743,6 +745,24 @@ impl Server {
             let except = if e.by_player { actor } else { None };
             let (x, y, z) = e.pos;
             self.play_aux_sfx(except, e.effect_id, x, y, z, e.data);
+        }
+    }
+
+    /// `S24PacketBlockAction` for the block events that ran, to the players
+    /// within 64 blocks.
+    pub(super) fn send_block_events(&mut self) {
+        for e in std::mem::take(&mut self.world.sent_block_events) {
+            let (x, y, z) = e.pos;
+            let packet = clientbound::BlockAction {
+                x,
+                y: y as i16,
+                z,
+                event_id: (e.id & 255) as u8,
+                param: (e.param & 255) as u8,
+                block_id: i32::from(e.block),
+            };
+            let at = (f64::from(x), f64::from(y), f64::from(z));
+            self.send_to_all_near(None, at, 64.0, &packet);
         }
     }
 

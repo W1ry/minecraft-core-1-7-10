@@ -305,6 +305,47 @@ impl PacketBody for BlockChange {
     }
 }
 
+/// `S24PacketBlockAction`: a block event (piston moving, note played,
+/// chest lid) for clients to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockAction {
+    /// Block x.
+    pub x: i32,
+    /// Block y (`writeShort`).
+    pub y: i16,
+    /// Block z.
+    pub z: i32,
+    /// Event id (`writeByte`).
+    pub event_id: u8,
+    /// Event parameter (`writeByte`).
+    pub param: u8,
+    /// Block id (`& 4095`, VarInt).
+    pub block_id: i32,
+}
+
+impl PacketBody for BlockAction {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            x: r.read_i32()?,
+            y: r.read_i16()?,
+            z: r.read_i32()?,
+            event_id: r.read_u8()?,
+            param: r.read_u8()?,
+            block_id: r.read_var_int()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.x);
+        w.put_i16(self.y);
+        w.put_i32(self.z);
+        w.put_u8(self.event_id);
+        w.put_u8(self.param);
+        w.put_var_int(self.block_id & 4095);
+        Ok(())
+    }
+}
+
 /// `S28PacketEffect`: a client-side effect (sound and/or particles) by id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Effect {

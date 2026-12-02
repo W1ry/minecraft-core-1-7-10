@@ -471,6 +471,17 @@ fn expected_clientbound(name: &str) -> Clientbound {
             }
             .into(),
         ),
+        "s24_block_action" => play(
+            s::BlockAction {
+                x: -1_234_567,
+                y: 200,
+                z: 89,
+                event_id: 1,
+                param: 5,
+                block_id: 29,
+            }
+            .into(),
+        ),
         "s28_effect" => play(
             s::Effect {
                 effect_id: 2001,

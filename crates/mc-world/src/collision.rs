@@ -72,6 +72,8 @@ pub enum CollisionShape {
     PistonExtension,
     /// `BlockLilyPad` (none for boats).
     LilyPad,
+    /// `BlockPistonMoving`: its tile entity's block, part way moved.
+    Moving,
 }
 
 impl CollisionShape {
@@ -116,7 +118,7 @@ impl CollisionShape {
             // A moving piston's box comes from its tile entity; tile
             // entities are not modelled, so it has none (as vanilla without
             // the tile entity).
-            "BlockPistonMoving" => Self::Empty,
+            "BlockPistonMoving" => Self::Moving,
             "BlockFarmland" => Self::FullCube,
             "BlockCactus" => Self::Cactus,
             "BlockCake" => Self::Cake,
@@ -709,6 +711,19 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     ],
                 };
                 push(out, mask, f(b));
+            }
+            CollisionShape::Moving => {
+                // getCollisionBoundingBoxFromPool: from the tile entity
+                // (none without one).
+                if let Some(t) = self.piston_tile_at(x, y, z) {
+                    let mut f = t.progress_at(0.0);
+                    if t.extending {
+                        f = 1.0 - f;
+                    }
+                    if let Some(bb) = self.moving_box(&t, x, y, z, f) {
+                        push(out, mask, bb);
+                    }
+                }
             }
             CollisionShape::PistonBase => {
                 let b: Bounds = if meta & 8 == 0 {

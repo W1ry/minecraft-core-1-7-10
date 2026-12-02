@@ -35,7 +35,22 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
         sections: Box::new(chunk.sections().clone()),
         biomes: Some(Box::new(*chunk.biomes())),
         entities: chunk.extras.entities.clone(),
-        tile_entities: chunk.extras.tile_entities.clone(),
+        tile_entities: {
+            // The raw tile entities, then the pistons (TileEntityPiston).
+            let mut list = chunk.extras.tile_entities.clone();
+            let mut keys: Vec<_> = chunk.pistons.keys().copied().collect();
+            keys.sort_unstable();
+            for k in keys {
+                let t = &chunk.pistons[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
+            list
+        },
         tile_ticks: chunk.extras.tile_ticks.clone(),
     }
 }
@@ -56,9 +71,21 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry) -> Chunk {
     chunk.terrain_populated = blob.terrain_populated;
     chunk.light_populated = blob.light_populated;
     chunk.inhabited_time = blob.inhabited_time;
+    // Piston tile entities are modelled; the others stay raw.
+    let mut raw = Vec::new();
+    for t in blob.tile_entities {
+        match mc_world::tile::PistonTile::from_nbt(&t) {
+            Some(((x, y, z), piston)) => {
+                chunk
+                    .pistons
+                    .insert(mc_world::tile::local_key(x, y, z), piston);
+            }
+            None => raw.push(t),
+        }
+    }
     chunk.extras = ChunkExtras {
         entities: blob.entities,
-        tile_entities: blob.tile_entities,
+        tile_entities: raw,
         tile_ticks: blob.tile_ticks,
     };
     chunk.modified = false;

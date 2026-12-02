@@ -245,6 +245,13 @@ impl EntityItem {
     }
 
     /// The rest of `onUpdate`: friction, the bounce, ageing and despawn.
+    /// `moveEntity(d)` from outside its own update (a piston pushing it).
+    pub fn move_by<M: ChunkMap + ?Sized>(&mut self, w: &mut Lighting<'_, M>, d: (f64, f64, f64)) {
+        let health = &mut self.health;
+        let mut damage = |e: &mut Entity, s: DamageSource, a: f32| Self::attack(e, health, s, a);
+        w.move_entity(&mut self.base, d.0, d.1, d.2, false, &mut damage);
+    }
+
     pub fn update_after_merge<M: ChunkMap + ?Sized>(&mut self, w: &Lighting<'_, M>) {
         let e = &mut self.base;
         let mut friction = 0.98_f32;

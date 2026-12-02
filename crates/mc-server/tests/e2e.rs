@@ -1813,6 +1813,73 @@ async fn a_player_presses_a_plate() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_piston_extends_on_a_lever() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-piston-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 3, 3, feet.2.floor() as i32);
+    let piston = (ground.0, 4, ground.2);
+    let place = |item_id: i16, at: (i32, i32, i32)| serverbound::PlayerBlockPlacement {
+        x: at.0,
+        y: at.1 as u8,
+        z: at.2,
+        direction: 1,
+        stack: Some(ItemStackWire {
+            item_id,
+            count: 1,
+            damage: 0,
+            tag: None,
+        }),
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    };
+    for (item, at) in [(33, ground), (69, (ground.0, ground.1, ground.2 + 1))] {
+        steve
+            .play(serverbound::CreativeInventoryAction {
+                slot: 36,
+                stack: place(item, at).stack,
+            })
+            .await;
+        steve.play(place(item, at)).await;
+        let _ = block_change_at(&mut steve, (at.0, 4, at.2)).await;
+    }
+    // Flip the lever next to it.
+    let lever = (ground.0, 4, ground.2 + 1);
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: lever.0,
+            y: lever.1 as u8,
+            z: lever.2,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 0.5,
+            facing_z: 0.5,
+        })
+        .await;
+    let action = next_matching(&mut steve, |p| match p {
+        PlayClientbound::BlockAction(a) if (a.x, i32::from(a.y), a.z) == piston => {
+            Some((a.event_id, a.block_id))
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(action, (0, 33), "the piston's extend event");
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_door_is_placed_and_opened() {
     use mc_protocol::types::ItemStackWire;
 

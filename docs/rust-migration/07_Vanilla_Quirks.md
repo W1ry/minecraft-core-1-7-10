@@ -105,4 +105,8 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | A fence gate opened from its back turns round to open away from the player; opened from the front it keeps its facing. | `BlockFenceGate.onBlockActivated` | **Kept.** |
 | `getEntitiesWithinAABB` also returns entities already marked dead (merged items) until the entity loop removes them, so they still press plates for the rest of that tick. | `World.getEntitiesWithinAABB` | **Kept.** |
 | Entities only update where every chunk within 32 blocks is loaded, so items next to unloaded chunks hang in the air and never reach a plate. | `World.updateEntityWithOptionalForce` | **Kept.** |
+| A moving piston head's collision box is whatever bounds the head block last had (full after any collision check, a thin plate after a ray trace); the port uses the full cube. | `BlockPistonMoving.func_149964_a` | **Kept** (full cube). |
+| A tile entity landing pushes the entities in its full block 0.25 along the facing, also when a sticky piston pulls the block back. | `TileEntityPiston.updateEntity` | **Kept.** |
+| Pistons are powered from around the block above them (quasi-connectivity) but are not told when that power changes; they move on their next neighbour change. | `BlockPistonBase.isIndirectlyPowered` | **Kept.** |
+| `World.addBlockEvent` runs the event at once, `WorldServer` queues it to the end of the tick. | `WorldServer.addBlockEvent` | **Kept** (server behaviour). |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

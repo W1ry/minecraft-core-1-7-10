@@ -359,6 +359,7 @@ public class McProtocolGolden {
         set(s23, "field_148883_d", Blocks.wool);
         set(s23, "field_148884_e", 14);
         packet("s23_block_change", P, true, s23);
+        packet("s24_block_action", P, true, new S24PacketBlockAction(-1234567, 200, 89, Blocks.sticky_piston, 1, 5));
         packet("s28_effect", P, true, new S28PacketEffect(2001, -5, 300, 7, 1 + (3 << 12), false));
         packet("s29_sound", P, true, new S29PacketSoundEffect("dig.stone", (double) (-10.0F + 0.5F), (double) (64.0F + 0.5F), 3.5, 1.0F, 0.8F * 0.8F));
         packet("s29_sound_clamped", P, true, new S29PacketSoundEffect("random.pop", 1e10, -0.1, 0.0, 0.2F, 9.0F));

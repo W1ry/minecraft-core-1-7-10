@@ -343,6 +343,9 @@ impl Server {
         self.positions = positions;
         // updatePlayerInstances: block changes flagged since the last tick.
         self.send_block_updates();
+        // func_147488_Z: block events, sent to the players within 64.
+        self.world.run_block_events();
+        self.send_block_events();
         // updateEntities: the item entities.
         self.world.update_entities();
         self.sync_entity_events();
