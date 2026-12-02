@@ -85,6 +85,7 @@ Done:
 - Furnaces: `FurnaceRecipes` (22 vanilla smelting recipes + XP, 35 fuel burn times, mod-extensible), `TileEntityFurnace` (3 slots, `BurnTime`/`CookTime` NBT, 200-tick smelting, `lava_bucket` empty bucket return, `furnace`/`lit_furnace` switching), `BlockFurnace` (facings, `S2D` type 2, `breakBlock` drops, `getItemDropped` always unlit), `ContainerFurnace` + `SlotFurnace` (shift-click routing, fractional XP orbs, `S31` progress bars).
 - Nether wart, carpets, cocoa, lily pads and double plants.
 - Flower pots (`TileEntityFlowerPot`, `S35` description packets with chunks and block changes).
+- Beds: placing both halves (`ItemBed`) and breaking either half (`BlockBed`); sleeping is not ported.
 - The remaining redstone blocks: comparators, redstone lamps, redstone ore, daylight detectors, tripwires and hooks, note blocks.
 - Environmental damage and PvP: burning (`fire` ticks, `onFire`, water extinguishes, Fire Protection, watched burning flag), lava (`lava` 4 + 15s fire), suffocation (`inWall` 1), drowning (`air` watched object 1 with Respiration, `drown` 2 at `-20`), block contact (`BlockCactus`, `BlockFire` / `fire_in_bb`, `BlockWeb`), and `C02` PvP (`pvp` property, reach check, item attack damage, Sharpness, critical hits, Knockback + sprint `S12`, Fire Aspect, sword/tool wear, `0.3` exhaustion, `CombatTracker` attacker death messages).
 
@@ -177,7 +178,7 @@ Run the full pass **once**, before the final commit:
   - placing and breaking blocks with two players;
   - players seeing each other: spawn, sneak metadata, movement, arm swing, leave;
   - item entities: Q drop seen by another player, pickup, and a dropped stack surviving a restart;
-  - a torch dropping when its block is broken, a door placed and opened, sand falling, a fire lit with flint and steel, water poured and taken with buckets, a lily pad put on poured water, a sunflower placed and broken by its top, a flower pot filled, seen (`S35`) and kept across a restart, a lever placed and flipped, powered dust beside it, a pressure plate pressed by walking onto it, a piston flipped by a lever, grass dug by hand in survival, diamond ore mined for experience, a chest placed, opened (`S2D`), stored into, closed with `S24` lid events seen by another player, and persisted across restart, a furnace smelting iron ore with coal (`S31` progress, XP, and resuming mid-smelt across restart), a player burning in lava, drowning underwater, and two survival players hitting each other with `pvp=true`/`pvp=false`.
+  - a torch dropping when its block is broken, a door placed and opened, sand falling, a fire lit with flint and steel, water poured and taken with buckets, a lily pad put on poured water, a sunflower placed and broken by its top, a bed placed and broken by its head, a flower pot filled, seen (`S35`) and kept across a restart, a lever placed and flipped, powered dust beside it, a pressure plate pressed by walking onto it, a piston flipped by a lever, grass dug by hand in survival, diamond ore mined for experience, a chest placed, opened (`S2D`), stored into, closed with `S24` lid events seen by another player, and persisted across restart, a furnace smelting iron ore with coal (`S31` progress, XP, and resuming mid-smelt across restart), a player burning in lava, drowning underwater, and two survival players hitting each other with `pvp=true`/`pvp=false`.
 - **`mc-network/tests/connection.rs`**: transport, encryption, status.
 - **`mc-server/tests/crate_dag.rs`**: fails on any forbidden crate dependency (dev-dependencies included).
 - `cargo clippy --workspace --all-targets -- -D warnings` as part of the Definition of Done (§5). There is no CI; run both locally.
@@ -224,11 +225,13 @@ Expected to work:
 36. Lily pads go on still water (right-click while looking at the water), not on flowing water or ground, and pop off as an item when the water under them starts to flow or goes.
 37. Sunflowers, lilacs, double tall grass, large ferns, rose bushes and peonies go on grass, dirt or farmland with room above, as two blocks; breaking either half removes both and drops one plant (tall grass and large ferns drop nothing, but two tall grass or ferns with shears), and they pop off when their ground goes.
 38. Flower pots go on solid tops; right-clicking one with a flower, sapling, cactus, mushroom, dead bush or fern puts it in (one used up in survival), other players and players who join later see it, it stays after a restart, and breaking the pot (or its ground) drops the plant (not in creative) and the pot.
+39. Beds go on the top of a block, the foot on the clicked block and the head one block further along where the player looks, only when both spots are air (not tall grass or snow) over solid tops (not glass or a bottom slab); other players see both halves. Breaking either half removes the whole bed and drops one bed in survival (nothing in creative), and a bed stays when the ground under it goes.
 
 Expected limitations (not bugs at the current stage):
 - Edits whose reactions would read power from detector rails and other unported sources are refused.
 - Edits next to blocks that are not ported yet (rails, hoppers...) are refused; water and lava wait at such blocks instead of flowing past them.
 - Saplings do not grow (tree generation): their random ticks are not ported yet. Fire that would light TNT or a nether portal waits (neither is ported). Bone meal does nothing.
+- Right-clicking a bed does nothing: sleeping (`onBlockActivated`, `EntityPlayer.sleepInBedAt`, the bed spawn, skipping the night, beds exploding in the Nether and the End) is not ported yet.
 - In survival, redstone ore and other blocks whose drops are not ported yet cannot be broken: they come back.
 
 When the user reports a problem, ask for what they did, what they saw, and the server window output (`ERROR`/`WARN` lines, or everything after a crash).

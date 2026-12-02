@@ -253,6 +253,7 @@ pub fn places_blocks(item: &VanillaItem) -> bool {
         || matches!(
             item.class,
             "ItemDoor"
+                | "ItemBed"
                 | "ItemHoe"
                 | "ItemSeeds"
                 | "ItemSeedFood"
@@ -1394,6 +1395,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         }
         match item.class {
             "ItemDoor" => return self.use_door(item, stack, (x, y, z), side, user.placer),
+            "ItemBed" => return self.use_bed(stack, (x, y, z), side, user.placer),
             "ItemHoe" => return self.use_hoe((x, y, z), side),
             "ItemRedstone" => return self.use_redstone(stack, (x, y, z), side),
             "ItemFlintAndSteel" | "ItemFireball" => {
@@ -1725,6 +1727,54 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         self.set_block_with_flags(x, y + 1, z, door, 8 | i32::from(flip), 2);
         self.notify_neighbours(x, y, z, door);
         self.notify_neighbours(x, y + 1, z, door);
+        stack.size -= 1;
+        PlaceOutcome::Used(None)
+    }
+
+    /// `ItemBed.onItemUse`: from the top of a block only, the foot on the
+    /// air above it and the head one block along the player's facing
+    /// (`BlockBed.field_149981_a`), both on air over solid tops. The foot
+    /// is set first (flag 3) and the head only if the foot stayed. No place
+    /// sound; the stack shrinks even when the foot could not be set.
+    fn use_bed(
+        &mut self,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        side: i32,
+        placer: Placer,
+    ) -> PlaceOutcome {
+        if side != 1 {
+            return PlaceOutcome::Refused;
+        }
+        let y = y + 1;
+        let Some(bed) = self.blocks.id_from_name("bed") else {
+            return PlaceOutcome::Refused;
+        };
+        let facing = mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 3;
+        let (dx, dz) = crate::block::behavior::bed_direction(facing);
+        // canPlayerEdit: true for every vanilla item (canItemEditBlocks).
+        let air = |w: &Self, x: i32, y: i32, z: i32| {
+            w.blocks
+                .def(w.block_at(x, y, z))
+                .is_none_or(|d| d.material.name == "air")
+        };
+        use crate::block::behavior::has_solid_top_surface;
+        if !(air(self, x, y, z)
+            && air(self, x + dx, y, z + dz)
+            && has_solid_top_surface(self, x, y - 1, z)
+            && has_solid_top_surface(self, x + dx, y - 1, z + dz))
+        {
+            return PlaceOutcome::Refused;
+        }
+        for (px, pz) in [(x, z), (x + dx, z + dz)] {
+            if let Err(u) = self.check_set_block(px, y, pz, bed) {
+                return PlaceOutcome::Unsupported(u);
+            }
+        }
+        self.set_block(x, y, z, bed, facing);
+        if self.block_at(x, y, z) == bed {
+            self.set_block(x + dx, y, z + dz, bed, facing + 8);
+        }
         stack.size -= 1;
         PlaceOutcome::Used(None)
     }

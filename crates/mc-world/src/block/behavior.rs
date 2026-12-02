@@ -6332,6 +6332,119 @@ impl BlockBehavior for DoublePlant {
     }
 }
 
+/// `BlockBed.field_149981_a` (`bedDirections`): the step from the foot to
+/// the head for each facing (`metadata & 3`).
+#[must_use]
+pub fn bed_direction(facing: i32) -> (i32, i32) {
+    match facing & 3 {
+        0 => (0, 1),
+        1 => (-1, 0),
+        2 => (0, -1),
+        _ => (1, 0),
+    }
+}
+
+/// `BlockBed`: two halves along the facing (`metadata & 3`), `8` the head
+/// and `4` the occupied bit. Only the foot drops the bed item. Sleeping
+/// (`onBlockActivated`) is not ported.
+#[derive(Debug)]
+struct Bed {
+    id: u16,
+}
+
+impl Bed {
+    /// `isBlockHeadOfBed`.
+    fn is_head(meta: u8) -> bool {
+        meta & 8 != 0
+    }
+}
+
+impl BlockBehavior for Bed {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "getItemDropped"
+                | "dropBlockAsItemWithChance"
+                | "setBlockBoundsBasedOnState"
+                | "onBlockHarvested"
+                // The table's mobility 1 (pistons break beds).
+                | "getMobilityFlag"
+                // Pick block is client-side.
+                | "getItem"
+        )
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        let meta = w.metadata(x, y, z);
+        let (dx, dz) = bed_direction(i32::from(meta));
+        if Self::is_head(meta) {
+            if w.block(x - dx, y, z - dz) != self.id {
+                set_block_to_air(w, x, y, z);
+            }
+        } else if w.block(x + dx, y, z + dz) != self.id {
+            set_block_to_air(w, x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        if Self::is_head(metadata) {
+            None
+        } else {
+            // Items.bed.
+            Some(355)
+        }
+    }
+
+    fn drop_as_item(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        _fortune: i32,
+    ) -> bool {
+        // The head drops nothing (no rand draw); the foot with fortune 0.
+        if !Self::is_head(metadata) {
+            drop_items_default(w, own, Some(self), x, y, z, metadata, 0);
+        }
+        true
+    }
+
+    fn on_block_harvested(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        creative: bool,
+    ) {
+        if creative && Self::is_head(metadata) {
+            let (dx, dz) = bed_direction(i32::from(metadata));
+            if w.block(x - dx, y, z - dz) == self.id {
+                set_block_to_air(w, x - dx, y, z - dz);
+            }
+        }
+    }
+}
+
 /// `BlockCocoa`: hangs on the side of a jungle log, grows on random ticks
 /// (stage `(meta & 12) >> 2`, up to 2) and drops one bean, three when
 /// grown.
@@ -8458,6 +8571,7 @@ pub(crate) fn vanilla_behavior(
         }),
         "BlockCarpet" => Arc::new(Carpet { id }),
         "BlockCocoa" => Arc::new(Cocoa { id }),
+        "BlockBed" => Arc::new(Bed { id }),
         "BlockDoublePlant" => Arc::new(DoublePlant { id }),
         "BlockFlowerPot" => Arc::new(FlowerPot { id }),
         "BlockStone" => Arc::new(Drops {

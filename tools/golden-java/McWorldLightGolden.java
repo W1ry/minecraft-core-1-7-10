@@ -2952,6 +2952,84 @@ public class McWorldLightGolden {
         ticks(2);
         snapshot();
 
+        // Beds: placed in all four facings (yaws at the rounding edges),
+        // refused from the side or below, on a blocked foot or head spot
+        // and without a solid top under either half; each half broken by
+        // hand in survival, removed in survival and creative, replaced, and
+        // the ground under a half taken away.
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        fill(1, 70, 1, 14, 70, 14, 1, 0);
+        // Tall grass on stone beyond the fourth head pops off when the head
+        // notifies it.
+        fill(12, 71, 2, 12, 71, 2, 31, 1);
+        use(355, 0, 2, 70, 2, 1, 8, 16, 8, 0.0F);
+        use(355, 0, 5, 70, 2, 1, 8, 16, 8, 90.0F);
+        use(355, 0, 8, 70, 3, 1, 8, 16, 8, 180.0F);
+        use(355, 0, 10, 70, 2, 1, 3, 16, 12, 270.0F);
+        use(355, 0, 2, 70, 5, 1, 8, 16, 8, 44.9F);
+        use(355, 0, 5, 70, 5, 1, 8, 16, 8, 45.1F);
+        use(355, 0, 8, 70, 6, 1, 8, 16, 8, -100.0F);
+        use(355, 0, 12, 70, 6, 1, 8, 16, 8, 500.0F);
+        snapshot();
+        // Refusals.
+        use(355, 0, 2, 70, 8, 2, 8, 8, 0, 0.0F);
+        use(355, 0, 2, 70, 8, 0, 8, 0, 8, 0.0F);
+        use(355, 0, 2, 70, 8, 5, 16, 8, 8, 0.0F);
+        fill(4, 71, 8, 4, 71, 8, 31, 1);
+        use(355, 0, 4, 70, 8, 1, 8, 16, 8, 0.0F);
+        fill(6, 71, 9, 6, 71, 9, 20, 0);
+        use(355, 0, 6, 70, 8, 1, 8, 16, 8, 0.0F);
+        fill(8, 70, 9, 8, 70, 9, 0, 0);
+        use(355, 0, 8, 70, 8, 1, 8, 16, 8, 0.0F);
+        fill(10, 70, 9, 10, 70, 9, 20, 0);
+        use(355, 0, 10, 70, 8, 1, 8, 16, 8, 0.0F);
+        fill(12, 70, 8, 12, 70, 8, 44, 0);
+        use(355, 0, 12, 70, 8, 1, 8, 16, 8, 0.0F);
+        fill(12, 70, 11, 12, 70, 11, 44, 8);
+        use(355, 0, 12, 70, 11, 1, 8, 16, 8, 0.0F);
+        fill(2, 70, 12, 2, 70, 12, 44, 0);
+        use(355, 0, 2, 70, 11, 1, 8, 16, 8, 0.0F);
+        snapshot();
+        // Breaking: survival digging of the head and of the foot, plain
+        // removal of a head in survival, creative removal of either half.
+        minerAt(7 * 16, 71 * 16, 12 * 16, true);
+        hold(0, 0, 0, 0, 0, 0, 0, 7);
+        playerHarvest(2, 71, 3);
+        playerHarvest(5, 71, 2);
+        harvest(8, 71, 2, false);
+        harvest(11, 71, 2, true);
+        harvest(2, 71, 5, true);
+        // A creative foot with another bed's foot behind it: only its own
+        // head goes.
+        use(355, 0, 6, 70, 11, 1, 8, 16, 8, 180.0F);
+        use(355, 0, 6, 70, 12, 1, 8, 16, 8, 0.0F);
+        harvest(6, 71, 12, true);
+        // A creative lone head with stone where its foot would be.
+        setBlock(8, 71, 11, 1, 0);
+        setBlock(8, 71, 12, 26, 8);
+        harvest(8, 71, 12, true);
+        ticks(2);
+        snapshot();
+        // A head replaced by stone, a head replaced by an occupied head
+        // and then its foot set to air, a head set to air, the ground under
+        // a foot and a head taken away (beds do not check it), and a lone
+        // occupied foot and a lone head notified.
+        setBlock(4, 71, 5, 1, 0);
+        setBlock(9, 71, 6, 26, 15);
+        setBlock(8, 71, 6, 0, 0);
+        setBlock(12, 71, 12, 0, 0);
+        setBlock(12, 70, 6, 0, 0);
+        setBlock(12, 70, 5, 0, 0);
+        setBlock(2, 71, 13, 26, 4);
+        setBlock(4, 71, 13, 26, 9);
+        setBlock(2, 72, 13, 1, 0);
+        setBlock(4, 72, 13, 1, 0);
+        ticks(2);
+        snapshot();
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        ticks(2);
+        snapshot();
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;

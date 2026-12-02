@@ -1888,6 +1888,125 @@ async fn a_flower_pot_is_filled_seen_and_kept_across_restart() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The block ids and metadata `c` is told for every position of `wanted`,
+/// from S23 or S22, the latest change of each once all are seen.
+async fn block_states_at(
+    c: &mut Client,
+    wanted: &[(i32, i32, i32)],
+    done: impl Fn(&[(i32, u8)]) -> bool,
+) -> Vec<(i32, u8)> {
+    let mut seen: Vec<Option<(i32, u8)>> = vec![None; wanted.len()];
+    loop {
+        let changes = next_matching(c, |p| {
+            let found: Vec<(usize, (i32, u8))> = match p {
+                PlayClientbound::BlockChange(b) => wanted
+                    .iter()
+                    .position(|&w| w == (b.x, i32::from(b.y), b.z))
+                    .map(|i| (i, (b.block_id, b.metadata)))
+                    .into_iter()
+                    .collect(),
+                PlayClientbound::MultiBlockChange(m) => m
+                    .records
+                    .iter()
+                    .filter_map(|&(pos, state)| {
+                        let at = (
+                            m.chunk_x * 16 + i32::from(pos >> 12),
+                            i32::from(pos & 255),
+                            m.chunk_z * 16 + i32::from((pos >> 8) & 15),
+                        );
+                        let i = wanted.iter().position(|&w| w == at)?;
+                        Some((i, (i32::from(state >> 4), (state & 15) as u8)))
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (!found.is_empty()).then_some(found)
+        })
+        .await;
+        for (i, state) in changes {
+            seen[i] = Some(state);
+        }
+        if seen.iter().all(Option::is_some) {
+            let states: Vec<(i32, u8)> = seen.iter().map(|s| s.unwrap()).collect();
+            if done(&states) {
+                return states;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bed_is_placed_and_broken_by_its_head() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-bed-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let _ = spawn_of(&mut alex).await;
+    // walk_east faced Steve east (yaw 90): facing 1, the head one block west.
+    let ground = (feet.0.floor() as i32 + 3, 3, feet.2.floor() as i32);
+    let foot = (ground.0, 4, ground.2);
+    let head = (ground.0 - 1, 4, ground.2);
+    wait_for_chunk(&mut alex, (foot.0 >> 4, foot.2 >> 4)).await;
+    let bed = ItemStackWire {
+        item_id: 355,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(bed.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(bed),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    // Alex sees the foot (metadata 1) and the head (1 | 8).
+    let placed = block_states_at(&mut alex, &[foot, head], |s| {
+        s.iter().all(|&(id, _)| id == 26)
+    })
+    .await;
+    assert_eq!(placed, vec![(26, 1), (26, 9)]);
+    // Steve breaks the head in creative: the foot goes with it.
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 0,
+            x: head.0,
+            y: head.1 as u8,
+            z: head.2,
+            face: 1,
+        })
+        .await;
+    let gone = block_states_at(&mut alex, &[foot, head], |s| {
+        s.iter().all(|&(id, _)| id == 0)
+    })
+    .await;
+    assert_eq!(gone, vec![(0, 0), (0, 0)]);
+    drop(alex);
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;
