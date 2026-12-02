@@ -73,6 +73,7 @@ Done:
 - Collision boxes of every block, entity physics (`moveEntity`, currents, lava, fire) and item entities: Q / ctrl-Q and creative drops, merging, pickup, despawn, saving with the chunk.
 - Block drops (`dropBlockAsItem`), torches, ladders, doors, falling sand and gravel, flowers, saplings, tall grass, dead bushes, mushrooms.
 - Random ticks (`func_147456_g`): mushrooms spread, flowing water and lava move on, still water freezes in cold biomes, cave ambience, grass and mycelium spread and die, leaves decay, ice and snow melt.
+- Farming: hoes and farmland, wheat, carrots and potatoes, cactus and sugar cane.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
@@ -185,12 +186,13 @@ Expected to work:
 12. Grass spreads onto nearby dirt in daylight and dies under a block; leaves of a tree whose logs were broken decay over a few minutes, dropping saplings (and apples from oak); ice and snow melt next to glowstone or torches.
 13. Flowers, saplings, tall grass and ferns go on grass and dirt, dead bushes on sand, clay and dirt, mushrooms on mycelium or podzol (or in the dark). Breaking the ground pops them off as items (tall grass sometimes gives seeds); water washes them away.
 14. Q drops one item, ctrl+Q the stack, and dragging an item out of the creative inventory throws it. Items fall, bounce, slide further on ice, float along water currents, burn in lava and fire, merge into stacks, and are picked up after 2 seconds with the pop sound. Thrown items stay after a restart and vanish after 5 minutes (1 minute for creative drops).
+15. A hoe turns grass and dirt into farmland (a survival hoe wears out); farmland near water darkens and stays, far from it dries back to dirt unless planted. Seeds, carrots and potatoes go on farmland and grow over time in the light, dropping their crop and seeds when grown. Cactus goes on sand and breaks when a block is put beside it; sugar cane goes on grass, dirt or sand next to water and drops when the water goes. Both grow three high.
 
 Expected limitations (not bugs at the current stage):
-- Chests, crops, water and lava pop back after placing.
+- Chests, melon and pumpkin seeds, water and lava pop back after placing.
 - Edits that would make a door react near a redstone source (lever, button, redstone torch...) are refused.
-- Edits next to blocks that are not ported yet (crops, cactus, sugar cane, redstone, chests...) are refused; water and lava wait at such blocks instead of flowing past them.
-- Saplings do not grow (tree generation), crops, cactus, sugar cane and vines do not grow, fire does not exist: their random ticks are not ported yet.
+- Edits next to blocks that are not ported yet (stems, vines, redstone, chests...) are refused; water and lava wait at such blocks instead of flowing past them.
+- Saplings do not grow (tree generation), stems and vines do not grow, fire does not exist: their random ticks are not ported yet. Bone meal does nothing, farmland is not trampled and cactus does not hurt.
 - Water and lava cannot be placed yet (buckets are not ported); they flow in worlds that already contain them.
 - Damage, death and knockback between players do nothing.
 - Survival digging does not break blocks.

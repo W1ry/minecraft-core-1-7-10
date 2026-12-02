@@ -208,6 +208,72 @@ impl Server {
         }
     }
 
+    /// `ItemStack.damageItem(amount, player)` for a survival player: wear
+    /// on a damageable stack, less with Unbreaking (the player's `rand`);
+    /// past its durability it breaks with `random.break`.
+    pub(super) fn damage_item(&mut self, index: usize, stack: &mut ItemStack, amount: i32) {
+        if !stack.is_damageable(&self.items) {
+            return;
+        }
+        let Some(item) = self.items.get(i32::from(stack.item)) else {
+            return;
+        };
+        let armor = item.class == "ItemArmor";
+        let max = item.max_damage;
+        // EnchantmentHelper.getEnchantmentLevel(unbreaking (34), stack).
+        let level = stack.tag.as_ref().map_or(0, |t| {
+            let list = t.get_list("ench", mc_core::nbt::tag_id::COMPOUND);
+            (0..list.len())
+                .map(|i| list.get_compound_at(i))
+                .find(|e| e.get_short("id") == 34)
+                .map_or(0, |e| i32::from(e.get_short("lvl")))
+        });
+        let mut amount = amount;
+        let rand = &mut self.players[index].rand;
+        if amount > 0 {
+            let mut negated = 0;
+            for _ in 0..amount {
+                if level <= 0 {
+                    break;
+                }
+                // EnchantmentDurability.negateDamage.
+                let kept = if armor && rand.next_float() < 0.6 {
+                    false
+                } else {
+                    rand.next_int_bounded(level + 1) > 0
+                };
+                if kept {
+                    negated += 1;
+                }
+            }
+            amount -= negated;
+            if amount <= 0 {
+                return;
+            }
+        }
+        stack.set_damage(stack.damage() + amount);
+        if stack.damage() > max {
+            // renderBrokenItemStack: the sound (World.rand), then five
+            // particles from the player's own rand.
+            let pos = self.players[index].pos;
+            let pitch = 0.8 + self.world.rand().next_float() * 0.4;
+            self.world.play_sound(WorldSound {
+                name: "random.break",
+                pos,
+                volume: 0.8,
+                pitch,
+            });
+            let rand = &mut self.players[index].rand;
+            for _ in 0..5 {
+                for _ in 0..3 {
+                    rand.next_float();
+                }
+            }
+            stack.size = (stack.size - 1).max(0);
+            stack.set_damage(0);
+        }
+    }
+
     /// `EntityPlayer.dropOneItem(all)`: throws one item (or the stack)
     /// from the selected slot.
     fn drop_held_item(&mut self, index: usize, all: bool) {
@@ -560,13 +626,16 @@ impl Server {
             },
             bounding_box: player_box(player.pos),
         };
-        let outcome = self
-            .world
-            .edit(|w| w.use_item(item, &mut stack, (x, y, z), side, hit, user, &entities));
+        let (outcome, wear) = self.world.edit(|w| {
+            let o = w.use_item(item, &mut stack, (x, y, z), side, hit, user, &entities);
+            (o, std::mem::take(&mut w.tool_damage))
+        });
         if creative {
             // Creative placement keeps the stack as it was.
             stack.set_damage(damage);
             stack.size = size;
+        } else if wear > 0 {
+            self.damage_item(index, &mut stack, wear);
         }
         match outcome {
             PlaceOutcome::Unsupported(u) => debug!("not placing at ({x}, {y}, {z}): {u:?}"),

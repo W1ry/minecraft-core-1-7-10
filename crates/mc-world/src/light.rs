@@ -121,6 +121,9 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub skylight_subtracted: i32,
     /// `playAuxSFXAtEntity` calls, for the caller to send.
     pub effects: Vec<crate::edit::AuxEffect>,
+    /// Wear on the tool used in this edit (`ItemHoe`'s `damageItem(1)`),
+    /// for the caller to apply to the player's stack.
+    pub tool_damage: i32,
     /// Falling blocks to spawn (`new EntityFallingBlock`).
     pub falling: Vec<crate::edit::FallingSpawn>,
     /// `World.rand` (a private one when the caller gave none).
@@ -157,6 +160,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             skylight_subtracted: 0,
             effects: Vec::new(),
             falling: Vec::new(),
+            tool_damage: 0,
             rand: None,
             own_rand: None,
         }

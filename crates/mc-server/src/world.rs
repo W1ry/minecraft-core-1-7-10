@@ -334,6 +334,11 @@ impl World {
         self.finish_edit(recorded);
     }
 
+    /// `World.rand`.
+    pub fn rand(&mut self) -> &mut JavaRandom {
+        &mut self.rand
+    }
+
     /// `playSoundEffect` / `playSoundAtEntity` from outside a world edit.
     pub fn play_sound(&mut self, sound: WorldSound) {
         self.sounds.push(sound);

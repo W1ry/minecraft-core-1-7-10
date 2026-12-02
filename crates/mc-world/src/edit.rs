@@ -188,10 +188,35 @@ pub fn item_block_metadata(item: &VanillaItem, damage: i32) -> Option<i32> {
     }
 }
 
+/// `ItemSeeds` / `ItemSeedFood`: (item, crop block, soil block).
+const SEED_ITEMS: &[(&str, &str, &str)] = &[
+    ("minecraft:wheat_seeds", "wheat", "farmland"),
+    ("minecraft:melon_seeds", "melon_stem", "farmland"),
+    ("minecraft:pumpkin_seeds", "pumpkin_stem", "farmland"),
+    ("minecraft:nether_wart", "nether_wart", "soul_sand"),
+    ("minecraft:carrot", "carrots", "farmland"),
+    ("minecraft:potato", "potatoes", "farmland"),
+];
+
+/// `ItemReed`: (item, the block it places).
+const REED_ITEMS: &[(&str, &str)] = &[
+    ("minecraft:reeds", "reeds"),
+    ("minecraft:cake", "cake"),
+    ("minecraft:repeater", "unpowered_repeater"),
+    ("minecraft:comparator", "unpowered_comparator"),
+    ("minecraft:cauldron", "cauldron"),
+    ("minecraft:brewing_stand", "brewing_stand"),
+    ("minecraft:flower_pot", "flower_pot"),
+];
+
 /// Whether [`Lighting::use_item`] knows how `item` places blocks.
 #[must_use]
 pub fn places_blocks(item: &VanillaItem) -> bool {
-    item_block_metadata(item, 0).is_some() || item.class == "ItemDoor"
+    item_block_metadata(item, 0).is_some()
+        || matches!(
+            item.class,
+            "ItemDoor" | "ItemHoe" | "ItemSeeds" | "ItemSeedFood" | "ItemReed"
+        )
 }
 
 /// A block placed by an item.
@@ -846,10 +871,142 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 return self.merge_slab(stack, (ax, ay, az), double, adjacent_meta, &everyone);
             }
         }
-        if item.class == "ItemDoor" {
-            return self.use_door(item, stack, (x, y, z), side, user.placer);
+        match item.class {
+            "ItemDoor" => return self.use_door(item, stack, (x, y, z), side, user.placer),
+            "ItemHoe" => return self.use_hoe((x, y, z), side),
+            "ItemSeeds" | "ItemSeedFood" => return self.use_seeds(item, stack, (x, y, z), side),
+            "ItemReed" => {
+                let mut everyone = others.to_vec();
+                everyone.push(user.bounding_box);
+                return self.use_reed(item, stack, (x, y, z), side, hit, &everyone);
+            }
+            _ => {}
         }
         self.use_item_block(item, stack, (x, y, z), side, hit, user.placer, others)
+    }
+
+    /// `ItemHoe.onItemUse`: grass or dirt with air above becomes farmland
+    /// (not from below), with the farmland's step sound. The tool's wear
+    /// goes to [`Lighting::tool_damage`] for the caller.
+    fn use_hoe(&mut self, (x, y, z): (i32, i32, i32), side: i32) -> PlaceOutcome {
+        let id = self.block_at(x, y, z);
+        let named = |n: &str| self.blocks.id_from_name(n) == Some(id);
+        let above_air = self
+            .blocks
+            .def(self.block_at(x, y + 1, z))
+            .is_none_or(|d| d.material.name == "air");
+        if side == 0 || !above_air || !(named("grass") || named("dirt")) {
+            return PlaceOutcome::Refused;
+        }
+        let Some(farmland) = self.blocks.id_from_name("farmland") else {
+            return PlaceOutcome::Refused;
+        };
+        if let Err(u) = self.check_set_block(x, y, z, farmland) {
+            return PlaceOutcome::Unsupported(u);
+        }
+        if let Some(def) = self.blocks.def(farmland) {
+            let sound = def.info.sound;
+            self.sounds.push(WorldSound {
+                name: sound.step,
+                pos: (
+                    f64::from(x as f32 + 0.5),
+                    f64::from(y as f32 + 0.5),
+                    f64::from(z as f32 + 0.5),
+                ),
+                volume: (sound.volume + 1.0) / 2.0,
+                pitch: sound.pitch * 0.8,
+            });
+        }
+        self.set_block(x, y, z, farmland, 0);
+        self.tool_damage += 1;
+        PlaceOutcome::Used(None)
+    }
+
+    /// `ItemSeeds.onItemUse` / `ItemSeedFood.onItemUse`: the crop on top of
+    /// its soil, when there is air above.
+    fn use_seeds(
+        &mut self,
+        item: &VanillaItem,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        side: i32,
+    ) -> PlaceOutcome {
+        let Some(&(_, crop, soil)) = SEED_ITEMS.iter().find(|s| s.0 == item.name) else {
+            return PlaceOutcome::Refused;
+        };
+        let (Some(crop), Some(soil)) = (
+            self.blocks.id_from_name(crop),
+            self.blocks.id_from_name(soil),
+        ) else {
+            return PlaceOutcome::Refused;
+        };
+        let above_air = self.blocks.fast(self.block_at(x, y + 1, z)).is_air;
+        if side != 1 || self.block_at(x, y, z) != soil || !above_air {
+            return PlaceOutcome::Refused;
+        }
+        if let Err(u) = self.check_set_block(x, y + 1, z, crop) {
+            return PlaceOutcome::Unsupported(u);
+        }
+        self.set_block(x, y + 1, z, crop, 0);
+        stack.size -= 1;
+        PlaceOutcome::Used(None)
+    }
+
+    /// `ItemReed.onItemUse`: like `ItemBlock` for the block it stands for,
+    /// but without the height check, with every entity in the way (the
+    /// user too), and `true` even when nothing was placed.
+    fn use_reed(
+        &mut self,
+        item: &VanillaItem,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        side: i32,
+        hit: (f32, f32, f32),
+        everyone: &[AxisAlignedBB],
+    ) -> PlaceOutcome {
+        let Some(block) = REED_ITEMS
+            .iter()
+            .find(|r| r.0 == item.name)
+            .and_then(|r| self.blocks.id_from_name(r.1))
+        else {
+            return PlaceOutcome::Refused;
+        };
+        let named = |w: &Self, n: &str, id: u16| w.blocks.id_from_name(n) == Some(id);
+        let clicked = self.block_at(x, y, z);
+        let mut side = side;
+        let (x, y, z) =
+            if named(self, "snow_layer", clicked) && self.block_metadata(x, y, z) & 7 < 1 {
+                side = 1;
+                (x, y, z)
+            } else if !named(self, "vine", clicked)
+                && !named(self, "tallgrass", clicked)
+                && !named(self, "deadbush", clicked)
+            {
+                offset(x, y, z, side)
+            } else {
+                (x, y, z)
+            };
+        if stack.size == 0 {
+            return PlaceOutcome::Refused;
+        }
+        if let Some(u) = missing_hook(self.blocks, block, PLACE_HOOKS) {
+            return PlaceOutcome::Unsupported(u);
+        }
+        if !self.can_place_on_side(block, x, y, z, everyone) {
+            return PlaceOutcome::Used(None);
+        }
+        if let Err(u) = self.check_set_block(x, y, z, block) {
+            return PlaceOutcome::Unsupported(u);
+        }
+        let behavior = self.behavior(block);
+        let metadata = behavior
+            .as_ref()
+            .map_or(0, |b| b.on_block_placed_in(self, x, y, z, side, hit, 0));
+        if self.set_block(x, y, z, block, metadata) {
+            self.play_place_sound(block, x, y, z);
+            stack.size -= 1;
+        }
+        PlaceOutcome::Used(None)
     }
 
     /// `ItemDoor.onItemUse`: a door (wooden for the wooden door item, iron
@@ -1218,13 +1375,13 @@ mod tests {
         let lookup = RegistryLookup(&blocks);
         grid.chunk_mut(0, 0)
             .unwrap()
-            .set_block_raw(&lookup, true, 3, 5, 3, 81, 0);
+            .set_block_raw(&lookup, true, 3, 5, 3, 66, 0);
         let mut queue = LightQueue::default();
         let world = Lighting::new(&mut grid, &blocks, true, &mut queue);
         assert_eq!(
             world.check_set_block(4, 5, 3, 1),
             Err(Unsupported {
-                block: 81,
+                block: 66,
                 what: "onNeighborBlockChange"
             })
         );

@@ -90,7 +90,8 @@ public class McWorldLightGolden {
          *  the others are skipped there, and so here. */
         static final Set<String> PORTED_RANDOM_TICKS = new HashSet<>(Arrays.asList(
             "BlockTorch", "BlockFlower", "BlockTallGrass", "BlockDeadBush", "BlockMushroom", "BlockDynamicLiquid",
-            "BlockGrass", "BlockMycelium", "BlockIce", "BlockSnowBlock", "BlockSnow", "BlockOldLeaf", "BlockNewLeaf"));
+            "BlockGrass", "BlockMycelium", "BlockIce", "BlockSnowBlock", "BlockSnow", "BlockOldLeaf", "BlockNewLeaf",
+            "BlockFarmland", "BlockCrops", "BlockCarrot", "BlockPotato", "BlockCactus", "BlockReed"));
 
         void setLcg(int lcg, int countdown) throws Exception {
             this.updateLCG = lcg;
@@ -906,6 +907,69 @@ public class McWorldLightGolden {
         for (int x = 36; x <= 43; x++) for (int y = 6; y <= 8; y++) for (int z = -30; z <= -28; z++) updateTick(x, y, z, 1);
         snapshot();
         timeOfDay(1000);
+
+        // Farming (chunk (-1, 2)): hoeing, planting, wet and dry farmland,
+        // crops growing and dropping, cactus and sugar cane growing and
+        // breaking.
+        seed(6060);
+        setBlock(-8, 4, 34, 9, 0);
+        use(290, 0, -10, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -9, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -7, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -6, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -9, 4, 35, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -11, 4, 32, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -2, 4, 40, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -10, 4, 36, 0, 8, 0, 8, 0.0F);
+        setBlock(-4, 5, 34, 1, 0);
+        use(290, 0, -4, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -10, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(391, 0, -9, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(392, 0, -7, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -6, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -9, 4, 35, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -12, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -10, 4, 34, 2, 8, 8, 0, 0.0F);
+        for (int x = -11; x <= -2; x++) for (int z = 32; z <= 40; z++) updateTick(x, 4, z, 1);
+        for (int x = -10; x <= -6; x++) for (int z = 34; z <= 35; z++) updateTick(x, 5, z, 300);
+        snapshot();
+        harvest(-10, 4, 34);
+        harvest(-9, 4, 34);
+        harvest(-7, 4, 34);
+        harvest(-6, 4, 34);
+        setBlock(-11, 5, 32, 1, 0);
+        for (int x = -11; x <= -2; x++) for (int z = 32; z <= 40; z++) updateTick(x, 4, z, 8);
+        snapshot();
+        setBlock(2, 5, 32, 9, 0);
+        use(290, 0, 1, 4, 36, 1, 8, 16, 8, 0.0F);
+        use(290, 0, 1, 4, 37, 1, 8, 16, 8, 0.0F);
+        use(295, 0, 1, 4, 37, 1, 8, 16, 8, 0.0F);
+        updateTick(1, 4, 36, 1);
+        updateTick(1, 4, 37, 1);
+        setBlock(2, 5, 32, 0, 0);
+        updateTick(1, 4, 36, 4);
+        snapshot();
+        updateTick(1, 4, 36, 5);
+        updateTick(1, 4, 37, 9);
+        fill(-14, 4, 38, -12, 4, 38, 12, 0);
+        use(81, 0, -14, 4, 38, 1, 8, 16, 8, 0.0F);
+        use(81, 0, -13, 4, 38, 1, 8, 16, 8, 0.0F);
+        use(81, 0, -12, 4, 38, 1, 8, 16, 8, 0.0F);
+        updateTick(-14, 5, 38, 60);
+        updateTick(-14, 6, 38, 60);
+        updateTick(-14, 7, 38, 20);
+        updateTick(-12, 5, 38, 20);
+        setBlock(-13, 6, 38, 1, 0);
+        fill(-8, 4, 30, -8, 4, 30, 12, 0);
+        setBlock(-8, 4, 31, 9, 0);
+        use(338, 0, -8, 4, 30, 1, 8, 16, 8, 0.0F);
+        use(338, 0, -6, 4, 30, 1, 8, 16, 8, 0.0F);
+        use(338, 0, -8, 5, 30, 1, 8, 16, 8, 0.0F);
+        updateTick(-8, 5, 30, 40);
+        updateTick(-8, 6, 30, 40);
+        setBlock(-8, 4, 31, 1, 0);
+        updateTick(-8, 5, 30, 1);
+        snapshot();
 
         // Random ticks (WorldServer.func_147456_g) around a player in
         // chunk (0, 0): the active chunks in HashSet order, the light check,

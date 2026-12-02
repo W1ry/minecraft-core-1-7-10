@@ -1302,6 +1302,16 @@ enum PlantKind {
     DeadBush,
     /// `BlockMushroom`: on mycelium, podzol, or a full block in the dark.
     Mushroom,
+    /// `BlockCrops` and its carrot and potato: on farmland, growing in the
+    /// light; drop seeds (or the crop when grown).
+    Crop {
+        /// `getSeed()`.
+        seed: u16,
+        /// `getCrop()`.
+        crop: u16,
+        /// `BlockPotato`: sometimes a poisonous potato too.
+        potato: bool,
+    },
 }
 
 /// `BlockBush` and the plants built on it: they need the right ground
@@ -1325,6 +1335,7 @@ impl Plant {
                 .iter()
                 .any(|n| Self::named(w, ground, n)),
             PlantKind::Mushroom => w.blocks().def(ground).is_some_and(|d| d.info.full_block),
+            PlantKind::Crop { .. } => Self::named(w, ground, "farmland"),
             _ => ["grass", "dirt", "farmland"]
                 .iter()
                 .any(|n| Self::named(w, ground, n)),
@@ -1352,6 +1363,36 @@ impl Plant {
             drop_block_as_item(w, self.id, x, y, z, meta, 0);
             w.set_block_with_flags(x, y, z, 0, 0, 2);
         }
+    }
+
+    /// `BlockCrops.func_149864_n`: the growth rate from the farmland
+    /// around (wet counts more) and how the crops are planted.
+    fn crop_growth_rate(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> f32 {
+        let me = |x: i32, z: i32| w.block(x, y, z) == self.id;
+        let farmland = w.blocks().id_from_name("farmland");
+        let mut rate = 1.0_f32;
+        let rows = me(x - 1, z) || me(x + 1, z);
+        let cols = me(x, z - 1) || me(x, z + 1);
+        let diagonal = me(x - 1, z - 1) || me(x + 1, z - 1) || me(x + 1, z + 1) || me(x - 1, z + 1);
+        for bx in x - 1..=x + 1 {
+            for bz in z - 1..=z + 1 {
+                let mut v = 0.0_f32;
+                if Some(w.block(bx, y - 1, bz)) == farmland {
+                    v = 1.0;
+                    if w.metadata(bx, y - 1, bz) > 0 {
+                        v = 3.0;
+                    }
+                }
+                if bx != x || bz != z {
+                    v /= 4.0;
+                }
+                rate += v;
+            }
+        }
+        if diagonal || (rows && cols) {
+            rate /= 2.0;
+        }
+        rate
     }
 
     /// `BlockMushroom.updateTick`: now and then a mushroom spreads to a
@@ -1396,6 +1437,20 @@ impl Plant {
 
 impl BlockBehavior for Plant {
     fn ports(&self, hook: &str) -> bool {
+        if matches!(self.kind, PlantKind::Crop { .. }) {
+            return matches!(
+                hook,
+                "updateTick"
+                    | "onNeighborBlockChange"
+                    | "quantityDropped"
+                    | "getItemDropped"
+                    | "dropBlockAsItemWithChance"
+                    | "canPlaceBlockAt"
+                    | "canBlockStay"
+                    | "getCollisionBoundingBoxFromPool"
+                    | "getItem"
+            );
+        }
         match hook {
             "onNeighborBlockChange"
             | "canPlaceBlockAt"
@@ -1433,9 +1488,50 @@ impl BlockBehavior for Plant {
     fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
         if self.kind == PlantKind::Mushroom {
             self.spread(w, x, y, z);
-        } else {
-            self.check_and_drop(w, x, y, z);
+            return;
         }
+        self.check_and_drop(w, x, y, z);
+        if matches!(self.kind, PlantKind::Crop { .. }) && w.block_light(x, y + 1, z) >= 9 {
+            // Runs on even if the crop just dropped (vanilla does too).
+            let meta = i32::from(w.metadata(x, y, z));
+            if meta < 7 {
+                let rate = self.crop_growth_rate(w, x, y, z);
+                if w.rand().next_int_bounded((25.0 / rate) as i32 + 1) == 0 {
+                    w.set_metadata_with_notify(x, y, z, meta + 1, 2);
+                }
+            }
+        }
+    }
+
+    fn drop_as_item(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        meta: u8,
+        fortune: i32,
+    ) -> bool {
+        let PlantKind::Crop { seed, potato, .. } = self.kind else {
+            return false;
+        };
+        // Block.dropBlockAsItemWithChance(meta, chance, 0): one item.
+        let _ = w.rand().next_float();
+        if let Some(item) = self.item_dropped(own, w, meta, 0) {
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(item, 1, 0));
+        }
+        if meta >= 7 {
+            for _ in 0..3 + fortune {
+                if w.rand().next_int_bounded(15) <= i32::from(meta) {
+                    drop_stack(w, x, y, z, crate::item::ItemStack::new(seed, 1, 0));
+                }
+            }
+        }
+        if potato && meta >= 7 && w.rand().next_int_bounded(50) == 0 {
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(394, 1, 0));
+        }
+        true
     }
 
     fn quantity_dropped(&self, w: &mut dyn BlockWorld, _metadata: u8, fortune: i32) -> i32 {
@@ -1454,6 +1550,7 @@ impl BlockBehavior for Plant {
         _fortune: i32,
     ) -> Option<u16> {
         match self.kind {
+            PlantKind::Crop { seed, crop, .. } => Some(if _metadata == 7 { crop } else { seed }),
             PlantKind::TallGrass => (w.rand().next_int_bounded(8) == 0).then_some(295),
             PlantKind::DeadBush => None,
             _ => item_from_block(w.blocks(), own),
@@ -1648,6 +1745,285 @@ impl BlockBehavior for Snow {
     }
 }
 
+/// `BlockFarmland`: kept wet (7) by water within four blocks, drying out
+/// step by step and back to dirt when dry with nothing planted; turns to
+/// dirt under a solid block.
+#[derive(Debug)]
+struct Farmland;
+
+impl Farmland {
+    /// `func_149821_m`: water within 4 blocks sideways, level or one up.
+    fn water_near(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        for bx in x - 4..=x + 4 {
+            for by in y..=y + 1 {
+                for bz in z - 4..=z + 4 {
+                    if w.blocks()
+                        .def(w.block(bx, by, bz))
+                        .is_some_and(|d| d.material.name == "water")
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// `func_149822_e`: a crop or stem on top.
+    fn planted(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let id = Some(w.block(x, y + 1, z));
+        ["wheat", "melon_stem", "pumpkin_stem", "potatoes", "carrots"]
+            .iter()
+            .any(|n| w.blocks().id_from_name(n) == id)
+    }
+}
+
+impl BlockBehavior for Farmland {
+    fn ports(&self, hook: &str) -> bool {
+        // onFallenUpon (trampling) needs living entities falling.
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "getItemDropped"
+                | "getCollisionBoundingBoxFromPool"
+                | "getItem"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        2
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // isRainingAt: no weather, never.
+        if Self::water_near(w, x, y, z) {
+            w.set_metadata_with_notify(x, y, z, 7, 2);
+            return;
+        }
+        let meta = i32::from(w.metadata(x, y, z));
+        if meta > 0 {
+            w.set_metadata_with_notify(x, y, z, meta - 1, 2);
+        } else if !Self::planted(w, x, y, z) {
+            let dirt = w.blocks().id_from_name("dirt").unwrap_or(3);
+            w.set_block_with_flags(x, y, z, dirt, 0, 3);
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if w.blocks().fast(w.block(x, y + 1, z)).is_solid {
+            let dirt = w.blocks().id_from_name("dirt").unwrap_or(3);
+            w.set_block_with_flags(x, y, z, dirt, 0, 3);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        w.blocks().id_from_name("dirt")
+    }
+}
+
+/// `World.breakBlock(x, y, z, true)`: the break effect, the drops, then air.
+fn break_block_with_drops(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+    let id = w.block(x, y, z);
+    if w.blocks().fast(id).is_air {
+        return;
+    }
+    let meta = w.metadata(x, y, z);
+    w.play_aux_sfx(
+        false,
+        2001,
+        x,
+        y,
+        z,
+        i32::from(id) + (i32::from(meta) << 12),
+    );
+    drop_block_as_item(w, id, x, y, z, meta, 0);
+    w.set_block_with_flags(x, y, z, 0, 0, 3);
+}
+
+/// The column of `id` above `y` (a cactus or sugar cane breaking takes
+/// the ones on top with it): each removal must be ported.
+fn refuse_column(w: &dyn BlockWorld, id: u16, x: i32, y: i32, z: i32) -> Option<&'static str> {
+    let mut cy = y;
+    while w.block(x, cy, z) == id {
+        if let Some(what) = w.check_edit(x, cy, z, 0) {
+            return Some(what);
+        }
+        cy += 1;
+    }
+    None
+}
+
+/// `BlockCactus` and `BlockReed` (sugar cane): stacks up to three high,
+/// growing one step per random tick (16 steps per block).
+#[derive(Debug)]
+struct Stalk {
+    id: u16,
+    cactus: bool,
+}
+
+impl Stalk {
+    fn can_stay(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.cactus {
+            // BlockCactus.canBlockStay: nothing solid beside it, on cactus or
+            // sand.
+            let solid = |x: i32, z: i32| w.blocks().fast(w.block(x, y, z)).is_solid;
+            if solid(x - 1, z) || solid(x + 1, z) || solid(x, z - 1) || solid(x, z + 1) {
+                return false;
+            }
+            let below = Some(w.block(x, y - 1, z));
+            below == Some(self.id) || below == w.blocks().id_from_name("sand")
+        } else {
+            // BlockReed.canPlaceBlockAt: on sugar cane, or on grass, dirt or
+            // sand next to water.
+            let below = w.block(x, y - 1, z);
+            if below == self.id {
+                return true;
+            }
+            let named = |n: &str| w.blocks().id_from_name(n) == Some(below);
+            if !(named("grass") || named("dirt") || named("sand")) {
+                return false;
+            }
+            [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
+                .iter()
+                .any(|&(nx, nz)| {
+                    w.blocks()
+                        .def(w.block(nx, y - 1, nz))
+                        .is_some_and(|d| d.material.name == "water")
+                })
+        }
+    }
+}
+
+impl BlockBehavior for Stalk {
+    fn ports(&self, hook: &str) -> bool {
+        match hook {
+            "updateTick"
+            | "onNeighborBlockChange"
+            | "canPlaceBlockAt"
+            | "canBlockStay"
+            | "getCollisionBoundingBoxFromPool" => true,
+            // Cactus damage is in the entity physics.
+            "onEntityCollidedWithBlock" => self.cactus,
+            "getItemDropped" | "getItem" => !self.cactus,
+            _ => false,
+        }
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        refuse_column(w, self.id, x, y, z)
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if !self.cactus && !self.can_stay(w, x, y, z) {
+            return refuse_column(w, self.id, x, y, z);
+        }
+        if w.blocks().fast(w.block(x, y + 1, z)).is_air {
+            if let Some(what) = w.check_edit(x, y + 1, z, self.id) {
+                return Some(what);
+            }
+        }
+        None
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.cactus {
+            default_can_place(w, x, y, z) && self.can_stay(w, x, y, z)
+        } else {
+            self.can_stay(w, x, y, z)
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if self.can_stay(w, x, y, z) {
+            return;
+        }
+        if self.cactus {
+            break_block_with_drops(w, x, y, z);
+        } else {
+            // func_150170_e.
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if !self.cactus
+            && !(w.block(x, y - 1, z) == self.id || {
+                // func_150170_e: drops when it cannot stay.
+                if self.can_stay(w, x, y, z) {
+                    true
+                } else {
+                    self.on_neighbor_block_change(w, x, y, z, 0);
+                    false
+                }
+            })
+        {
+            return;
+        }
+        if !w.blocks().fast(w.block(x, y + 1, z)).is_air {
+            return;
+        }
+        let mut height = 1;
+        while w.block(x, y - height, z) == self.id {
+            height += 1;
+        }
+        if height >= 3 {
+            return;
+        }
+        let meta = i32::from(w.metadata(x, y, z));
+        if meta == 15 {
+            w.set_block_with_flags(x, y + 1, z, self.id, 0, 3);
+            w.set_metadata_with_notify(x, y, z, 0, 4);
+            if self.cactus {
+                self.on_neighbor_block_change(w, x, y + 1, z, self.id);
+            }
+        } else {
+            w.set_metadata_with_notify(x, y, z, meta + 1, 4);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        if self.cactus {
+            item_from_block(w.blocks(), own)
+        } else {
+            // Items.reeds.
+            Some(338)
+        }
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -1696,6 +2072,24 @@ pub(crate) fn vanilla_behavior(
             id,
             kind: PlantKind::Mushroom,
         }),
+        "BlockCrops" | "BlockCarrot" | "BlockPotato" => {
+            let (seed, crop) = match class {
+                "BlockCarrot" => (391, 391),
+                "BlockPotato" => (392, 392),
+                _ => (295, 296),
+            };
+            Arc::new(Plant {
+                id,
+                kind: PlantKind::Crop {
+                    seed,
+                    crop,
+                    potato: class == "BlockPotato",
+                },
+            })
+        }
+        "BlockFarmland" => Arc::new(Farmland),
+        "BlockCactus" => Arc::new(Stalk { id, cactus: true }),
+        "BlockReed" => Arc::new(Stalk { id, cactus: false }),
         "BlockSand" | "BlockGravel" => Arc::new(Falling {
             id,
             sand: class == "BlockSand",
