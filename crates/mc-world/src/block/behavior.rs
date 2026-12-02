@@ -265,6 +265,28 @@ pub fn drop_stack(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, stack: crate::
     );
 }
 
+/// The `harvestBlock` of leaves, tall grass, dead bushes and vines: with
+/// shears the player gets `stack` (no exhaustion), else the plain harvest.
+#[allow(clippy::too_many_arguments)]
+fn harvest_with_shears(
+    w: &mut dyn BlockWorld,
+    own: u16,
+    x: i32,
+    y: i32,
+    z: i32,
+    metadata: u8,
+    h: &mut crate::dig::Harvest<'_>,
+    stack: Option<crate::item::ItemStack>,
+) {
+    if h.holding("shears") {
+        if let Some(stack) = stack {
+            drop_stack(w, x, y, z, stack);
+        }
+    } else {
+        crate::dig::default_harvest(w, own, x, y, z, metadata, h);
+    }
+}
+
 /// `setBlockToAir(x, y, z)`.
 fn set_block_to_air(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
     w.set_block_with_flags(x, y, z, 0, 0, 3);
@@ -441,6 +463,42 @@ pub trait BlockBehavior: Send + Sync + Debug {
         metadata: u8,
     ) {
         let _ = (w, x, y, z, metadata);
+    }
+
+    /// `harvestBlock(player, x, y, z, metadata)`: what a survival player who
+    /// may harvest the block gets once it is gone (`Block.harvestBlock`:
+    /// exhaustion, then silk touch or the fortune drops).
+    #[allow(clippy::too_many_arguments)]
+    fn harvest_block(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        h: &mut crate::dig::Harvest<'_>,
+    ) {
+        crate::dig::default_harvest(w, own, x, y, z, metadata, h);
+    }
+
+    /// The block [`Self::harvest_block`] puts at the spot, for the checks
+    /// made before a harvest (`None`: it stays air).
+    fn harvest_leaves(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        h: &crate::dig::Harvest<'_>,
+    ) -> Option<u16> {
+        let _ = (w, x, y, z, h);
+        None
+    }
+
+    /// `onBlockClicked`: a player started hitting the block.
+    fn on_block_clicked(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let _ = (w, x, y, z);
     }
 
     /// `onEntityCollidedWithBlock` for an entity that is not an arrow.
@@ -652,7 +710,23 @@ impl BlockBehavior for Leaves {
                 | "getItemDropped"
                 | "dropBlockAsItemWithChance"
                 | "damageDropped"
+                | "harvestBlock"
         )
+    }
+
+    fn harvest_block(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        h: &mut crate::dig::Harvest<'_>,
+    ) {
+        let stack = item_from_block(w.blocks(), own)
+            .map(|i| crate::item::ItemStack::new(i, 1, i32::from(metadata & 3)));
+        harvest_with_shears(w, own, x, y, z, metadata, h, stack);
     }
 
     fn reach(&self) -> i32 {
@@ -1639,9 +1713,31 @@ impl BlockBehavior for Plant {
             // A sapling's update grows trees (world generation).
             "updateTick" => self.kind != PlantKind::Sapling,
             "damageDropped" => matches!(self.kind, PlantKind::Flower | PlantKind::Sapling),
-            "getItemDropped" => matches!(self.kind, PlantKind::TallGrass | PlantKind::DeadBush),
+            "getItemDropped" | "harvestBlock" => {
+                matches!(self.kind, PlantKind::TallGrass | PlantKind::DeadBush)
+            }
             "quantityDroppedWithBonus" => self.kind == PlantKind::TallGrass,
             _ => false,
+        }
+    }
+
+    fn harvest_block(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        h: &mut crate::dig::Harvest<'_>,
+    ) {
+        if matches!(self.kind, PlantKind::TallGrass | PlantKind::DeadBush) {
+            // new ItemStack(Blocks.tallgrass / Blocks.deadbush, 1, meta).
+            let stack = item_from_block(w.blocks(), own)
+                .map(|i| crate::item::ItemStack::new(i, 1, i32::from(metadata)));
+            harvest_with_shears(w, own, x, y, z, metadata, h, stack);
+        } else {
+            crate::dig::default_harvest(w, own, x, y, z, metadata, h);
         }
     }
 
@@ -1858,10 +1954,62 @@ impl BlockBehavior for Turf {
 #[derive(Debug)]
 struct Ice;
 
+impl Ice {
+    /// A survival break leaves water when the block below blocks movement
+    /// or is a liquid.
+    fn water_left(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        w.blocks()
+            .def(w.block(x, y - 1, z))
+            .is_some_and(|d| d.material.blocks_movement || d.material.liquid)
+    }
+}
+
 impl BlockBehavior for Ice {
     fn ports(&self, hook: &str) -> bool {
-        // harvestBlock (water left by a survival break) comes with survival.
-        matches!(hook, "updateTick" | "quantityDropped" | "getMobilityFlag")
+        matches!(
+            hook,
+            "updateTick" | "quantityDropped" | "getMobilityFlag" | "harvestBlock"
+        )
+    }
+
+    fn harvest_block(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        h: &mut crate::dig::Harvest<'_>,
+    ) {
+        h.exhaustion += 0.025;
+        let dropped = crate::dig::silk_or_fortune(w, own, x, y, z, metadata, h, |w| {
+            if w.is_hell_world() {
+                set_block_to_air(w, x, y, z);
+                false
+            } else {
+                true
+            }
+        });
+        if dropped && Self::water_left(w, x, y, z) {
+            let water = w.blocks().id_from_name("flowing_water").unwrap_or(8);
+            w.set_block_with_flags(x, y, z, water, 0, 3);
+        }
+    }
+
+    fn harvest_leaves(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        h: &crate::dig::Harvest<'_>,
+    ) -> Option<u16> {
+        let silk = crate::dig::can_silk_harvest(w.blocks(), w.block(x, y, z)) && h.silk_touch();
+        if silk || w.is_hell_world() || !Self::water_left(w, x, y, z) {
+            return None;
+        }
+        Some(w.blocks().id_from_name("flowing_water").unwrap_or(8))
     }
 
     fn reach(&self) -> i32 {
@@ -1927,9 +2075,32 @@ impl BlockBehavior for Snow {
             "onNeighborBlockChange"
             | "canPlaceBlockAt"
             | "getCollisionBoundingBoxFromPool"
-            | "setBlockBoundsBasedOnState" => self.layer,
+            | "setBlockBoundsBasedOnState"
+            | "harvestBlock" => self.layer,
             _ => false,
         }
+    }
+
+    fn harvest_block(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        h: &mut crate::dig::Harvest<'_>,
+    ) {
+        if !self.layer {
+            crate::dig::default_harvest(w, own, x, y, z, metadata, h);
+            return;
+        }
+        // BlockSnow: (meta & 7) + 1 snowballs, no exhaustion.
+        if let Some(ball) = h.items.id_of("snowball") {
+            let count = i32::from(metadata & 7) + 1;
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(ball, count, 0));
+        }
+        set_block_to_air(w, x, y, z);
     }
 
     fn reach(&self) -> i32 {
@@ -2392,7 +2563,6 @@ impl Vine {
 
 impl BlockBehavior for Vine {
     fn ports(&self, hook: &str) -> bool {
-        // harvestBlock (shears) comes with survival digging.
         matches!(
             hook,
             "updateTick"
@@ -2403,7 +2573,22 @@ impl BlockBehavior for Vine {
                 | "onBlockPlaced"
                 | "getCollisionBoundingBoxFromPool"
                 | "setBlockBoundsBasedOnState"
+                | "harvestBlock"
         )
+    }
+
+    fn harvest_block(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        h: &mut crate::dig::Harvest<'_>,
+    ) {
+        let stack = item_from_block(w.blocks(), own).map(|i| crate::item::ItemStack::new(i, 1, 0));
+        harvest_with_shears(w, own, x, y, z, metadata, h, stack);
     }
 
     fn can_place_block_on_side(

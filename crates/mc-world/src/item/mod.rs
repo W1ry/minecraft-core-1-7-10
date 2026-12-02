@@ -55,10 +55,20 @@ impl VanillaItem {
     }
 }
 
+/// `Item.ToolMaterial` of an `ItemTool` (pickaxes, axes, shovels).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolMaterial {
+    /// `getHarvestLevel()` (0 wood and gold .. 3 diamond).
+    pub harvest_level: i32,
+    /// `efficiencyOnProperMaterial`.
+    pub efficiency: f32,
+}
+
 /// The item registry (`RegistryNamespaced`: unknown ids resolve to nothing).
 #[derive(Debug, Clone, Default)]
 pub struct ItemRegistry {
     registry: NamespacedRegistry<VanillaItem>,
+    tools: rustc_hash::FxHashMap<u16, ToolMaterial>,
 }
 
 impl ItemRegistry {
@@ -76,6 +86,9 @@ impl ItemRegistry {
             reg.register(item.clone())
                 .expect("the extracted vanilla table is consistent");
         }
+        for &(id, harvest_level, efficiency) in vanilla::ITEM_TOOLS {
+            reg.register_tool(id, ToolMaterial { harvest_level, efficiency });
+        }
         reg
     }
 
@@ -83,6 +96,17 @@ impl ItemRegistry {
     pub fn register(&mut self, item: VanillaItem) -> Result<(), RegistryError> {
         let name = item.name;
         self.registry.register(u32::from(item.id), name, item)
+    }
+
+    /// Gives item `id` (an `ItemTool`) its tool material.
+    pub fn register_tool(&mut self, id: u16, material: ToolMaterial) {
+        self.tools.insert(id, material);
+    }
+
+    /// The tool material of an `ItemTool`.
+    #[must_use]
+    pub fn tool(&self, id: u16) -> Option<ToolMaterial> {
+        self.tools.get(&id).copied()
     }
 
     /// `Item.getItemById(id)`; `None` for an unregistered (or negative) id.

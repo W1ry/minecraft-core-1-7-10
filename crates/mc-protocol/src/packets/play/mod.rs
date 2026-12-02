@@ -125,6 +125,7 @@ packet_group! {
         0x22 => MultiBlockChange(clientbound::MultiBlockChange),
         0x23 => BlockChange(clientbound::BlockChange),
         0x24 => BlockAction(clientbound::BlockAction),
+        0x25 => BlockBreakAnim(clientbound::BlockBreakAnim),
         0x26 => MapChunkBulk(clientbound::MapChunkBulk),
         0x28 => Effect(clientbound::Effect),
         0x29 => SoundEffect(clientbound::SoundEffect),

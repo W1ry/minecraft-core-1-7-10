@@ -77,6 +77,7 @@ Done:
 - Fire: flint and steel, fire charges, spreading and burning away, burning forever on netherrack, still lava setting fire.
 - Ray tracing (`World.rayTraceBlocks` with every block's selection bounds) and buckets of water and lava.
 - Redstone power sources: levers, buttons, redstone torches (with burnout), blocks of redstone, and doors opened by power; redstone dust and repeaters; trap doors and fence gates; pressure plates; pistons (block events and the piston tile entity).
+- Survival digging: dig progress and `S25` cracks, tool speeds and harvest rules, tool wear, silk touch, fortune, shears.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
@@ -167,7 +168,7 @@ Run the full pass **once**, before the final commit:
   - placing and breaking blocks with two players;
   - players seeing each other: spawn, sneak metadata, movement, arm swing, leave;
   - item entities: Q drop seen by another player, pickup, and a dropped stack surviving a restart;
-  - a torch dropping when its block is broken, a door placed and opened, sand falling, a fire lit with flint and steel, water poured and taken with buckets, a lever placed and flipped, powered dust beside it, a pressure plate pressed by walking onto it, a piston flipped by a lever.
+  - a torch dropping when its block is broken, a door placed and opened, sand falling, a fire lit with flint and steel, water poured and taken with buckets, a lever placed and flipped, powered dust beside it, a pressure plate pressed by walking onto it, a piston flipped by a lever, grass dug by hand in survival.
 - **`mc-network/tests/connection.rs`**: transport, encryption, status.
 - **`mc-server/tests/crate_dag.rs`**: fails on any forbidden crate dependency (dev-dependencies included).
 - `cargo clippy --workspace --all-targets -- -D warnings` as part of the Definition of Done (§5). There is no CI; run both locally.
@@ -200,6 +201,7 @@ Expected to work:
 22. Trap doors hang on the sides of blocks (glowstone, slabs and stairs too), high or low by where you click, and open by hand or by power; fence gates face the player, open away from whoever opens them, and open and close with a lever.
 23. Pressure plates go on solid tops and fences: wooden ones react to players and items, stone ones to players only, gold and iron ones give power by how many entities are on them; they click down and back up a second (half a second for weighted) after the last one leaves.
 24. Pistons face away from the player (up or down when placed close above or below), push up to twelve blocks and items when powered (also from beside the block above them), break torches and plants in the way, cannot move obsidian; sticky pistons pull their block back.
+25. In survival, blocks break after the vanilla time for the held tool (faster with the right tool and efficiency, slower in water or in the air), others see the cracks, and the right tool drops the block (grass gives dirt, gravel sometimes flint, logs and leaves themselves with silk touch or shears); stone-type blocks dug by hand drop nothing; tools wear out and break with a sound; ice dug by hand leaves water.
 
 Expected limitations (not bugs at the current stage):
 - Chests and cocoa beans pop back after placing.
@@ -207,7 +209,7 @@ Expected limitations (not bugs at the current stage):
 - Edits next to blocks that are not ported yet (cocoa, comparators, chests...) are refused; water and lava wait at such blocks instead of flowing past them.
 - Saplings do not grow (tree generation) and cocoa does not grow: their random ticks are not ported yet. Fire that would light TNT or a nether portal waits (neither is ported), and fire does not hurt players. Bone meal does nothing, farmland is not trampled and cactus does not hurt.
 - Damage, death and knockback between players do nothing.
-- Survival digging does not break blocks.
+- In survival, blocks whose drops are not ported yet (stone, dirt, planks, wool, ores, glass...) cannot be broken: they come back. Food does not go down yet.
 - Right-clicking workbenches, chests and furnaces does nothing.
 
 When the user reports a problem, ask for what they did, what they saw, and the server window output (`ERROR`/`WARN` lines, or everything after a crash).

@@ -357,6 +357,7 @@ impl Server {
         // EntityPlayerMP.onUpdate: inventory changes, removed entities,
         // then chunks.
         for i in 0..self.players.len() {
+            self.update_block_removing(i);
             let player = &mut self.players[i];
             player.sync_inventory_window(&self.items);
             player.flush_destroyed();

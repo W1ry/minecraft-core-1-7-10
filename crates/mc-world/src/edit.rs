@@ -52,6 +52,17 @@ const DROP_HOOKS: &[&str] = &[
     "damageDropped",
 ];
 
+/// What [`Lighting::harvest_by_player`] did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerHarvest {
+    /// `removeBlock` changed the world.
+    pub removed: bool,
+    /// `addExhaustion` from `harvestBlock`.
+    pub exhaustion: f32,
+    /// The held tool broke: the pitch of its `random.break` sound.
+    pub broke: Option<f32>,
+}
+
 /// Hooks `ItemInWorldManager.removeBlock` runs on a harvested block.
 const HARVEST_HOOKS: &[&str] = &["onBlockHarvested", "onBlockDestroyedByPlayer"];
 
@@ -790,6 +801,105 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             b.on_block_destroyed_by_player(self, x, y, z, meta);
         }
         Ok(removed)
+    }
+
+    /// Whether a survival player holding `held` can break the block with
+    /// ported behaviour only: `removeBlock`, and when the player may
+    /// harvest it, `harvestBlock` with its drops (silk touch included) and
+    /// whatever it leaves at the spot.
+    pub fn check_player_harvest(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        held: Option<&ItemStack>,
+        items: &crate::item::ItemRegistry,
+    ) -> Result<(), Unsupported> {
+        self.check_harvest(x, y, z)?;
+        let id = self.block_at(x, y, z);
+        if !crate::dig::can_harvest_block(items, self.blocks, held, id) {
+            return Ok(());
+        }
+        let refused = |what| Err(Unsupported { block: id, what });
+        let behavior = self.behavior(id);
+        let def = self.blocks.def(id);
+        if def.is_some_and(|d| d.info.overrides("harvestBlock"))
+            && !behavior.as_ref().is_some_and(|b| b.ports("harvestBlock"))
+        {
+            return refused("harvestBlock");
+        }
+        let h = crate::dig::Harvest {
+            held: held.cloned(),
+            items,
+            exhaustion: 0.0,
+        };
+        let silk = h.silk_touch() && crate::dig::can_silk_harvest(self.blocks, id);
+        if silk && let Err(what) = crate::dig::create_stacked_block(self.blocks, items, id, 0) {
+            return refused(what);
+        }
+        // The drops: without silk touch, or when the wear may break the
+        // tool first.
+        let may_break = held.is_some_and(|s| {
+            let wear = crate::dig::destroy_wear(items, self.blocks, s, id);
+            let max = items.get(i32::from(s.item)).map_or(0, |i| i.max_damage);
+            wear > 0 && s.damage() + wear > max
+        });
+        if (!silk || may_break)
+            && let Some(u) = missing_hook(self.blocks, id, DROP_HOOKS)
+        {
+            return Err(u);
+        }
+        if let Some(left) = behavior.and_then(|b| b.harvest_leaves(self, x, y, z, &h)) {
+            self.check_set_block(x, y, z, left)?;
+        }
+        Ok(())
+    }
+
+    /// `ItemInWorldManager.tryHarvestBlock` for a survival player after the
+    /// break effect: `removeBlock`, the held stack's `onBlockDestroyed` wear
+    /// (`held` becomes `None` when it breaks), then `harvestBlock` when the
+    /// block was removed and the player may harvest it. `rand` is the
+    /// player's.
+    pub fn harvest_by_player(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        held: &mut Option<ItemStack>,
+        items: &crate::item::ItemRegistry,
+        rand: &mut mc_core::JavaRandom,
+    ) -> Result<PlayerHarvest, Unsupported> {
+        self.check_player_harvest(x, y, z, held.as_ref(), items)?;
+        let id = self.block_at(x, y, z);
+        let meta = self.block_metadata(x, y, z);
+        let removed = self.harvest_block(x, y, z, false)?;
+        let can = crate::dig::can_harvest_block(items, self.blocks, held.as_ref(), id);
+        let mut broke = None;
+        if let Some(stack) = held.as_mut() {
+            let wear = crate::dig::destroy_wear(items, self.blocks, stack, id);
+            if wear > 0 {
+                broke = crate::dig::damage_item(self.rand(), stack, wear, items, rand);
+            }
+            if stack.size == 0 {
+                *held = None;
+            }
+        }
+        let mut h = crate::dig::Harvest {
+            held: held.clone(),
+            items,
+            exhaustion: 0.0,
+        };
+        if removed && can {
+            match self.behavior(id) {
+                Some(b) => b.harvest_block(id, self, x, y, z, meta, &mut h),
+                None => crate::dig::default_harvest(self, id, x, y, z, meta, &mut h),
+            }
+        }
+        Ok(PlayerHarvest {
+            removed,
+            exhaustion: h.exhaustion,
+            broke,
+        })
     }
 
     /// `World.setBlock(x, y, z, block, metadata, 3)`: the chunk edit (with

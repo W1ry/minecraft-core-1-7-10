@@ -109,4 +109,9 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | A tile entity landing pushes the entities in its full block 0.25 along the facing, also when a sticky piston pulls the block back. | `TileEntityPiston.updateEntity` | **Kept.** |
 | Pistons are powered from around the block above them (quasi-connectivity) but are not told when that power changes; they move on their next neighbour change. | `BlockPistonBase.isIndirectlyPowered` | **Kept.** |
 | `World.addBlockEvent` runs the event at once, `WorldServer` queues it to the end of the tick. | `WorldServer.addBlockEvent` | **Kept** (server behaviour). |
+| `onBlockClicked` on air still starts a dig with progress 10 (the hardness defaults to 1). | `ItemInWorldManager.onBlockClicked` | **Kept.** |
+| A finish packet that comes early is counted from the first click: the block breaks once it would have been done anyway, and the cracks jump straight to 10. | `ItemInWorldManager.blockRemoving` / `updateBlockRemoving` | **Kept.** |
+| The efficiency bonus checks `canItemHarvestBlock` only when the speed is at most 1, which never holds inside the `speed > 1` branch, so the full bonus always applies. | `EntityPlayer.getBreakSpeed` | **Kept.** |
+| A snow layer's `harvestBlock` sets the spot to air again after `removeBlock` already did, and adds no exhaustion. | `BlockSnow.harvestBlock` | **Kept.** |
+| A tool that breaks on the last block still lets that block drop (the harvest check was made before the wear), but loses silk touch and fortune for it. | `ItemInWorldManager.tryHarvestBlock` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

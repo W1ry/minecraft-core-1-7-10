@@ -54,6 +54,20 @@ impl ItemStack {
         self.damage = damage.max(0);
     }
 
+    /// `EnchantmentHelper.getEnchantmentLevel(id, stack)`: the level of the
+    /// first entry of `ench` with that id (0 when there is none).
+    #[must_use]
+    pub fn enchantment_level(&self, id: i16) -> i32 {
+        let Some(tag) = &self.tag else {
+            return 0;
+        };
+        let list = tag.get_list("ench", tag_id::COMPOUND);
+        (0..list.len())
+            .map(|i| list.get_compound_at(i))
+            .find(|e| e.get_short("id") == id)
+            .map_or(0, |e| i32::from(e.get_short("lvl")))
+    }
+
     /// `getMaxStackSize()` (1 for an unregistered item).
     #[must_use]
     pub fn max_stack_size(&self, items: &ItemRegistry) -> i32 {

@@ -472,6 +472,72 @@ public class McWorldLightGolden {
         player.capabilities.isCreativeMode = false;
     }
 
+    /** A second, survival player for digging, with an EntityPlayerMP's eye
+     *  height (1.62) and yOffset (0); never added to the world. */
+    static EntityPlayer miner;
+
+    /** The miner stands at (x, y, z) in sixteenths, on the ground or not. */
+    static void minerAt(int x16, int y16, int z16, boolean ground) {
+        op("miner", x16, y16, z16, ground ? 1 : 0);
+        miner.yOffset = 0.0F;
+        miner.setPosition(x16 / 16.0, y16 / 16.0, z16 / 16.0);
+        miner.onGround = ground;
+    }
+
+    /** The miner holds item (0: nothing) with a damage and up to two
+     *  enchantments, wears a diamond helmet with aqua affinity level aqua
+     *  (0: no helmet), and its rand is seeded with seed. */
+    static void hold(int item, int damage, int e1, int l1, int e2, int l2, int aqua, int seed) {
+        op("hold", item, damage, e1, l1, e2, l2, aqua, seed);
+        ItemStack s = null;
+        if (item != 0) {
+            s = new ItemStack(Item.getItemById(item), 1, damage);
+            if (e1 != 0) s.addEnchantment(net.minecraft.enchantment.Enchantment.enchantmentsList[e1], l1);
+            if (e2 != 0) s.addEnchantment(net.minecraft.enchantment.Enchantment.enchantmentsList[e2], l2);
+        }
+        miner.inventory.currentItem = 0;
+        miner.inventory.mainInventory[0] = s;
+        ItemStack helmet = null;
+        if (aqua != 0) {
+            helmet = new ItemStack(Item.getItemById(310));
+            helmet.addEnchantment(net.minecraft.enchantment.Enchantment.aquaAffinity, aqua);
+        }
+        miner.inventory.armorInventory[3] = helmet;
+        miner.getRNG().setSeed(seed);
+    }
+
+    /** Block.getPlayerRelativeBlockHardness and canHarvestBlock for the miner. */
+    static void digSpeed(int x, int y, int z) {
+        Block b = world.getBlock(x, y, z);
+        op("dig_speed", x, y, z, bits(b.getPlayerRelativeBlockHardness(miner, world, x, y, z)),
+            miner.canHarvestBlock(b) ? 1 : 0);
+    }
+
+    /** ItemInWorldManager.tryHarvestBlock by the survival miner after the
+     *  break effect: removeBlock, the held tool's wear, harvestBlock. The
+     *  op records whether the block went, the held damage (-1: nothing
+     *  left) and the exhaustion added. */
+    static void playerHarvest(int x, int y, int z) throws Exception {
+        Field f = net.minecraft.util.FoodStats.class.getDeclaredField("foodExhaustionLevel");
+        f.setAccessible(true);
+        f.setFloat(miner.getFoodStats(), 0.0F);
+        Block b = world.getBlock(x, y, z);
+        int meta = world.getBlockMetadata(x, y, z);
+        b.onBlockHarvested(world, x, y, z, meta, miner);
+        boolean r = world.setBlockToAir(x, y, z);
+        if (r) b.onBlockDestroyedByPlayer(world, x, y, z, meta);
+        ItemStack s = miner.getCurrentEquippedItem();
+        boolean can = miner.canHarvestBlock(b);
+        if (s != null) {
+            s.onBlockDestroyed(world, b, x, y, z, miner);
+            if (s.stackSize == 0) miner.destroyCurrentEquippedItem();
+        }
+        if (r && can) b.harvestBlock(world, miner, x, y, z, meta);
+        ItemStack after = miner.getCurrentEquippedItem();
+        op("player_harvest", x, y, z, r ? 1 : 0, after == null ? -1 : after.getMetadata(),
+            bits(f.getFloat(miner.getFoodStats())));
+    }
+
     static void seed(long s) {
         op("seed", (int) s);
         world.rand.setSeed(s);
@@ -609,6 +675,12 @@ public class McWorldLightGolden {
         };
         // Far away and not spawned in the world: never in the way.
         player.setLocationAndAngles(1000.5, 100.0, 1000.5, 0.0F, 0.0F);
+        miner = new EntityPlayer(world, new com.mojang.authlib.GameProfile(UUID.fromString("853c80ef-3c37-49fd-aa49-938b674adae6"), "jeb_")) {
+            public void addChatMessage(IChatComponent message) {}
+            public boolean canCommandSenderUseCommand(int level, String command) { return false; }
+            public ChunkCoordinates getCommandSenderPosition() { return new ChunkCoordinates(0, 0, 0); }
+            public float getEyeHeight() { return 1.62F; }
+        };
         for (int cx = -2; cx <= 2; cx++)
             for (int cz = -2; cz <= 2; cz++)
                 world.provider().chunks.put(Provider.key(cx, cz), new Chunk(world, cx, cz));
@@ -1610,6 +1682,125 @@ public class McWorldLightGolden {
         harvest(13, 51, 12);
         harvest(7, 51, 12);
         for (int i = 0; i < 4; i++) { ticks(1); snapshot(); }
+        fill(1, 49, 1, 14, 53, 14, 0, 0);
+        ticks(4);
+
+        // Survival digging on a stone floor over chunk (0, 0): the break
+        // speed of blocks by hand, with tools (efficiency, the wrong tier),
+        // in the air and with the eyes in water (aqua affinity); then
+        // harvests: no drop without the right tool, tool wear and a tool
+        // breaking, unbreaking, fortune, silk touch, shears, snow layers and
+        // the water ice leaves.
+        fill(1, 49, 1, 14, 49, 14, 1, 0);
+        fill(2, 50, 2, 2, 50, 2, 3, 0);
+        fill(4, 50, 2, 4, 50, 2, 1, 0);
+        fill(6, 50, 2, 6, 50, 2, 4, 0);
+        fill(8, 50, 2, 8, 50, 2, 49, 0);
+        fill(10, 50, 2, 10, 50, 2, 17, 1);
+        fill(12, 50, 2, 12, 50, 2, 30, 0);
+        fill(14, 50, 2, 14, 50, 2, 35, 3);
+        fill(2, 50, 4, 2, 50, 4, 2, 0);
+        fill(4, 50, 4, 4, 50, 4, 13, 0);
+        fill(6, 50, 4, 6, 50, 4, 78, 2);
+        fill(8, 50, 4, 8, 50, 4, 79, 0);
+        fill(10, 50, 4, 10, 50, 4, 7, 0);
+        fill(12, 50, 4, 12, 50, 4, 18, 0);
+        fill(14, 50, 4, 14, 50, 4, 20, 0);
+        fill(2, 50, 6, 14, 50, 6, 2, 0);
+        fill(4, 50, 6, 4, 50, 6, 3, 0);
+        fill(2, 51, 6, 2, 51, 6, 31, 1);
+        fill(4, 51, 6, 4, 51, 6, 32, 0);
+        fill(6, 51, 6, 6, 51, 6, 31, 2);
+        fill(8, 51, 7, 8, 51, 7, 1, 0);
+        fill(8, 51, 6, 8, 51, 6, 106, 1);
+        fill(2, 50, 8, 14, 50, 8, 4, 0);
+        fill(2, 50, 12, 2, 50, 12, 15, 0);
+        fill(4, 50, 12, 4, 50, 12, 56, 0);
+        fill(6, 50, 12, 6, 50, 12, 73, 0);
+        fill(8, 50, 12, 8, 50, 12, 87, 0);
+        fill(1, 51, 10, 1, 51, 10, 9, 0);
+        fill(4, 50, 10, 14, 50, 10, 4, 0);
+        fill(10, 50, 12, 10, 50, 12, 13, 0);
+        fill(12, 50, 12, 12, 50, 12, 13, 0);
+        fill(14, 50, 12, 14, 50, 12, 13, 0);
+        fill(10, 50, 14, 10, 50, 14, 18, 1);
+        int[][] targets = {
+            {2, 50, 2}, {4, 50, 2}, {6, 50, 2}, {8, 50, 2}, {10, 50, 2}, {12, 50, 2}, {14, 50, 2},
+            {2, 50, 4}, {4, 50, 4}, {6, 50, 4}, {8, 50, 4}, {10, 50, 4}, {12, 50, 4}, {14, 50, 4},
+            {2, 51, 6}, {4, 51, 6}, {8, 51, 6}, {2, 50, 12}, {4, 50, 12}, {6, 50, 12}, {8, 50, 12},
+            {1, 51, 10},
+        };
+        // (item, damage, enchantment, level): hand, pickaxes, axes,
+        // shovels, swords, shears, a hoe, a stick.
+        int[][] tools = {
+            {0, 0, 0, 0}, {270, 0, 0, 0}, {274, 0, 32, 3}, {257, 0, 0, 0}, {278, 0, 32, 5}, {285, 0, 0, 0},
+            {271, 0, 0, 0}, {279, 0, 32, 1}, {269, 0, 0, 0}, {277, 0, 0, 0}, {268, 0, 0, 0}, {276, 0, 32, 2},
+            {359, 0, 0, 0}, {359, 0, 32, 4}, {290, 0, 0, 0}, {280, 0, 32, 3},
+        };
+        minerAt(8 * 16, 50 * 16, 9 * 16, true);
+        for (int[] t : tools) {
+            hold(t[0], t[1], t[2], t[3], 0, 0, 0, 0);
+            for (int[] p : targets) digSpeed(p[0], p[1], p[2]);
+        }
+        hold(278, 0, 0, 0, 0, 0, 0, 0);
+        minerAt(8 * 16, 50 * 16 + 4, 9 * 16, false);
+        for (int[] p : targets) digSpeed(p[0], p[1], p[2]);
+        // Eyes in the water at (1, 51, 10), without and with aqua affinity.
+        minerAt(24, 50 * 16, 10 * 16 + 8, true);
+        digSpeed(2, 50, 12);
+        digSpeed(4, 50, 2);
+        hold(278, 0, 0, 0, 0, 0, 1, 0);
+        digSpeed(2, 50, 12);
+        digSpeed(4, 50, 2);
+        hold(0, 0, 0, 0, 0, 0, 0, 0);
+        digSpeed(4, 50, 2);
+        // Eyes just above the water surface.
+        minerAt(24, 50 * 16 + 6, 10 * 16 + 8, true);
+        digSpeed(4, 50, 2);
+        minerAt(24, 50 * 16 + 8, 10 * 16 + 8, true);
+        digSpeed(4, 50, 2);
+
+        minerAt(8 * 16, 50 * 16, 9 * 16, true);
+        hold(0, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(6, 50, 2);
+        playerHarvest(2, 50, 4);
+        playerHarvest(6, 51, 6);
+        playerHarvest(12, 50, 4);
+        hold(270, 59, 0, 0, 0, 0, 0, 0);
+        playerHarvest(2, 50, 8);
+        hold(278, 0, 34, 1, 0, 0, 0, 3);
+        for (int x = 4; x <= 12; x += 2) playerHarvest(x, 50, 8);
+        hold(277, 0, 35, 3, 0, 0, 0, 0);
+        playerHarvest(4, 50, 4);
+        playerHarvest(6, 50, 4);
+        hold(278, 0, 33, 1, 0, 0, 0, 0);
+        playerHarvest(14, 50, 4);
+        playerHarvest(12, 50, 6);
+        playerHarvest(10, 50, 2);
+        hold(359, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(2, 51, 6);
+        playerHarvest(4, 51, 6);
+        playerHarvest(8, 51, 6);
+        hold(271, 0, 35, 2, 0, 0, 0, 0);
+        playerHarvest(6, 50, 6);
+        hold(278, 0, 34, 3, 0, 0, 0, 11);
+        for (int x = 4; x <= 12; x++) playerHarvest(x, 50, 10);
+        hold(276, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(14, 50, 10);
+        hold(277, 0, 35, 3, 0, 0, 0, 0);
+        playerHarvest(10, 50, 12);
+        playerHarvest(12, 50, 12);
+        playerHarvest(14, 50, 12);
+        hold(359, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(10, 50, 14);
+        snapshot();
+        // Ice by hand on its own: water is left on the stone below.
+        fill(1, 50, 1, 14, 53, 14, 0, 0);
+        fill(8, 50, 8, 8, 50, 8, 79, 0);
+        hold(0, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(8, 50, 8);
+        snapshot();
+        for (int i = 0; i < 3; i++) { ticks(5); snapshot(); }
         fill(1, 49, 1, 14, 53, 14, 0, 0);
         ticks(4);
 

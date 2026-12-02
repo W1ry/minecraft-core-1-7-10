@@ -159,6 +159,7 @@ pub const PACKETS: &[PacketCase] = &[
     PacketCase { name: "s22_multi_block", state: 0, clientbound: true, id: 34, body: "fffffffd0000000700030000000c1342023ef04f001055c80000" },
     PacketCase { name: "s23_block_change", state: 0, clientbound: true, id: 35, body: "ffed2979c800000059230e" },
     PacketCase { name: "s24_block_action", state: 0, clientbound: true, id: 36, body: "ffed297900c80000005901051d" },
+    PacketCase { name: "s25_block_break_anim", state: 0, clientbound: true, id: 37, body: "87ad4bfe363c80000000ff00000059ff" },
     PacketCase { name: "s28_effect", state: 0, clientbound: true, id: 40, body: "000007d1fffffffb2c000000070000300100" },
     PacketCase { name: "s29_sound", state: 0, clientbound: true, id: 41, body: "096469672e73746f6e65ffffffb4000002040000001c3f80000028" },
     PacketCase { name: "s29_sound_clamped", state: 0, clientbound: true, id: 41, body: "0a72616e646f6d2e706f707fffffff00000000000000003e4ccccdff" },

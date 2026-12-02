@@ -107,6 +107,10 @@ pub struct Player {
     pub health: f32,
     pub(crate) food: i32,
     pub(crate) saturation: f32,
+    /// `FoodStats.foodExhaustionLevel`.
+    pub(crate) exhaustion: f32,
+    /// `ItemInWorldManager`'s survival digging.
+    pub(crate) dig: mc_world::dig::DigState,
     pub(crate) experience_total: i32,
     pub(crate) experience_level: i32,
     pub(crate) experience_bar: f32,
@@ -186,6 +190,8 @@ impl Player {
             health: 20.0,
             food: 20,
             saturation: 5.0,
+            exhaustion: 0.0,
+            dig: mc_world::dig::DigState::default(),
             experience_total: 0,
             experience_level: 0,
             experience_bar: 0.0,
@@ -235,6 +241,13 @@ impl Player {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.profile.name
+    }
+
+    /// `EntityPlayer.addExhaustion` (nothing while damage is disabled).
+    pub(crate) fn add_exhaustion(&mut self, amount: f32) {
+        if !self.abilities().invulnerable {
+            self.exhaustion = (self.exhaustion + amount).min(40.0);
+        }
     }
 
     /// `PlayerCapabilities` for the game mode (`GameType.configurePlayerCapabilities`).

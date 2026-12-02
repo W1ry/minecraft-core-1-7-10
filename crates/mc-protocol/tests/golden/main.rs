@@ -482,6 +482,16 @@ fn expected_clientbound(name: &str) -> Clientbound {
             }
             .into(),
         ),
+        "s25_block_break_anim" => play(
+            s::BlockBreakAnim {
+                entity_id: 1_234_567,
+                x: -30_000_000,
+                y: 255,
+                z: 89,
+                progress: 255,
+            }
+            .into(),
+        ),
         "s28_effect" => play(
             s::Effect {
                 effect_id: 2001,

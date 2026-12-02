@@ -346,6 +346,43 @@ impl PacketBody for BlockAction {
     }
 }
 
+/// `S25PacketBlockBreakAnim`: the cracks another player's digging leaves
+/// on a block (0..9; anything else clears them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockBreakAnim {
+    /// The digging player's entity id (VarInt).
+    pub entity_id: i32,
+    /// Block x.
+    pub x: i32,
+    /// Block y.
+    pub y: i32,
+    /// Block z.
+    pub z: i32,
+    /// Progress (`writeByte`; `-1` goes out as 255).
+    pub progress: u8,
+}
+
+impl PacketBody for BlockBreakAnim {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_var_int()?,
+            x: r.read_i32()?,
+            y: r.read_i32()?,
+            z: r.read_i32()?,
+            progress: r.read_u8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_var_int(self.entity_id);
+        w.put_i32(self.x);
+        w.put_i32(self.y);
+        w.put_i32(self.z);
+        w.put_u8(self.progress);
+        Ok(())
+    }
+}
+
 /// `S28PacketEffect`: a client-side effect (sound and/or particles) by id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Effect {

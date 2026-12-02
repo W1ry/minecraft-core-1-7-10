@@ -145,13 +145,13 @@ async fn start_server_in(dir: std::path::PathBuf) -> ServerHandle {
 async fn start_server_with(dir: std::path::PathBuf, extra: &[(&str, &str)]) -> ServerHandle {
     std::fs::create_dir_all(&dir).unwrap();
     let mut pm = PropertyManager::load(dir.join("server.properties"));
-    for (k, v) in extra {
-        pm.set(k, *v);
-    }
     pm.set("online-mode", "false");
     pm.set("view-distance", "3");
     pm.set("gamemode", "1");
     pm.set("motd", "Rust MVP");
+    for (k, v) in extra {
+        pm.set(k, *v);
+    }
     let properties = ServerProperties::from_manager(&mut pm);
     start(ServerConfig {
         properties,
@@ -1808,6 +1808,77 @@ async fn a_player_presses_a_plate() {
     .await;
     assert_eq!(pressed, 72, "the plate pressed");
     drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_survival_player_digs_grass_by_hand() {
+    use mc_core::data_watcher::WatchedValue;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-dig-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_with(dir.clone(), &[("gamemode", "0")]).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    walk_east(&mut alex, &alex_spawn, 0).await;
+    let steve_id = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SpawnPlayer(s) if s.name == "Steve" => Some(s.entity_id),
+        _ => None,
+    })
+    .await;
+    let grass = (feet.0.floor() as i32 + 1, 3, feet.2.floor() as i32);
+    let dig = |status| serverbound::PlayerDigging {
+        status,
+        x: grass.0,
+        y: grass.1 as u8,
+        z: grass.2,
+        face: 1,
+    };
+    // Started and finished at once: 0.6 hardness by hand takes 18 ticks,
+    // so the server breaks it when it is due.
+    steve.play(dig(0)).await;
+    steve.play(dig(2)).await;
+    let cracks = next_matching(&mut alex, |p| match p {
+        PlayClientbound::BlockBreakAnim(b) if (b.x, b.y, b.z) == grass => Some(*b),
+        _ => None,
+    })
+    .await;
+    assert_eq!(cracks.entity_id, steve_id, "Steve's cracks");
+    // The finish packet came early: vanilla re-sends the grass, then the
+    // change once it is broken.
+    let resent = block_change_at(&mut steve, grass).await;
+    assert_eq!(resent.block_id, 2, "re-sent while it is still there");
+    let broken = block_change_at(&mut steve, grass).await;
+    assert_eq!(broken.block_id, 0, "the grass is gone");
+    // It drops a dirt block (Alex sees it; Steve got it before the change).
+    let item_id = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SpawnObject(o) if o.kind == 2 => Some(o.entity_id),
+        _ => None,
+    })
+    .await;
+    next_matching(&mut alex, |p| match p {
+        PlayClientbound::EntityMetadata(m) if m.entity_id == item_id => {
+            match m.metadata.iter().find(|e| e.id == 10).map(|e| e.value.clone()) {
+                Some(WatchedValue::Item(Some(w))) => {
+                    assert_eq!((w.id, w.count), (3, 1), "a dirt block");
+                    Some(())
+                }
+                other => panic!("item metadata {other:?}"),
+            }
+        }
+        _ => None,
+    })
+    .await;
+    drop(steve);
+    drop(alex);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

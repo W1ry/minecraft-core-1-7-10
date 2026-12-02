@@ -78,6 +78,7 @@ impl Player {
         if nbt.has_key_of_type("foodLevel", tag_id::ANY_NUMERIC) {
             self.food = nbt.get_int("foodLevel");
             self.saturation = nbt.get_float("foodSaturationLevel");
+            self.exhaustion = nbt.get_float("foodExhaustionLevel");
         }
         self.experience_bar = nbt.get_float("XpP");
         self.experience_level = nbt.get_int("XpLevel");
@@ -137,7 +138,6 @@ impl Player {
         default("SleepTimer", Tag::Short(0));
         default("Score", Tag::Int(0));
         default("foodTickTimer", Tag::Int(0));
-        default("foodExhaustionLevel", Tag::Float(0.0));
         default("EnderItems", Tag::List(NbtList::default()));
 
         c.insert(
@@ -172,6 +172,7 @@ impl Player {
         self.inventory.write_player_nbt(&mut c);
         c.set_int("foodLevel", self.food);
         c.set_float("foodSaturationLevel", self.saturation);
+        c.set_float("foodExhaustionLevel", self.exhaustion);
 
         let caps = self.abilities();
         let mut abilities = NbtCompound::new();

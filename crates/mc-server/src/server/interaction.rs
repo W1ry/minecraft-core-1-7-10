@@ -6,14 +6,17 @@
 //! What is ported:
 //! - creative breaking (`onBlockClicked` -> `extinguishFire` /
 //!   `tryHarvestBlock`), with the `2001` break effect for other players;
+//! - survival and adventure digging: the dig progress
+//!   ([`mc_world::dig::DigState`], `S25` cracks for the others), tool
+//!   speed and harvest rules, tool wear and `harvestBlock` drops;
 //! - placing blocks from `ItemBlock`-family items in every game mode, with
 //!   the place sound and the stack bookkeeping;
 //! - reach, build-height and spawn-protection checks, and every resync
 //!   `S23`/`S2F` vanilla sends.
 //!
 //! What is not (each leaves the world unchanged and lets the resync packets
-//! restore the client): survival/adventure digging (hardness, tools, drops),
-//! blocks or neighbours whose Java callbacks are not ported
+//! restore the client): blocks or neighbours whose Java callbacks are not
+//! ported
 //! ([`mc_world::edit::Unsupported`]), activating blocks
 //! (`onBlockActivated`), items with their own `onItemUse` /
 //! `onItemRightClick`, and dropped item entities.
@@ -195,11 +198,17 @@ impl Server {
                         self.on_block_clicked(index, x, y, z, i32::from(p.face));
                     }
                 } else {
-                    // blockRemoving / cancelDestroyingBlock: survival digging
-                    // is not ported, so no dig is ever in progress; vanilla
-                    // then just re-sends a block that is still there.
-                    let block = self.world.view().block_id(x, y, z);
-                    if !self.world.blocks().fast(block).is_air {
+                    if status == 2 {
+                        // blockRemoving.
+                        let hardness = self.dig_hardness(index, x, y, z);
+                        let actions = self.players[index].dig.finish((x, y, z), hardness);
+                        self.run_dig_actions(index, actions);
+                    } else {
+                        // cancelDestroyingBlock.
+                        let action = self.players[index].dig.cancel();
+                        self.run_dig_actions(index, vec![action]);
+                    }
+                    if self.dig_hardness(index, x, y, z).is_some() {
                         self.send_block(index, x, y, z);
                     }
                 }
@@ -208,70 +217,93 @@ impl Server {
         }
     }
 
-    /// `ItemStack.damageItem(amount, player)` for a survival player: wear
-    /// on a damageable stack, less with Unbreaking (the player's `rand`);
-    /// past its durability it breaks with `random.break`.
+    /// `ItemStack.damageItem(amount, player)` for a survival player
+    /// ([`mc_world::dig::damage_item`]), with the break sound.
     pub(super) fn damage_item(&mut self, index: usize, stack: &mut ItemStack, amount: i32) {
-        if !stack.is_damageable(&self.items) {
-            return;
-        }
-        let Some(item) = self.items.get(i32::from(stack.item)) else {
-            return;
-        };
-        let armor = item.class == "ItemArmor";
-        let max = item.max_damage;
-        // EnchantmentHelper.getEnchantmentLevel(unbreaking (34), stack).
-        let level = stack.tag.as_ref().map_or(0, |t| {
-            let list = t.get_list("ench", mc_core::nbt::tag_id::COMPOUND);
-            (0..list.len())
-                .map(|i| list.get_compound_at(i))
-                .find(|e| e.get_short("id") == 34)
-                .map_or(0, |e| i32::from(e.get_short("lvl")))
-        });
-        let mut amount = amount;
         let rand = &mut self.players[index].rand;
-        if amount > 0 {
-            let mut negated = 0;
-            for _ in 0..amount {
-                if level <= 0 {
-                    break;
+        let broke = mc_world::dig::damage_item(self.world.rand(), stack, amount, &self.items, rand);
+        if let Some(pitch) = broke {
+            self.play_break_sound(index, pitch);
+        }
+    }
+
+    /// `renderBrokenItemStack`'s `EntityPlayer.playSound("random.break")`:
+    /// `playSoundToNearExcept`, so the player's own client plays it alone.
+    fn play_break_sound(&self, index: usize, pitch: f32) {
+        let pos = self.players[index].pos;
+        let packet = SoundEffect::new("random.break", pos.0, pos.1, pos.2, 0.8, pitch);
+        self.send_to_all_near(Some(index), pos, 16.0, &packet);
+    }
+
+    /// `getPlayerRelativeBlockHardness` of the block at a position for the
+    /// player as it stands now; `None` when its material is air.
+    fn dig_hardness(&mut self, index: usize, x: i32, y: i32, z: i32) -> Option<f32> {
+        let view = self.world.view();
+        let id = view.block_id(x, y, z);
+        if view.blocks.def(id).is_none_or(|d| d.material.name == "air") {
+            return None;
+        }
+        let p = &self.players[index];
+        let miner = mc_world::dig::Miner {
+            held: p.inventory.current_stack(),
+            aqua_affinity: mc_world::dig::aqua_affinity(&p.inventory.armor),
+            in_water: mc_world::dig::eyes_in_water(&view, p.pos),
+            on_ground: p.on_ground,
+        };
+        Some(mc_world::dig::relative_hardness(&self.items, view.blocks, &miner, id))
+    }
+
+    /// Carries out what the player's dig state asks for.
+    fn run_dig_actions(&mut self, index: usize, actions: Vec<mc_world::dig::DigAction>) {
+        for a in actions {
+            match a {
+                mc_world::dig::DigAction::Progress(pos, progress) => {
+                    self.destroy_block_partially(index, pos, progress);
                 }
-                // EnchantmentDurability.negateDamage.
-                let kept = if armor && rand.next_float() < 0.6 {
-                    false
-                } else {
-                    rand.next_int_bounded(level + 1) > 0
-                };
-                if kept {
-                    negated += 1;
+                mc_world::dig::DigAction::Harvest((x, y, z)) => {
+                    self.try_harvest_block(index, x, y, z);
                 }
-            }
-            amount -= negated;
-            if amount <= 0 {
-                return;
             }
         }
-        stack.set_damage(stack.damage() + amount);
-        if stack.damage() > max {
-            // renderBrokenItemStack: the sound (World.rand), then five
-            // particles from the player's own rand.
-            let pos = self.players[index].pos;
-            let pitch = 0.8 + self.world.rand().next_float() * 0.4;
-            self.world.play_sound(WorldSound {
-                name: "random.break",
-                pos,
-                volume: 0.8,
-                pitch,
-            });
-            let rand = &mut self.players[index].rand;
-            for _ in 0..5 {
-                for _ in 0..3 {
-                    rand.next_float();
-                }
+    }
+
+    /// `WorldManager.destroyBlockPartially`: `S25` to the other players
+    /// within 32 blocks.
+    fn destroy_block_partially(&self, index: usize, (x, y, z): (i32, i32, i32), progress: i32) {
+        let packet = clientbound::BlockBreakAnim {
+            entity_id: self.players[index].entity_id,
+            x,
+            y,
+            z,
+            progress: progress as u8,
+        };
+        for (i, p) in self.players.iter().enumerate() {
+            if i == index {
+                continue;
             }
-            stack.size = (stack.size - 1).max(0);
-            stack.set_damage(0);
+            let (dx, dy, dz) = (
+                f64::from(x) - p.pos.0,
+                f64::from(y) - p.pos.1,
+                f64::from(z) - p.pos.2,
+            );
+            if dx * dx + dy * dy + dz * dz < 1024.0 {
+                p.connection.send(packet);
+            }
         }
+    }
+
+    /// `EntityPlayerMP.onUpdate`'s `updateBlockRemoving`.
+    pub(super) fn update_block_removing(&mut self, index: usize) {
+        let mut dig = std::mem::take(&mut self.players[index].dig);
+        let actions = dig.update(|(x, y, z)| self.dig_hardness(index, x, y, z));
+        self.players[index].dig = dig;
+        if actions.is_empty() {
+            return;
+        }
+        self.run_dig_actions(index, actions);
+        self.sync_entity_events();
+        self.send_world_sounds();
+        self.send_world_effects(Some(index));
     }
 
     /// `EntityPlayer.dropOneItem(all)`: throws one item (or the stack)
@@ -414,29 +446,53 @@ impl Server {
     /// `ItemInWorldManager.onBlockClicked`.
     fn on_block_clicked(&mut self, index: usize, x: i32, y: i32, z: i32, face: i32) {
         let game_type = self.players[index].game_type;
-        if game_type == GameType::Adventure && !self.adventure_exempt(x, y, z) {
+        if game_type == GameType::Adventure && !self.adventure_exempt(index, x, y, z) {
             return;
         }
         if game_type == GameType::Creative {
             if !self.extinguish_fire(index, x, y, z, face) {
                 self.try_harvest_block(index, x, y, z);
             }
-        } else {
-            self.extinguish_fire(index, x, y, z, face);
-            // Survival digging (onBlockClicked hook, hardness, break
-            // progress) is not ported: the block stays.
+            return;
         }
+        self.extinguish_fire(index, x, y, z, face);
+        // The block's own onBlockClicked, then the dig.
+        let block = self.world.view().block_id(x, y, z);
+        if self.dig_hardness(index, x, y, z).is_some() {
+            let def = self.world.blocks().def(block);
+            let behavior = self.world.blocks().behavior(block).cloned();
+            if def.is_some_and(|d| d.info.overrides("onBlockClicked"))
+                && !behavior.as_ref().is_some_and(|b| b.ports("onBlockClicked"))
+            {
+                debug!("not digging the block at ({x}, {y}, {z}): onBlockClicked of {block} is not ported");
+                self.send_block(index, x, y, z);
+                return;
+            }
+            if let Some(b) = behavior {
+                self.world.edit(|w| b.on_block_clicked(w, x, y, z));
+            }
+        }
+        let hardness = self.dig_hardness(index, x, y, z);
+        let action = self.players[index].dig.click((x, y, z), hardness);
+        self.run_dig_actions(index, vec![action]);
     }
 
-    /// `EntityPlayer.isCurrentToolAdventureModeExempt`: the block's material
-    /// is exempt, or the held tool can harvest it. Tools are not ported, so
-    /// a held item with its own harvest rules counts as not exempt.
-    fn adventure_exempt(&mut self, x: i32, y: i32, z: i32) -> bool {
+    /// `EntityPlayer.isCurrentToolAdventureModeExempt` for an adventure
+    /// player: the block's material is exempt, or the held item can harvest
+    /// it or digs it faster than a hand.
+    fn adventure_exempt(&mut self, index: usize, x: i32, y: i32, z: i32) -> bool {
         let block = self.world.view().block_id(x, y, z);
-        self.world
-            .blocks()
-            .def(block)
-            .is_some_and(|d| d.material.adventure_exempt)
+        let blocks = self.world.blocks();
+        let Some(def) = blocks.def(block).filter(|d| d.material.name != "air") else {
+            return false;
+        };
+        if def.material.adventure_exempt {
+            return true;
+        }
+        self.players[index].inventory.current_stack().is_some_and(|s| {
+            mc_world::dig::can_item_harvest(&self.items, blocks, s, block)
+                || mc_world::dig::str_vs_block(&self.items, blocks, s, block) > 1.0
+        })
     }
 
     /// `World.extinguishFire(null, x, y, z, side)`.
@@ -456,8 +512,17 @@ impl Server {
         true
     }
 
-    /// `ItemInWorldManager.tryHarvestBlock` in creative mode.
+    /// `ItemInWorldManager.tryHarvestBlock`.
     fn try_harvest_block(&mut self, index: usize, x: i32, y: i32, z: i32) {
+        let player = &self.players[index];
+        let game_type = player.game_type;
+        if game_type == GameType::Adventure && !self.adventure_exempt(index, x, y, z) {
+            return;
+        }
+        if game_type != GameType::Creative {
+            self.try_harvest_survival(index, x, y, z);
+            return;
+        }
         let player = &self.players[index];
         let sword = player
             .inventory
@@ -478,6 +543,42 @@ impl Server {
         // check_harvest passed above, so this cannot be refused.
         let _ = self.world.edit(|w| w.harvest_block(x, y, z, true));
         self.send_block(index, x, y, z);
+    }
+
+    /// `tryHarvestBlock` for a survival or adventure player: the break
+    /// effect for the others, then [`mc_world::Lighting::harvest_by_player`];
+    /// the held stack takes its wear (and may break), the player its
+    /// exhaustion.
+    fn try_harvest_survival(&mut self, index: usize, x: i32, y: i32, z: i32) {
+        let mut held = self.players[index].inventory.current_stack().cloned();
+        if let Err(u) = self
+            .world
+            .view()
+            .check_player_harvest(x, y, z, held.as_ref(), &self.items)
+        {
+            debug!("not breaking the block at ({x}, {y}, {z}): {u:?}");
+            self.send_block(index, x, y, z);
+            return;
+        }
+        let change = self.world.block_change(x, y, z);
+        let data = change.block_id + (i32::from(change.metadata) << 12);
+        self.play_aux_sfx(Some(index), 2001, x, y, z, data);
+        let items = &self.items;
+        let rand = &mut self.players[index].rand;
+        let outcome = self
+            .world
+            .edit(|w| w.harvest_by_player(x, y, z, &mut held, items, rand));
+        // check_player_harvest passed above, so this cannot be refused.
+        let Ok(h) = outcome else { return };
+        let player = &mut self.players[index];
+        let changed = player.inventory.current_stack() != held.as_ref();
+        if changed && let Ok(slot) = usize::try_from(player.inventory.current_item) {
+            player.inventory.set(slot, held);
+        }
+        player.add_exhaustion(h.exhaustion);
+        if let Some(pitch) = h.broke {
+            self.play_break_sound(index, pitch);
+        }
     }
 
     /// `processPlayerBlockPlacement`.

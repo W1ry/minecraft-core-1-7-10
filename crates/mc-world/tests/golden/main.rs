@@ -94,6 +94,19 @@ fn chunk_hash(c: &Chunk) -> u64 {
     h.0
 }
 
+/// `ItemStack.addEnchantment(enchantment, level)`.
+fn add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
+    let tag = stack.tag.get_or_insert_with(mc_core::nbt::NbtCompound::new);
+    let mut list = tag
+        .get_list("ench", mc_core::nbt::tag_id::COMPOUND)
+        .clone();
+    let mut e = mc_core::nbt::NbtCompound::new();
+    e.set_short("id", id as i16);
+    e.set_short("lvl", i16::from(level as i8));
+    list.push(mc_core::nbt::Tag::Compound(e));
+    tag.insert("ench", mc_core::nbt::Tag::List(list));
+}
+
 #[test]
 fn lighting_matches_vanilla() {
     let blocks = BlockRegistry::vanilla();
@@ -133,6 +146,12 @@ fn lighting_matches_vanilla() {
     let mut item_rand = JavaRandom::new(0);
     // BlockRedstoneTorch's toggle list for the world.
     let mut toggles = Vec::new();
+    // The digging player: feet, on the ground, held stack, armour, rand.
+    let mut miner_pos = (0.0, 0.0, 0.0);
+    let mut miner_ground = true;
+    let mut miner_held: Option<ItemStack> = None;
+    let mut miner_armor: [Option<ItemStack>; 4] = Default::default();
+    let mut miner_rand = JavaRandom::new(0);
     // Block events (WorldServer's queue), the piston tile entities in
     // ticking order, and the block events sent (S24), as the generator
     // recorded them and as the port ran them.
@@ -236,6 +255,33 @@ fn lighting_matches_vanilla() {
         if name == "seed_world" {
             random.update_lcg = a[0];
             random.ambient_countdown = a[1];
+            continue;
+        }
+        if name == "miner" {
+            miner_pos = (
+                f64::from(a[0]) / 16.0,
+                f64::from(a[1]) / 16.0,
+                f64::from(a[2]) / 16.0,
+            );
+            miner_ground = a[3] == 1;
+            continue;
+        }
+        if name == "hold" {
+            miner_held = (a[0] != 0).then(|| {
+                let mut s = ItemStack::new(a[0] as u16, 1, a[1]);
+                for (id, lvl) in [(a[2], a[3]), (a[4], a[5])] {
+                    if id != 0 {
+                        add_enchantment(&mut s, id, lvl);
+                    }
+                }
+                s
+            });
+            miner_armor[3] = (a[6] != 0).then(|| {
+                let mut s = ItemStack::new(310, 1, 0);
+                add_enchantment(&mut s, i32::from(mc_world::dig::AQUA_AFFINITY), a[6]);
+                s
+            });
+            miner_rand = JavaRandom::new(i64::from(a[7]));
             continue;
         }
         if name == "drop" {
@@ -446,6 +492,33 @@ fn lighting_matches_vanilla() {
                     })
                 );
                 assert_eq!(lit, a[3] == 1, "step {step}: {name} {a:?}");
+            }
+            "dig_speed" => {
+                let block = mc_world::block::behavior::BlockWorld::block(&light, a[0], a[1], a[2]);
+                let miner = mc_world::dig::Miner {
+                    held: miner_held.as_ref(),
+                    aqua_affinity: mc_world::dig::aqua_affinity(&miner_armor),
+                    in_water: mc_world::dig::eyes_in_water(&light, miner_pos),
+                    on_ground: miner_ground,
+                };
+                let speed = mc_world::dig::relative_hardness(&items, &blocks, &miner, block);
+                let can = mc_world::dig::can_harvest_block(&items, &blocks, miner.held, block);
+                assert_eq!(
+                    (speed.to_bits() as i32, i32::from(can)),
+                    (a[3], a[4]),
+                    "step {step}: {name} {a:?} holding {miner_held:?} ({speed})"
+                );
+            }
+            "player_harvest" => {
+                let h = light
+                    .harvest_by_player(a[0], a[1], a[2], &mut miner_held, &items, &mut miner_rand)
+                    .expect("ported");
+                let damage = miner_held.as_ref().map_or(-1, ItemStack::damage);
+                assert_eq!(
+                    (i32::from(h.removed), damage, h.exhaustion.to_bits() as i32),
+                    (a[3], a[4], a[5]),
+                    "step {step}: {name} {a:?}"
+                );
             }
             "harvest" => assert_eq!(
                 light.harvest_block(a[0], a[1], a[2], a[4] == 1),

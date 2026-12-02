@@ -125,6 +125,21 @@ public class McWorldItems {
         line("");
         line("/// `ItemSlab`: (item id, single slab block, double slab block, the item places the double slab).");
         line("pub const ITEM_SLABS: &[(u16, u16, u16, bool)] = &[" + slabs + "];");
+        // ItemTool: (item id, toolMaterial.getHarvestLevel(), efficiencyOnProperMaterial).
+        StringBuilder tools = new StringBuilder();
+        Field efficiency = net.minecraft.item.ItemTool.class.getDeclaredField("efficiencyOnProperMaterial");
+        efficiency.setAccessible(true);
+        for (Map.Entry<Integer, Item> e : items.entrySet()) {
+            if (e.getValue() instanceof net.minecraft.item.ItemTool) {
+                net.minecraft.item.ItemTool t = (net.minecraft.item.ItemTool) e.getValue();
+                tools.append("(").append(e.getKey()).append(", ")
+                    .append(t.getToolMaterial().getHarvestLevel()).append(", ")
+                    .append(efficiency.getFloat(t)).append("), ");
+            }
+        }
+        line("");
+        line("/// `ItemTool`: (item id, `toolMaterial.getHarvestLevel()`, `efficiencyOnProperMaterial`).");
+        line("pub const ITEM_TOOLS: &[(u16, i32, f32)] = &[" + tools + "];");
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
             w.write(out.toString());
         }

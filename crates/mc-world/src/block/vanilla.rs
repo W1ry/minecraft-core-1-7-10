@@ -86,7 +86,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "gravel", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.gravel", step: "step.gravel", place: "dig.gravel" },
         item_class: Some("ItemMultiTexture"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["damageDropped", "getDamageValue", ],
+        overrides: &["damageDropped", "getDamageValue", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 4, name: "minecraft:cobblestone", unlocalized: "tile.stonebrick", class: "Block", material: "rock",
@@ -240,7 +240,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "wood", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.wood", step: "step.wood", place: "dig.wood" },
         item_class: Some("ItemMultiTexture"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["breakBlock", "quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", ],
+        overrides: &["breakBlock", "quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 18, name: "minecraft:leaves", unlocalized: "tile.leaves", class: "BlockOldLeaf", material: "leaves",
@@ -251,7 +251,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "grass", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.grass", step: "step.grass", place: "dig.grass" },
         item_class: Some("ItemLeaves"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["updateTick", "breakBlock", "quantityDropped", "getItemDropped", "dropBlockAsItemWithChance", "damageDropped", "harvestBlock", ],
+        overrides: &["updateTick", "breakBlock", "quantityDropped", "getItemDropped", "dropBlockAsItemWithChance", "damageDropped", "harvestBlock", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 19, name: "minecraft:sponge", unlocalized: "tile.sponge", class: "BlockSponge", material: "sponge",
@@ -273,7 +273,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.glass", step: "step.stone", place: "step.stone" },
         item_class: Some("ItemBlock"), item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["quantityDropped", ],
+        overrides: &["quantityDropped", "canSilkHarvest", ],
     },
     VanillaBlock {
         id: 21, name: "minecraft:lapis_ore", unlocalized: "tile.oreLapis", class: "BlockOre", material: "rock",
@@ -383,7 +383,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.stone", step: "step.stone", place: "dig.stone" },
         item_class: Some("ItemBlock"), item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["getItemDropped", "getCollisionBoundingBoxFromPool", "onEntityCollidedWithBlock", ],
+        overrides: &["getItemDropped", "getCollisionBoundingBoxFromPool", "onEntityCollidedWithBlock", "canSilkHarvest", ],
     },
     VanillaBlock {
         id: 31, name: "minecraft:tallgrass", unlocalized: "tile.tallgrass", class: "BlockTallGrass", material: "vine",
@@ -526,7 +526,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.stone", step: "step.stone", place: "dig.stone" },
         item_class: Some("ItemSlab"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "getItem", "getDamageValue", ],
+        overrides: &["quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "getItem", "getDamageValue", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 44, name: "minecraft:stone_slab", unlocalized: "tile.stoneSlab", class: "BlockStoneSlab", material: "rock",
@@ -537,7 +537,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3fe0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.stone", step: "step.stone", place: "dig.stone" },
         item_class: Some("ItemSlab"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "getItem", "getDamageValue", ],
+        overrides: &["quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "getItem", "getDamageValue", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 45, name: "minecraft:brick_block", unlocalized: "tile.brick", class: "Block", material: "rock",
@@ -856,7 +856,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.stone", step: "step.stone", place: "dig.stone" },
         item_class: Some("ItemBlock"), item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["updateTick", "quantityDropped", "getItemDropped", "dropBlockAsItemWithChance", "onBlockActivated", "onEntityWalking", "onBlockClicked", "tickRate", "quantityDroppedWithBonus", ],
+        overrides: &["updateTick", "quantityDropped", "getItemDropped", "dropBlockAsItemWithChance", "onBlockActivated", "onEntityWalking", "onBlockClicked", "tickRate", "quantityDroppedWithBonus", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 74, name: "minecraft:lit_redstone_ore", unlocalized: "tile.oreRedstone", class: "BlockRedstoneOre", material: "rock",
@@ -867,7 +867,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.stone", step: "step.stone", place: "dig.stone" },
         item_class: None, item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["updateTick", "quantityDropped", "getItemDropped", "dropBlockAsItemWithChance", "onBlockActivated", "onEntityWalking", "onBlockClicked", "tickRate", "quantityDroppedWithBonus", ],
+        overrides: &["updateTick", "quantityDropped", "getItemDropped", "dropBlockAsItemWithChance", "onBlockActivated", "onEntityWalking", "onBlockClicked", "tickRate", "quantityDroppedWithBonus", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 75, name: "minecraft:unlit_redstone_torch", unlocalized: "tile.notGate", class: "BlockRedstoneTorch", material: "circuits",
@@ -1098,7 +1098,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.glass", step: "step.stone", place: "step.stone" },
         item_class: Some("ItemCloth"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["quantityDropped", "damageDropped", ],
+        overrides: &["quantityDropped", "damageDropped", "canSilkHarvest", ],
     },
     VanillaBlock {
         id: 96, name: "minecraft:trapdoor", unlocalized: "tile.trapdoor", class: "BlockTrapDoor", material: "wood",
@@ -1120,7 +1120,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.stone", step: "step.stone", place: "dig.stone" },
         item_class: Some("ItemMultiTexture"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["quantityDropped", "dropBlockAsItemWithChance", "onBlockDestroyedByPlayer", "getDamageValue", ],
+        overrides: &["quantityDropped", "dropBlockAsItemWithChance", "onBlockDestroyedByPlayer", "getDamageValue", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 98, name: "minecraft:stonebrick", unlocalized: "tile.stonebricksmooth", class: "BlockStoneBrick", material: "rock",
@@ -1164,7 +1164,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3fc00000), dig: "dig.stone", step: "step.stone", place: "dig.stone" },
         item_class: Some("ItemBlock"), item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["getItemDropped", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", ],
+        overrides: &["getItemDropped", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "canSilkHarvest", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 102, name: "minecraft:glass_pane", unlocalized: "tile.thinGlass", class: "BlockPane", material: "glass",
@@ -1175,7 +1175,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.glass", step: "step.stone", place: "step.stone" },
         item_class: Some("ItemBlock"), item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["getItemDropped", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", ],
+        overrides: &["getItemDropped", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "canSilkHarvest", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 103, name: "minecraft:melon_block", unlocalized: "tile.melon", class: "BlockMelon", material: "gourd",
@@ -1406,7 +1406,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.glass", step: "step.stone", place: "step.stone" },
         item_class: Some("ItemBlock"), item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["updateTick", "onNeighborBlockChange", "onBlockAdded", "getItemDropped", "getItem", ],
+        overrides: &["updateTick", "onNeighborBlockChange", "onBlockAdded", "getItemDropped", "getItem", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 124, name: "minecraft:lit_redstone_lamp", unlocalized: "tile.redstoneLight", class: "BlockRedstoneLight", material: "redstoneLight",
@@ -1417,7 +1417,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.glass", step: "step.stone", place: "step.stone" },
         item_class: None, item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["updateTick", "onNeighborBlockChange", "onBlockAdded", "getItemDropped", "getItem", ],
+        overrides: &["updateTick", "onNeighborBlockChange", "onBlockAdded", "getItemDropped", "getItem", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 125, name: "minecraft:double_wooden_slab", unlocalized: "tile.woodSlab", class: "BlockWoodSlab", material: "wood",
@@ -1428,7 +1428,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "wood", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.wood", step: "step.wood", place: "dig.wood" },
         item_class: Some("ItemSlab"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "getItem", "getDamageValue", ],
+        overrides: &["quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "getItem", "getDamageValue", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 126, name: "minecraft:wooden_slab", unlocalized: "tile.woodSlab", class: "BlockWoodSlab", material: "wood",
@@ -1439,7 +1439,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3fe0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "wood", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.wood", step: "step.wood", place: "dig.wood" },
         item_class: Some("ItemSlab"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "getItem", "getDamageValue", ],
+        overrides: &["quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "getItem", "getDamageValue", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 127, name: "minecraft:cocoa", unlocalized: "tile.cocoa", class: "BlockCocoa", material: "plants",
@@ -1483,7 +1483,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x3fb0000000000000), f64::from_bits(0x0), f64::from_bits(0x3fb0000000000000), f64::from_bits(0x3fee000000000000), f64::from_bits(0x3fec000000000000), f64::from_bits(0x3fee000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.stone", step: "step.stone", place: "dig.stone" },
         item_class: Some("ItemBlock"), item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["onBlockAdded", "breakBlock", "quantityDropped", "getItemDropped", "onBlockActivated", "onBlockPlacedBy", "onBlockEventReceived", "createNewTileEntity", ],
+        overrides: &["onBlockAdded", "breakBlock", "quantityDropped", "getItemDropped", "onBlockActivated", "onBlockPlacedBy", "onBlockEventReceived", "createNewTileEntity", "canSilkHarvest", ],
     },
     VanillaBlock {
         id: 131, name: "minecraft:tripwire_hook", unlocalized: "tile.tripWireSource", class: "BlockTripWireHook", material: "circuits",
@@ -1758,7 +1758,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.stone", step: "step.stone", place: "dig.stone" },
         item_class: Some("ItemMultiTexture"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["damageDropped", "onBlockPlaced", ],
+        overrides: &["damageDropped", "onBlockPlaced", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 156, name: "minecraft:quartz_stairs", unlocalized: "tile.stairsQuartz", class: "BlockStairs", material: "rock",
@@ -1813,7 +1813,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "stone", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.glass", step: "step.stone", place: "step.stone" },
         item_class: Some("ItemCloth"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["getItemDropped", "damageDropped", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", ],
+        overrides: &["getItemDropped", "damageDropped", "addCollisionBoxesToList", "setBlockBoundsBasedOnState", "canSilkHarvest", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 161, name: "minecraft:leaves2", unlocalized: "tile.leaves", class: "BlockNewLeaf", material: "leaves",
@@ -1824,7 +1824,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "grass", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.grass", step: "step.grass", place: "dig.grass" },
         item_class: Some("ItemLeaves"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["updateTick", "breakBlock", "quantityDropped", "getItemDropped", "dropBlockAsItemWithChance", "damageDropped", "harvestBlock", "getDamageValue", ],
+        overrides: &["updateTick", "breakBlock", "quantityDropped", "getItemDropped", "dropBlockAsItemWithChance", "damageDropped", "harvestBlock", "getDamageValue", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 162, name: "minecraft:log2", unlocalized: "tile.log", class: "BlockNewLog", material: "wood",
@@ -1835,7 +1835,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "wood", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.wood", step: "step.wood", place: "dig.wood" },
         item_class: Some("ItemMultiTexture"), item_has_subtypes: true, item_metadata_from_damage: true,
-        overrides: &["breakBlock", "quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", ],
+        overrides: &["breakBlock", "quantityDropped", "getItemDropped", "damageDropped", "onBlockPlaced", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 163, name: "minecraft:acacia_stairs", unlocalized: "tile.stairsWoodAcacia", class: "BlockStairs", material: "wood",
@@ -1868,7 +1868,7 @@ pub const BLOCKS: &[VanillaBlock] = &[
         bounds: [f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x0), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000), f64::from_bits(0x3ff0000000000000)],
         sound: VanillaSound { name: "grass", volume: f32::from_bits(0x3f800000), pitch: f32::from_bits(0x3f800000), dig: "dig.grass", step: "step.grass", place: "dig.grass" },
         item_class: Some("ItemBlock"), item_has_subtypes: false, item_metadata_from_damage: false,
-        overrides: &["damageDropped", "onBlockPlaced", ],
+        overrides: &["damageDropped", "onBlockPlaced", "createStackedBlock", ],
     },
     VanillaBlock {
         id: 171, name: "minecraft:carpet", unlocalized: "tile.woolCarpet", class: "BlockCarpet", material: "carpet",

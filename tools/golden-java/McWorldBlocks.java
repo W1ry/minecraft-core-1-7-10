@@ -46,7 +46,8 @@ public class McWorldBlocks {
         "isProvidingWeakPower", "isProvidingStrongPower", "onBlockEventReceived", "onFallenUpon",
         "onBlockHarvested", "onBlockPreDestroy", "onBlockDestroyedByPlayer", "fillWithRain", "getMobilityFlag", "tickRate",
         "collisionRayTrace", "getBlockHardness", "getPlayerRelativeBlockHardness", "getExplosionResistance",
-        "quantityDroppedWithBonus", "getItem", "getDamageValue", "createNewTileEntity",
+        "quantityDroppedWithBonus", "getItem", "getDamageValue", "createNewTileEntity", "canSilkHarvest",
+        "createStackedBlock",
     };
 
     static List<String> overrides(Block b) {
