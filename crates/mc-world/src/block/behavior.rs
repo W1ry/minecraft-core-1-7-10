@@ -1767,6 +1767,9 @@ enum PlantKind {
         /// `BlockPotato`: sometimes a poisonous potato too.
         potato: bool,
     },
+    /// `BlockNetherWart`: on soul sand, growing at random in any light;
+    /// drops two to four warts when grown.
+    NetherWart,
     /// `BlockStem` (pumpkin and melon stems): on farmland, growing like
     /// crops, then growing their fruit beside them; drop seeds.
     Stem {
@@ -1799,6 +1802,7 @@ impl Plant {
                 .any(|n| Self::named(w, ground, n)),
             PlantKind::Mushroom => w.blocks().def(ground).is_some_and(|d| d.info.full_block),
             PlantKind::Crop { .. } | PlantKind::Stem { .. } => Self::named(w, ground, "farmland"),
+            PlantKind::NetherWart => Self::named(w, ground, "soul_sand"),
             _ => ["grass", "dirt", "farmland"]
                 .iter()
                 .any(|n| Self::named(w, ground, n)),
@@ -1910,6 +1914,20 @@ impl Plant {
 
 impl BlockBehavior for Plant {
     fn ports(&self, hook: &str) -> bool {
+        if self.kind == PlantKind::NetherWart {
+            return matches!(
+                hook,
+                "updateTick"
+                    | "onNeighborBlockChange"
+                    | "quantityDropped"
+                    | "getItemDropped"
+                    | "dropBlockAsItemWithChance"
+                    | "canPlaceBlockAt"
+                    | "canBlockStay"
+                    | "getCollisionBoundingBoxFromPool"
+                    | "getItem"
+            );
+        }
         if matches!(self.kind, PlantKind::Crop { .. } | PlantKind::Stem { .. }) {
             // (setBlockBoundsBasedOnState only shapes the stem's outline.)
             return matches!(
@@ -1985,6 +2003,16 @@ impl BlockBehavior for Plant {
     fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
         if self.kind == PlantKind::Mushroom {
             self.spread(w, x, y, z);
+            return;
+        }
+        if self.kind == PlantKind::NetherWart {
+            // BlockNetherWart.updateTick: growth first, then BlockBush's
+            // check of the ground.
+            let meta = i32::from(w.metadata(x, y, z));
+            if meta < 3 && w.rand().next_int_bounded(10) == 0 {
+                w.set_metadata_with_notify(x, y, z, meta + 1, 2);
+            }
+            self.check_and_drop(w, x, y, z);
             return;
         }
         self.check_and_drop(w, x, y, z);
@@ -2065,6 +2093,21 @@ impl BlockBehavior for Plant {
             }
             return true;
         }
+        if self.kind == PlantKind::NetherWart {
+            // No chance roll: one wart, or two to four (more with fortune)
+            // when grown.
+            let mut count = 1;
+            if meta >= 3 {
+                count = 2 + w.rand().next_int_bounded(3);
+                if fortune > 0 {
+                    count += w.rand().next_int_bounded(fortune.saturating_add(1));
+                }
+            }
+            for _ in 0..count {
+                drop_stack(w, x, y, z, crate::item::ItemStack::new(372, 1, 0));
+            }
+            return true;
+        }
         let PlantKind::Crop { seed, potato, .. } = self.kind else {
             return false;
         };
@@ -2104,7 +2147,7 @@ impl BlockBehavior for Plant {
         match self.kind {
             PlantKind::Crop { seed, crop, .. } => Some(if _metadata == 7 { crop } else { seed }),
             PlantKind::TallGrass => (w.rand().next_int_bounded(8) == 0).then_some(295),
-            PlantKind::DeadBush | PlantKind::Stem { .. } => None,
+            PlantKind::DeadBush | PlantKind::Stem { .. } | PlantKind::NetherWart => None,
             _ => item_from_block(w.blocks(), own),
         }
     }
@@ -5850,6 +5893,55 @@ impl BlockBehavior for PistonMoving {
     }
 }
 
+/// `BlockCarpet`: on anything but air; drops (with its colour) when the
+/// block below goes.
+#[derive(Debug)]
+struct Carpet {
+    id: u16,
+}
+
+impl BlockBehavior for Carpet {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "canPlaceBlockAt"
+                | "canBlockStay"
+                | "damageDropped"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        default_can_place(w, x, y, z) && !w.blocks().fast(w.block(x, y - 1, z)).is_air
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        // func_150090_e: canBlockStay is only "not air below".
+        if w.blocks().fast(w.block(x, y - 1, z)).is_air {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        i32::from(metadata)
+    }
+}
+
 /// What a block class whose only own behaviour is its drops gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DropRule {
@@ -7811,6 +7903,11 @@ pub(crate) fn vanilla_behavior(
                 lapis: name == "minecraft:lapis_ore",
             })
         }
+        "BlockNetherWart" => Arc::new(Plant {
+            id,
+            kind: PlantKind::NetherWart,
+        }),
+        "BlockCarpet" => Arc::new(Carpet { id }),
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),
         }),

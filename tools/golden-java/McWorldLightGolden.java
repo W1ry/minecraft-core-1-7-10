@@ -2719,6 +2719,43 @@ public class McWorldLightGolden {
         ticks(2);
         snapshot();
 
+        // Nether wart on soul sand (planting, refused on stone, growth on
+        // random ticks, harvests with and without fortune, popping off
+        // when its soul sand goes) and carpets (colours, popping off,
+        // carpet on carpet).
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        fill(1, 70, 1, 14, 70, 14, 88, 0);
+        fill(6, 70, 2, 6, 70, 2, 1, 0);
+        use(372, 0, 2, 70, 2, 1, 8, 16, 8, 0.0F);
+        use(372, 0, 4, 70, 2, 1, 8, 16, 8, 0.0F);
+        use(372, 0, 6, 70, 2, 1, 8, 16, 8, 0.0F);
+        use(372, 0, 8, 70, 2, 1, 8, 16, 8, 0.0F);
+        seed(4242);
+        updateTick(2, 71, 2, 60);
+        updateTick(4, 71, 2, 60);
+        snapshot();
+        hold(0, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(2, 71, 2);
+        hold(278, 0, 35, 3, 0, 0, 0, 0);
+        playerHarvest(4, 71, 2);
+        playerHarvest(8, 71, 2);
+        use(372, 0, 10, 70, 2, 1, 8, 16, 8, 0.0F);
+        updateTick(10, 71, 2, 3);
+        setBlock(10, 70, 2, 0, 0);
+        use(171, 5, 8, 70, 8, 1, 8, 16, 8, 0.0F);
+        use(171, 0, 9, 70, 8, 1, 8, 16, 8, 0.0F);
+        use(171, 2, 9, 71, 8, 1, 8, 16, 8, 0.0F);
+        setBlock(8, 70, 8, 0, 0);
+        // A wart whose soul sand turns into stone pops off; a carpet
+        // clicked onto the side of a block over air is refused.
+        use(372, 0, 12, 70, 2, 1, 8, 16, 8, 0.0F);
+        setBlock(12, 70, 2, 1, 0);
+        fill(12, 72, 8, 12, 72, 8, 1, 0);
+        use(171, 0, 12, 72, 8, 5, 16, 8, 8, 0.0F);
+        ticks(2);
+        snapshot();
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;
