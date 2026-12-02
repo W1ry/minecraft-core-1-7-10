@@ -5620,6 +5620,92 @@ impl BlockBehavior for PistonMoving {
     }
 }
 
+/// What a block class whose only own behaviour is its drops gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropRule {
+    /// `count` of the named item (`BlockStone`, `BlockObsidian`,
+    /// `BlockClay`, `BlockBookshelf`, `BlockWeb`).
+    Item(&'static str, i32),
+    /// Itself with the metadata as damage (`BlockWood`, `BlockColored`,
+    /// `BlockSandStone`, `BlockStoneBrick`, `BlockWall`).
+    Meta,
+    /// Itself with damage 0 (`BlockDirt`: podzol drops dirt).
+    Plain,
+    /// Nothing (`BlockGlass`, `BlockPackedIce`, `BlockStainedGlass`).
+    Nothing,
+    /// Two to four glowstone dust, more with fortune (`BlockGlowstone`).
+    Glowstone,
+    /// Up to two mushrooms (`BlockHugeMushroom`; `red` for the red one).
+    HugeMushroom { red: bool },
+}
+
+/// Block classes whose own server behaviour is only what they drop.
+#[derive(Debug)]
+struct Drops {
+    rule: DropRule,
+}
+
+impl BlockBehavior for Drops {
+    fn ports(&self, hook: &str) -> bool {
+        match self.rule {
+            DropRule::Item(..) => matches!(hook, "getItemDropped" | "quantityDropped"),
+            DropRule::Meta | DropRule::Plain => hook == "damageDropped",
+            DropRule::Nothing => matches!(hook, "quantityDropped" | "damageDropped"),
+            DropRule::Glowstone => matches!(
+                hook,
+                "getItemDropped" | "quantityDropped" | "quantityDroppedWithBonus"
+            ),
+            DropRule::HugeMushroom { .. } => matches!(hook, "getItemDropped" | "quantityDropped"),
+        }
+    }
+
+    fn quantity_dropped(&self, w: &mut dyn BlockWorld, _metadata: u8, fortune: i32) -> i32 {
+        match self.rule {
+            DropRule::Item(_, count) => count,
+            DropRule::Meta | DropRule::Plain => 1,
+            DropRule::Nothing => 0,
+            DropRule::Glowstone => {
+                let base = 2 + w.rand().next_int_bounded(3);
+                // nextInt(fortune + 1) throws for a negative fortune in
+                // vanilla; no bonus here.
+                let bonus = w.rand().next_int_bounded(fortune.saturating_add(1).max(1));
+                base.wrapping_add(bonus).clamp(1, 4)
+            }
+            DropRule::HugeMushroom { .. } => (w.rand().next_int_bounded(10) - 7).max(0),
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        let named = |w: &dyn BlockWorld, n: &str| w.blocks().id_from_name(n);
+        match self.rule {
+            DropRule::Item(name, _) => named(w, name)
+                .and_then(|b| item_from_block(w.blocks(), b))
+                .or_else(|| ITEM_NAMES.iter().find(|(n, _)| *n == name).map(|(_, id)| *id)),
+            DropRule::Glowstone => Some(348),
+            DropRule::HugeMushroom { red } => {
+                named(w, if red { "red_mushroom" } else { "brown_mushroom" })
+            }
+            _ => item_from_block(w.blocks(), own),
+        }
+    }
+
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        match self.rule {
+            DropRule::Meta => i32::from(metadata),
+            _ => 0,
+        }
+    }
+}
+
+/// Plain items `DropRule::Item` names (they have no block).
+const ITEM_NAMES: &[(&str, u16)] = &[("clay_ball", 337), ("book", 340), ("string", 287)];
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -5696,6 +5782,43 @@ pub(crate) fn vanilla_behavior(
             })
         }
         "BlockMelon" => Arc::new(Melon),
+        "BlockStone" => Arc::new(Drops {
+            rule: DropRule::Item("cobblestone", 1),
+        }),
+        "BlockObsidian" => Arc::new(Drops {
+            rule: DropRule::Item("obsidian", 1),
+        }),
+        "BlockClay" => Arc::new(Drops {
+            rule: DropRule::Item("clay_ball", 4),
+        }),
+        "BlockBookshelf" => Arc::new(Drops {
+            rule: DropRule::Item("book", 3),
+        }),
+        "BlockWeb" => Arc::new(Drops {
+            rule: DropRule::Item("string", 1),
+        }),
+        "BlockWood" | "BlockColored" | "BlockSandStone" | "BlockStoneBrick" | "BlockWall" => {
+            Arc::new(Drops {
+                rule: DropRule::Meta,
+            })
+        }
+        "BlockDirt" => Arc::new(Drops {
+            rule: DropRule::Plain,
+        }),
+        "BlockGlass" | "BlockPackedIce" => Arc::new(Drops {
+            rule: DropRule::Nothing,
+        }),
+        "BlockStainedGlass" => Arc::new(Drops {
+            rule: DropRule::Nothing,
+        }),
+        "BlockGlowstone" => Arc::new(Drops {
+            rule: DropRule::Glowstone,
+        }),
+        "BlockHugeMushroom" => Arc::new(Drops {
+            rule: DropRule::HugeMushroom {
+                red: blocks.def(id)?.info.name == "minecraft:red_mushroom_block",
+            },
+        }),
         "BlockLever" => Arc::new(Switch { id, button: None }),
         "BlockButtonStone" => Arc::new(Switch {
             id,

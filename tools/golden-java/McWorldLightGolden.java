@@ -1724,6 +1724,17 @@ public class McWorldLightGolden {
         fill(12, 50, 12, 12, 50, 12, 13, 0);
         fill(14, 50, 12, 14, 50, 12, 13, 0);
         fill(10, 50, 14, 10, 50, 14, 18, 1);
+        // Blocks whose only behaviour is what they drop.
+        int[][] plain = {
+            {2, 14, 1, 0}, {4, 14, 3, 2}, {6, 14, 5, 3}, {8, 14, 35, 5},
+            {2, 1, 24, 1}, {4, 1, 98, 2}, {6, 1, 139, 1}, {8, 1, 20, 0}, {10, 1, 95, 4}, {12, 1, 174, 0}, {14, 1, 49, 0},
+            {2, 3, 82, 0}, {4, 3, 47, 0}, {6, 3, 89, 0}, {8, 3, 89, 0}, {10, 3, 30, 0}, {12, 3, 99, 14}, {14, 3, 100, 5},
+        };
+        for (int[] b : plain) fill(b[0], 50, b[1], b[0], 50, b[1], b[2], b[3]);
+        for (int x = 2; x <= 14; x += 2) {
+            fill(x, 50, 11, x, 50, 11, 99, 14);
+            fill(x, 50, 13, x, 50, 13, 100, 14);
+        }
         int[][] targets = {
             {2, 50, 2}, {4, 50, 2}, {6, 50, 2}, {8, 50, 2}, {10, 50, 2}, {12, 50, 2}, {14, 50, 2},
             {2, 50, 4}, {4, 50, 4}, {6, 50, 4}, {8, 50, 4}, {10, 50, 4}, {12, 50, 4}, {14, 50, 4},
@@ -1793,6 +1804,24 @@ public class McWorldLightGolden {
         playerHarvest(14, 50, 12);
         hold(359, 0, 0, 0, 0, 0, 0, 0);
         playerHarvest(10, 50, 14);
+        hold(278, 0, 0, 0, 0, 0, 0, 0);
+        for (int[] b : new int[][] {{2, 14}, {2, 1}, {4, 1}, {6, 1}, {8, 1}, {10, 1}, {12, 1}, {14, 1}, {6, 3}}) playerHarvest(b[0], 50, b[1]);
+        hold(278, 0, 35, 3, 0, 0, 0, 0);
+        playerHarvest(8, 50, 3);
+        hold(277, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(4, 50, 14);
+        playerHarvest(2, 50, 3);
+        hold(279, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(6, 50, 14);
+        playerHarvest(4, 50, 3);
+        hold(276, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(10, 50, 3);
+        hold(0, 0, 0, 0, 0, 0, 0, 0);
+        for (int[] b : new int[][] {{8, 14}, {12, 3}, {14, 3}}) playerHarvest(b[0], 50, b[1]);
+        for (int x = 2; x <= 14; x += 2) {
+            playerHarvest(x, 50, 11);
+            playerHarvest(x, 50, 13);
+        }
         snapshot();
         // Ice by hand on its own: water is left on the stone below.
         fill(1, 50, 1, 14, 53, 14, 0, 0);

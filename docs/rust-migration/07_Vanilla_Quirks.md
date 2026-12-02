@@ -114,4 +114,5 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | The efficiency bonus checks `canItemHarvestBlock` only when the speed is at most 1, which never holds inside the `speed > 1` branch, so the full bonus always applies. | `EntityPlayer.getBreakSpeed` | **Kept.** |
 | A snow layer's `harvestBlock` sets the spot to air again after `removeBlock` already did, and adds no exhaustion. | `BlockSnow.harvestBlock` | **Kept.** |
 | A tool that breaks on the last block still lets that block drop (the harvest check was made before the wear), but loses silk touch and fortune for it. | `ItemInWorldManager.tryHarvestBlock` | **Kept.** |
+| Glowstone with a negative fortune level (only from edited NBT) throws in `nextInt(fortune + 1)`; the port gives no bonus instead. | `BlockGlowstone.quantityDroppedWithBonus` | **Fixed** (no crash). |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |
