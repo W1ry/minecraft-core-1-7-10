@@ -24,7 +24,7 @@ use std::collections::HashMap;
 
 use mc_core::JavaRandom;
 use mc_core::math::AxisAlignedBB;
-use mc_world::block::behavior::Placer;
+use mc_world::block::behavior::{ActingPlayer, Placer};
 use mc_world::block::lookup::RegistryLookup;
 use mc_world::edit::{AuxEffect, FallingSpawn, Scheduled, TickRun};
 use mc_world::edit::{PlaceOutcome, User};
@@ -189,6 +189,8 @@ fn lighting_matches_vanilla() {
     let mut item_positions: Vec<[f64; 3]> = Vec::new();
     let mut actions = Vec::new();
     // The generator's player's rotation (activate uses it).
+    // The generator's player's food (EntityPlayer.getFoodStats()).
+    let mut food = mc_world::living::FoodStats::default();
     let mut player_look = Placer {
         yaw: 0.0,
         pitch: 0.0,
@@ -1035,19 +1037,26 @@ fn lighting_matches_vanilla() {
             "activate_holding" => {
                 let id = light.block_id(a[0], a[1], a[2]);
                 let mut held = Some(ItemStack::new(a[3] as u16, a[5], a[4]));
+                let mut acting = ActingPlayer {
+                    look: player_look,
+                    held: &mut held,
+                    creative: a[6] == 1,
+                    invulnerable: a[6] == 1,
+                    food: &mut food,
+                };
                 let used = blocks.behavior(id).cloned().is_some_and(|b| {
-                    b.on_block_activated_holding(
-                        &mut light,
-                        a[0],
-                        a[1],
-                        a[2],
-                        player_look,
-                        &mut held,
-                        a[6] == 1,
-                    )
+                    b.on_block_activated_holding(&mut light, a[0], a[1], a[2], &mut acting)
                 });
                 let after = held.map_or((-1, 0), |s| (i32::from(s.item), s.size));
                 assert_eq!((used, after), (a[7] == 1, (a[8], a[9])), "step {step}: {name} {a:?}");
+            }
+            "food_set" => {
+                food.level = a[0];
+                food.saturation = f32::from_bits(a[1] as u32);
+            }
+            "food_is" => {
+                let got = (food.level, food.saturation.to_bits() as i32);
+                assert_eq!(got, (a[0], a[1]), "step {step}: {name} {a:?}");
             }
             "pot" => {
                 let tile = light.flower_pot_tile_at(a[0], a[1], a[2]);
@@ -1057,7 +1066,15 @@ fn lighting_matches_vanilla() {
             "click_block" => {
                 let id = light.block_id(a[0], a[1], a[2]);
                 if let Some(b) = blocks.behavior(id).cloned() {
-                    b.on_block_clicked(&mut light, a[0], a[1], a[2]);
+                    let mut held = None;
+                    let mut acting = ActingPlayer {
+                        look: player_look,
+                        held: &mut held,
+                        creative: false,
+                        invulnerable: false,
+                        food: &mut food,
+                    };
+                    b.on_block_clicked_by(&mut light, a[0], a[1], a[2], &mut acting);
                 }
             }
             "walk_block" => {

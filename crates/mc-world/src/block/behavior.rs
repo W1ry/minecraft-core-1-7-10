@@ -326,6 +326,31 @@ pub struct Placer {
     pub pos: (f64, f64, f64),
 }
 
+/// The player that right-clicks or hits a block: where it looks, its
+/// current stack (which the block may use up: `None` once gone), its mode
+/// and its food.
+#[derive(Debug)]
+pub struct ActingPlayer<'a> {
+    /// Where the player stands and looks.
+    pub look: Placer,
+    /// `inventory.getCurrentItem()`.
+    pub held: &'a mut Option<crate::item::ItemStack>,
+    /// `capabilities.isCreativeMode`.
+    pub creative: bool,
+    /// `capabilities.disableDamage`.
+    pub invulnerable: bool,
+    /// `getFoodStats()`.
+    pub food: &'a mut crate::living::FoodStats,
+}
+
+impl ActingPlayer<'_> {
+    /// `EntityPlayer.canEat(false)`: hungry and not invulnerable.
+    #[must_use]
+    pub fn can_eat(&self) -> bool {
+        self.food.level < 20 && !self.invulnerable
+    }
+}
+
 /// `Block`'s default `canPlaceBlockAt`: the block there is replaceable.
 pub fn default_can_place(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
     w.blocks().fast(w.block(x, y, z)).is_replaceable
@@ -614,22 +639,31 @@ pub trait BlockBehavior: Send + Sync + Debug {
         self.on_block_activated(w, x, y, z)
     }
 
-    /// `onBlockActivated` by a player holding `held` (the player's current
-    /// stack, which the block may use up: `None` once gone), in creative
-    /// mode or not. By default [`Self::on_block_activated_by`].
-    #[allow(clippy::too_many_arguments)]
+    /// `onBlockActivated` by a player with its stack, mode and food. By
+    /// default [`Self::on_block_activated_by`].
     fn on_block_activated_holding(
         &self,
         w: &mut dyn BlockWorld,
         x: i32,
         y: i32,
         z: i32,
-        player: Placer,
-        held: &mut Option<crate::item::ItemStack>,
-        creative: bool,
+        player: &mut ActingPlayer<'_>,
     ) -> bool {
-        let _ = (held, creative);
-        self.on_block_activated_by(w, x, y, z, player)
+        self.on_block_activated_by(w, x, y, z, player.look)
+    }
+
+    /// `onBlockClicked` by a player with its stack, mode and food. By
+    /// default [`Self::on_block_clicked`].
+    fn on_block_clicked_by(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        player: &mut ActingPlayer<'_>,
+    ) {
+        let _ = player;
+        self.on_block_clicked(w, x, y, z);
     }
 
     /// `onBlockHarvested(metadata, player)` before a player removes it.
@@ -5947,6 +5981,108 @@ impl BlockBehavior for PistonMoving {
     }
 }
 
+/// `BlockCake`: on a solid material; a hungry player eats a slice (food 2,
+/// saturation 0.1) per right-click or hit, the sixth slice removes it;
+/// drops nothing.
+#[derive(Debug)]
+struct Cake;
+
+impl Cake {
+    /// `canBlockStay`: the block below is of a solid material.
+    fn can_stay(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        w.blocks()
+            .def(w.block(x, y - 1, z))
+            .is_some_and(|d| d.material.solid)
+    }
+
+    /// `func_150036_b`: one slice eaten.
+    fn eat(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, player: &mut ActingPlayer<'_>) {
+        if !player.can_eat() {
+            return;
+        }
+        player.food.add_stats(2, 0.1);
+        let meta = i32::from(w.metadata(x, y, z)) + 1;
+        if meta >= 6 {
+            set_block_to_air(w, x, y, z);
+        } else {
+            w.set_metadata_with_notify(x, y, z, meta, 2);
+        }
+    }
+}
+
+impl BlockBehavior for Cake {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "setBlockBoundsBasedOnState"
+                | "getCollisionBoundingBoxFromPool"
+                | "getSelectedBoundingBoxFromPool"
+                | "onBlockActivated"
+                | "onBlockClicked"
+                | "canPlaceBlockAt"
+                | "onNeighborBlockChange"
+                | "canBlockStay"
+                | "quantityDropped"
+                | "getItemDropped"
+                | "getItem"
+        )
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        default_can_place(w, x, y, z) && Self::can_stay(w, x, y, z)
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if !Self::can_stay(w, x, y, z) {
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        0
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        None
+    }
+
+    fn on_block_activated_holding(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        player: &mut ActingPlayer<'_>,
+    ) -> bool {
+        Self::eat(w, x, y, z, player);
+        true
+    }
+
+    fn on_block_clicked_by(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        player: &mut ActingPlayer<'_>,
+    ) {
+        Self::eat(w, x, y, z, player);
+    }
+}
+
 /// `BlockFlowerPot` + `TileEntityFlowerPot`: on a solid top surface; a
 /// plant clicked into it stays in the tile entity (metadata = the plant's
 /// data value) and drops when the pot breaks.
@@ -6091,10 +6227,10 @@ impl BlockBehavior for FlowerPot {
         x: i32,
         y: i32,
         z: i32,
-        _player: Placer,
-        held: &mut Option<crate::item::ItemStack>,
-        creative: bool,
+        player: &mut ActingPlayer<'_>,
     ) -> bool {
+        let creative = player.creative;
+        let held = &mut *player.held;
         let Some(stack) = held.as_mut() else {
             return false;
         };
@@ -8460,6 +8596,7 @@ pub(crate) fn vanilla_behavior(
         "BlockCocoa" => Arc::new(Cocoa { id }),
         "BlockDoublePlant" => Arc::new(DoublePlant { id }),
         "BlockFlowerPot" => Arc::new(FlowerPot { id }),
+        "BlockCake" => Arc::new(Cake),
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),
         }),

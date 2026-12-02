@@ -1889,6 +1889,116 @@ async fn a_flower_pot_is_filled_seen_and_kept_across_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_hungry_player_eats_cake() {
+    use mc_core::nbt::NbtCompound;
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-cake-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    // Alex comes back hungry, in survival.
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let id = mc_core::util::offline_player_uuid("Alex");
+    let mut saved = NbtCompound::new();
+    saved.set_int("playerGameType", 0);
+    saved.set_int("foodLevel", 10);
+    saved.set_float("foodSaturationLevel", 0.0);
+    let mut f = std::fs::File::create(players.join(format!("{}.dat", id.hyphenated()))).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    walk_east(&mut alex, &alex_spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let cake = (ground.0, 4, ground.2);
+    let item = ItemStackWire {
+        item_id: 354,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(item.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(item),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, cake).await.block_id, 92);
+
+    // Alex steps next to it (a click must be within 8 blocks of the
+    // player; spawns are spread out).
+    alex.play(serverbound::PlayerPosition {
+        x: f64::from(cake.0) + 2.5,
+        y: 4.0,
+        stance: 5.62,
+        z: f64::from(cake.2) + 0.5,
+        on_ground: true,
+    })
+    .await;
+    alex.play(serverbound::PlayerBlockPlacement {
+        x: cake.0,
+        y: cake.1 as u8,
+        z: cake.2,
+        direction: 1,
+        stack: None,
+        facing_x: 0.5,
+        facing_y: 0.5,
+        facing_z: 0.5,
+    })
+    .await;
+    // The next movement packet's onUpdateEntity sends the new food.
+    alex.play(serverbound::Player { on_ground: true }).await;
+    // One slice: food 10 -> 12, and Steve sees the cake's first bite.
+    let food = next_matching(&mut alex, |p| match p {
+        PlayClientbound::UpdateHealth(h) if h.food > 10 => Some(h.food),
+        _ => None,
+    })
+    .await;
+    assert_eq!(food, 12);
+    let bitten = next_matching(&mut steve, |p| match p {
+        PlayClientbound::BlockChange(b) if (b.x, i32::from(b.y), b.z) == cake && b.metadata == 1 => {
+            Some(b.block_id)
+        }
+        PlayClientbound::MultiBlockChange(m) => m.records.iter().find_map(|&(pos, state)| {
+            let (x, z, y) = (
+                i32::from(pos >> 12),
+                i32::from((pos >> 8) & 15),
+                i32::from(pos & 255),
+            );
+            ((m.chunk_x * 16 + x, y, m.chunk_z * 16 + z) == cake && state & 15 == 1)
+                .then_some(i32::from(state >> 4))
+        }),
+        _ => None,
+    })
+    .await;
+    assert_eq!(bitten, 92);
+    drop((steve, alex));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;
 

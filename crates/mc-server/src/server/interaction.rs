@@ -29,7 +29,7 @@ use mc_protocol::packets::play::clientbound::{
 use mc_protocol::packets::play::serverbound::{PlayerBlockPlacement, PlayerDigging};
 use mc_protocol::types::GameType;
 use mc_world::ItemStack;
-use mc_world::block::behavior::Placer;
+use mc_world::block::behavior::{ActingPlayer, Placer};
 use mc_world::edit::{BucketUse, PlaceOutcome, User, WorldSound, places_blocks};
 use mc_world::entity::WorldEntity;
 use mc_world::entity::item as entity_item;
@@ -479,6 +479,33 @@ impl Server {
         }
     }
 
+    /// Runs a block's reaction to player `index` (looking along `look`,
+    /// holding `in_hand`) in a world edit; the player's food comes back.
+    fn with_acting_player<R>(
+        &mut self,
+        index: usize,
+        look: Placer,
+        in_hand: &mut Option<ItemStack>,
+        f: impl FnOnce(&mut mc_world::Lighting<'_, crate::world::Columns>, &mut ActingPlayer<'_>) -> R,
+    ) -> R {
+        let p = &self.players[index];
+        let creative = p.game_type == GameType::Creative;
+        let invulnerable = p.abilities().invulnerable;
+        let mut food = p.living.food;
+        let r = self.world.edit(|w| {
+            let mut acting = ActingPlayer {
+                look,
+                held: in_hand,
+                creative,
+                invulnerable,
+                food: &mut food,
+            };
+            f(w, &mut acting)
+        });
+        self.players[index].living.food = food;
+        r
+    }
+
     /// `ItemInWorldManager.onBlockClicked`.
     fn on_block_clicked(&mut self, index: usize, x: i32, y: i32, z: i32, face: i32) {
         let game_type = self.players[index].game_type;
@@ -505,7 +532,16 @@ impl Server {
                 return;
             }
             if let Some(b) = behavior {
-                self.world.edit(|w| b.on_block_clicked(w, x, y, z));
+                let p = &self.players[index];
+                let look = Placer {
+                    yaw: p.rotation.0,
+                    pitch: p.rotation.1,
+                    pos: p.pos,
+                };
+                let mut in_hand = p.inventory.current_stack().cloned();
+                self.with_acting_player(index, look, &mut in_hand, |w, p| {
+                    b.on_block_clicked_by(w, x, y, z, p);
+                });
             }
         }
         let hardness = self.dig_hardness(index, x, y, z);
@@ -869,10 +905,9 @@ impl Server {
                         pitch: player.rotation.1,
                         pos: player.pos,
                     };
-                    let creative = self.players[index].game_type == GameType::Creative;
                     let mut in_hand = held.clone();
-                    let used = self.world.edit(|w| {
-                        b.on_block_activated_holding(w, x, y, z, player, &mut in_hand, creative)
+                    let used = self.with_acting_player(index, player, &mut in_hand, |w, p| {
+                        b.on_block_activated_holding(w, x, y, z, p)
                     });
                     if in_hand != held {
                         // The block used up the held stack.

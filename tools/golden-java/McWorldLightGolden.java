@@ -395,6 +395,7 @@ public class McWorldLightGolden {
      *  held stack after (item -1 when none is left). */
     static void activateHolding(int x, int y, int z, int item, int damage, int size, boolean creative) {
         player.capabilities.isCreativeMode = creative;
+        player.capabilities.disableDamage = creative;
         player.inventory.currentItem = 0;
         player.inventory.mainInventory[0] = new ItemStack(Item.getItemById(item), size, damage);
         boolean r = world.getBlock(x, y, z).onBlockActivated(world, x, y, z, player, 1, 0.5F, 0.5F, 0.5F);
@@ -403,6 +404,20 @@ public class McWorldLightGolden {
             after == null ? -1 : Item.getIdFromItem(after.getItem()), after == null ? 0 : after.stackSize);
         player.inventory.mainInventory[0] = null;
         player.capabilities.isCreativeMode = false;
+        player.capabilities.disableDamage = false;
+    }
+
+    /** Sets the player's food level and saturation. */
+    static void foodSet(int level, float saturation) throws Exception {
+        op("food_set", level, bits(saturation));
+        foodField("foodLevel").setInt(player.getFoodStats(), level);
+        foodField("foodSaturationLevel").setFloat(player.getFoodStats(), saturation);
+    }
+
+    /** The player's food level and saturation. */
+    static void foodIs() throws Exception {
+        op("food_is", player.getFoodStats().getFoodLevel(),
+            bits(foodField("foodSaturationLevel").getFloat(player.getFoodStats())));
     }
 
     /** The flower pot tile entity's item id (-1 for none) and data, or -2
@@ -2951,6 +2966,49 @@ public class McWorldLightGolden {
         fill(1, 70, 1, 14, 76, 14, 0, 0);
         ticks(2);
         snapshot();
+
+        // Cake: placed only on solid materials, eaten slice by slice by
+        // right-clicks and hits while hungry (not when full, not in
+        // creative), the sixth slice removing it; it pops off (with no
+        // drop) when its ground goes.
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        fill(1, 70, 1, 14, 70, 14, 1, 0);
+        fill(4, 71, 2, 4, 71, 2, 20, 0);
+        fill(6, 71, 2, 6, 71, 2, 18, 0);
+        fill(8, 71, 2, 8, 71, 2, 54, 2);
+        fill(10, 71, 2, 10, 71, 2, 171, 3);
+        use(354, 0, 10, 71, 2, 1, 8, 16, 8, 0.0F);
+        use(354, 0, 2, 70, 2, 1, 8, 16, 8, 0.0F);
+        use(354, 0, 4, 71, 2, 1, 8, 16, 8, 0.0F);
+        use(354, 0, 6, 71, 2, 1, 8, 16, 8, 0.0F);
+        use(354, 0, 8, 71, 2, 1, 8, 16, 8, 0.0F);
+        foodSet(20, 5.0F);
+        activateHolding(2, 71, 2, 1, 0, 1, false);
+        foodIs();
+        foodSet(3, 1.5F);
+        for (int i = 0; i < 4; i++) {
+            activateHolding(2, 71, 2, 1, 0, 1, false);
+            foodIs();
+        }
+        clickBlock(2, 71, 2);
+        foodIs();
+        activateHolding(2, 71, 2, 1, 0, 1, true);
+        foodIs();
+        clickBlock(2, 71, 2);
+        foodIs();
+        foodSet(19, 19.0F);
+        clickBlock(4, 72, 2);
+        foodIs();
+        foodSet(14, 0.0F);
+        activateHolding(4, 72, 2, 1, 0, 1, false);
+        foodIs();
+        snapshot();
+        setBlock(4, 71, 2, 0, 0);
+        setBlock(8, 71, 2, 171, 0);
+        ticks(2);
+        snapshot();
+        foodSet(20, 5.0F);
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
 
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
