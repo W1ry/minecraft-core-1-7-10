@@ -653,6 +653,34 @@ impl PacketBody for WindowItems {
     }
 }
 
+/// `S32PacketConfirmTransaction`: server ack/reject for `C0EPacketClickWindow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfirmTransaction {
+    /// Window id (`writeByte`, read back unsigned).
+    pub window_id: u8,
+    /// Transaction id (`short`).
+    pub action_number: i16,
+    /// Whether the click was accepted.
+    pub accepted: bool,
+}
+
+impl PacketBody for ConfirmTransaction {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            window_id: r.read_u8()?,
+            action_number: r.read_i16()?,
+            accepted: r.read_u8()? != 0,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_u8(self.window_id);
+        w.put_i16(self.action_number);
+        w.put_u8(u8::from(self.accepted));
+        Ok(())
+    }
+}
+
 /// `S04PacketEntityEquipment`: what an entity holds (0) or wears (1..=4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityEquipment {

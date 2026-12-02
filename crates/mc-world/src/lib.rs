@@ -10,8 +10,9 @@
 pub mod biome;
 pub mod block;
 pub mod chunk;
-pub mod dig;
 pub mod collision;
+pub mod crafting;
+pub mod dig;
 pub mod edit;
 pub mod entity;
 pub mod inventory;
@@ -26,6 +27,7 @@ pub mod worldgen;
 
 pub use block::{BlockFastProps, BlockRegistry};
 pub use chunk::Chunk;
+pub use crafting::{CraftingContext, CraftingGrid, CraftingManager};
 pub use inventory::{PlayerInventory, PlayerWindow};
 pub use item::{ItemRegistry, ItemStack};
 pub use light::{ChunkMap, LightQueue, LightType, Lighting};

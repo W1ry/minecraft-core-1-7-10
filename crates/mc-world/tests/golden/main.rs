@@ -16,6 +16,9 @@ mod raytrace;
 #[allow(clippy::type_complexity)]
 mod entity_item_vectors;
 mod entity_item;
+#[rustfmt::skip]
+mod crafting_vectors;
+mod crafting;
 
 use std::collections::HashMap;
 

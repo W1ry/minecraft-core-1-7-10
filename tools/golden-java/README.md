@@ -9,6 +9,8 @@
 | `McWorldItems.java` | `crates/mc-world/src/item/vanilla.rs` (source data, not a test) | the registered item table: stack limit, durability, subtypes, tag sharing, placed block, armor type, container item, overridden behaviour hooks, tool materials (`ITEM_TOOLS`) |
 | `McWorldInventoryGolden.java` | `crates/mc-server/tests/inventory_golden/vectors.rs` | `InventoryPlayer` NBT edge cases, the `ContainerPlayer` slot layout, and the S30/S2F packets its listener receives |
 | `McEntityGolden.java` | `crates/mc-server/tests/entity_golden/vectors.rs` | `S0C`/`S1C`/`S20` built from a real `EntityPlayer` (watcher order, first-change quirk, sprint modifier) and `multiplyBy32AndRound` for every size class |
+| `McWorldRecipes.java` | `crates/mc-world/src/crafting/vanilla.rs` (source data, not a test) | every vanilla crafting recipe in `CraftingManager` order |
+| `McCraftingGolden.java` | `crates/mc-world/tests/golden/crafting_vectors.rs` | `findMatchingRecipe` over many grids (shaped, mirrored, shapeless, repair, the special recipes) and `ContainerPlayer.slotClick` sequences (modes 0..=6, crafting, shift-crafting, armour slots, drags, double-click, drops) on a real container |
 | `McWorldBlocks.java` | `crates/mc-world/src/block/vanilla.rs` (source data, not a test) | the registered block table: properties, materials, sounds, item forms, overridden behaviour hooks |
 
 `McCoreGolden.java` produces the expected values for the `mc-core` parity tests. It is compiled against the

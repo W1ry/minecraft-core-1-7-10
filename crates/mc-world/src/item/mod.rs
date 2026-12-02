@@ -70,6 +70,7 @@ pub struct ItemRegistry {
     registry: NamespacedRegistry<VanillaItem>,
     tools: rustc_hash::FxHashMap<u16, ToolMaterial>,
     armor: rustc_hash::FxHashMap<u16, i32>,
+    dyeable_armor: rustc_hash::FxHashSet<u16>,
 }
 
 impl ItemRegistry {
@@ -93,6 +94,9 @@ impl ItemRegistry {
         for &(id, points) in vanilla::ITEM_ARMOR {
             reg.register_armor(id, points);
         }
+        for &id in vanilla::DYEABLE_ARMOR {
+            reg.register_dyeable_armor(id);
+        }
         reg
     }
 
@@ -110,6 +114,17 @@ impl ItemRegistry {
     /// Gives item `id` (an `ItemArmor`) its `damageReduceAmount`.
     pub fn register_armor(&mut self, id: u16, points: i32) {
         self.armor.insert(id, points);
+    }
+
+    /// Marks `id` as dyeable cloth/leather armor (`ArmorMaterial.CLOTH`).
+    pub fn register_dyeable_armor(&mut self, id: u16) {
+        self.dyeable_armor.insert(id);
+    }
+
+    /// Whether `id` is dyeable leather armor (`ArmorMaterial.CLOTH`).
+    #[must_use]
+    pub fn is_dyeable_armor(&self, id: u16) -> bool {
+        self.dyeable_armor.contains(&id)
     }
 
     /// `ItemArmor.damageReduceAmount` (`None` for other items).

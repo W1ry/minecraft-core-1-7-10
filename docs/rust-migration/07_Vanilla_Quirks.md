@@ -118,6 +118,10 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | An experience orb's bounce (`motionY *= -0.9` on the ground) never does anything: landing has already zeroed `motionY`. | `EntityXPOrb.onUpdate` | **Kept.** |
 | An orb keeps flying to a player who logged out (it holds the player object, frozen where it left). | `EntityXPOrb.closestPlayer` | **Fixed** (it looks for another player). |
 | Experience orbs are dropped by ores even with `doTileDrops` off. | `Block.dropXpOnBlockBreak` | **Kept.** |
+| `sendSlotContents` skips `SlotCrafting` (slot 0) even when `detectAndSendChanges` runs; clients compute the result locally and only receive slot 0 inside `S30` on a resync. | `EntityPlayerMP.sendSlotContents` | **Kept.** |
+| `processClickWindow` runs `slotClick` before checking `areItemStacksEqual(clickedItem, ret)`, so a desynced click still mutates the server's window before sending `S32(accepted=false)` + `S30` + `S2F(-1, -1)`. | `NetHandlerPlayServer.processClickWindow` | **Kept.** |
+| Cloning a `written_book` with no NBT tag calls `getTagCompound().copy()` and throws `NullPointerException`. | `RecipeBookCloning.getCraftingResult` | **Fixed** (copies `Option<NbtCompound>` safely). |
+| `RecipeFireworks` indexes `ItemDye.dyeColors[meta]` without bounds checking; out-of-range dye metadata throws `ArrayIndexOutOfBoundsException`. | `RecipeFireworks.matches` | **Fixed** (no match on out-of-range metadata). |
 | `EntityPlayerMP.updateFallState` is empty; only `handleFalling` (driven by client movement packets) counts the fall and triggers `fall` / `onFallenUpon`. | `EntityPlayerMP.updateFallState`, `EntityPlayerMP.handleFalling` | **Kept.** |
 | On dedicated servers with `pvp` enabled, fall damage bypasses spawn protection (`field_147101_bU`). | `EntityPlayerMP.attackEntityFrom` | **Kept.** |
 | The `showDeathMessages` game rule does not exist in 1.7.10: death messages are always broadcast to all players. | `EntityPlayerMP.onDeath` | **Kept.** |

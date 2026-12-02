@@ -1,13 +1,16 @@
 //! The player's inventory window on the server: login sync
 //! (`onCraftGuiOpened`), per-tick change detection, and the
-//! `NetHandlerPlayServer` handlers for `C09PacketHeldItemChange` and
-//! `C10PacketCreativeInventoryAction`.
+//! `NetHandlerPlayServer` handlers for `C09PacketHeldItemChange`,
+//! `C0DPacketCloseWindow`, `C0EPacketClickWindow`,
+//! `C0FPacketConfirmTransaction`, and `C10PacketCreativeInventoryAction`.
 
 use mc_protocol::packets::play::clientbound;
-use mc_protocol::packets::play::serverbound::CreativeInventoryAction;
+use mc_protocol::packets::play::serverbound::{
+    ClickWindow, CloseWindow, ConfirmTransaction, CreativeInventoryAction,
+};
 use mc_protocol::types::{GameType, ItemStackWire};
 use mc_world::inventory::{HOTBAR_SIZE, PLAYER_WINDOW_SLOTS};
-use mc_world::{ItemRegistry, ItemStack, PlayerWindow};
+use mc_world::{CraftingContext, CraftingManager, ItemRegistry, ItemStack};
 use tracing::warn;
 
 use crate::player::Player;
@@ -33,9 +36,6 @@ pub enum CreativeOutcome {
     NotCreative,
     /// The slot now holds the stack (or is cleared).
     Placed,
-    /// A crafting-grid slot (1..=4): crafting is not ported, so the slot
-    /// stays empty and the client is told so.
-    CraftingRefused,
     /// A drop (`slot < 0`) within the spam threshold: the stack (none for
     /// an empty one) for the server to drop.
     Dropped(Option<ItemStack>),
@@ -48,7 +48,9 @@ impl Player {
     /// `onCraftGuiOpened` for the inventory window: every slot (`S30`),
     /// the cursor stack, then the per-slot changes.
     pub fn send_inventory_window(&mut self, items: &ItemRegistry) {
-        let stacks = PlayerWindow::contents(&self.inventory)
+        let stacks = self
+            .window
+            .contents(&self.inventory)
             .iter()
             .map(|s| wire_stack(s.as_ref(), items))
             .collect();
@@ -84,11 +86,90 @@ impl Player {
         }
     }
 
+    /// `processClickWindow` for window 0 (`ContainerPlayer`).
+    /// Returns any items dropped into the world (`(stack, drop_around)`).
+    pub fn handle_click_window(
+        &mut self,
+        packet: &ClickWindow,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+    ) -> Vec<(ItemStack, bool)> {
+        if packet.window_id != 0 || !self.window.can_craft {
+            return Vec::new();
+        }
+        let expected = match &packet.clicked_item {
+            None => Some(None),
+            Some(w) => ItemStack::from_wire(w.item_id, w.count, w.damage, w.tag.clone(), items)
+                .map(Some),
+        };
+        let result = self.window.slot_click(
+            &mut self.inventory,
+            i32::from(packet.slot),
+            i32::from(packet.button),
+            i32::from(packet.mode),
+            self.game_type == GameType::Creative,
+            items,
+            recipes,
+            &CraftingContext::default(),
+        );
+        let matches = expected == Some(result.clicked_item);
+        if matches {
+            self.connection.send(clientbound::ConfirmTransaction {
+                window_id: packet.window_id as u8,
+                action_number: packet.action_number,
+                accepted: true,
+            });
+            self.window.sync_sent(&self.inventory);
+        } else {
+            self.pending_transaction = Some(packet.action_number);
+            self.connection.send(clientbound::ConfirmTransaction {
+                window_id: packet.window_id as u8,
+                action_number: packet.action_number,
+                accepted: false,
+            });
+            self.window.can_craft = false;
+            let stacks = self
+                .window
+                .contents(&self.inventory)
+                .iter()
+                .map(|s| wire_stack(s.as_ref(), items))
+                .collect();
+            self.connection.send(clientbound::WindowItems {
+                window_id: 0,
+                stacks,
+            });
+            self.connection.send(clientbound::SetSlot {
+                window_id: -1,
+                slot: -1,
+                stack: wire_stack(self.inventory.cursor.as_ref(), items),
+            });
+        }
+        result.dropped
+    }
+
+    /// `processCloseWindow`: closes the container and returns any dropped
+    /// items (2x2 crafting grid + cursor).
+    pub fn handle_close_window(&mut self, _packet: &CloseWindow) -> Vec<ItemStack> {
+        self.window.on_container_closed(&mut self.inventory)
+    }
+
+    /// `processConfirmTransaction`: re-enables crafting after a rejected
+    /// `C0E` is acknowledged.
+    pub fn handle_confirm_transaction(&mut self, packet: &ConfirmTransaction) {
+        if packet.window_id == 0
+            && self.pending_transaction == Some(packet.uid)
+            && !self.window.can_craft
+        {
+            self.window.can_craft = true;
+        }
+    }
+
     /// `processCreativeInventoryAction`.
     pub fn handle_creative_action(
         &mut self,
         action: &CreativeInventoryAction,
         items: &ItemRegistry,
+        recipes: &CraftingManager,
     ) -> CreativeOutcome {
         if self.game_type != GameType::Creative {
             return CreativeOutcome::NotCreative;
@@ -110,16 +191,16 @@ impl Player {
         let in_window = action.slot >= 1 && (action.slot as usize) < PLAYER_WINDOW_SLOTS;
         if in_window && known && valid {
             let slot = action.slot as usize;
-            if PlayerWindow::put(&mut self.inventory, slot, stack) {
-                CreativeOutcome::Placed
-            } else {
-                self.connection.send(clientbound::SetSlot {
-                    window_id: 0,
-                    slot: action.slot,
-                    stack: None,
-                });
-                CreativeOutcome::CraftingRefused
-            }
+            let _ = self.window.put(
+                &mut self.inventory,
+                slot,
+                stack,
+                items,
+                recipes,
+                &CraftingContext::default(),
+            );
+            self.window.can_craft = true;
+            CreativeOutcome::Placed
         } else if drop && known && valid && self.item_drop_threshold < 200 {
             self.item_drop_threshold += 20;
             CreativeOutcome::Dropped(stack)

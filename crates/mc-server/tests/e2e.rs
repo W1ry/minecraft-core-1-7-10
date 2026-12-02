@@ -2435,3 +2435,189 @@ async fn void_death_drops_inventory_and_respawns() {
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crafting_planks_in_player_grid() {
+    use mc_core::nbt::{NbtCompound, NbtList, Tag};
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-craft-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let id = mc_core::util::offline_player_uuid("Steve");
+    let mut log = NbtCompound::new();
+    log.set_byte("Slot", 0);
+    log.set_short("id", 17);
+    log.set_byte("Count", 1);
+    log.set_short("Damage", 0);
+    let mut inventory = NbtList::default();
+    inventory.push(Tag::Compound(log));
+    let mut saved = NbtCompound::new();
+    saved.set_list("Inventory", inventory);
+    saved.set_int("playerGameType", 0);
+    let path = players.join(format!("{}.dat", id.hyphenated()));
+    let mut f = std::fs::File::create(&path).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+
+    let log_wire = ItemStackWire {
+        item_id: 17,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    let planks_wire = ItemStackWire {
+        item_id: 5,
+        count: 4,
+        damage: 0,
+        tag: None,
+    };
+
+    // Wait for initial S30 WindowItems showing the log in slot 36.
+    let initial = next_matching(&mut steve, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == 0 => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(initial[36], Some(log_wire.clone()));
+
+    // 1. Pick up log from slot 36.
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 0,
+            slot: 36,
+            button: 0,
+            action_number: 1,
+            mode: 0,
+            clicked_item: Some(log_wire.clone()),
+        })
+        .await;
+    let ack1 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 1 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack1);
+
+    // 2. Place log into 2x2 grid slot 1.
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 0,
+            slot: 1,
+            button: 0,
+            action_number: 2,
+            mode: 0,
+            clicked_item: None,
+        })
+        .await;
+    let ack2 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 2 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack2);
+
+    // 3. Take 4 oak planks from crafting result slot 0.
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 0,
+            slot: 0,
+            button: 0,
+            action_number: 3,
+            mode: 0,
+            clicked_item: Some(planks_wire.clone()),
+        })
+        .await;
+    let ack3 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 3 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack3);
+
+    // 4. Place planks into hotbar slot 36.
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 0,
+            slot: 36,
+            button: 0,
+            action_number: 4,
+            mode: 0,
+            clicked_item: None,
+        })
+        .await;
+    let ack4 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 4 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack4);
+
+    // 5. Desynced click (wrong clicked_item) -> S32 accepted=false + S30 + S2F(-1, -1).
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 0,
+            slot: 36,
+            button: 0,
+            action_number: 5,
+            mode: 0,
+            clicked_item: None,
+        })
+        .await;
+    let nack5 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 5 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(!nack5);
+    let resync_window = next_matching(&mut steve, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == 0 => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(resync_window[36], None);
+    assert_eq!(resync_window[1], None);
+    let resync_cursor = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SetSlot(s) if s.window_id == -1 && s.slot == -1 => Some(s.stack.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(resync_cursor, Some(planks_wire.clone()));
+
+    // 6. Confirm transaction re-enables window clicks.
+    steve
+        .play(serverbound::ConfirmTransaction {
+            window_id: 0,
+            uid: 5,
+            accepted: true,
+        })
+        .await;
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 0,
+            slot: 36,
+            button: 0,
+            action_number: 6,
+            mode: 0,
+            clicked_item: None,
+        })
+        .await;
+    let ack6 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 6 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack6);
+
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

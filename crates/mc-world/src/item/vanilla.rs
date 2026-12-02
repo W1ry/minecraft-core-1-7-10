@@ -329,5 +329,8 @@ pub const ITEM_SLABS: &[(u16, u16, u16, bool)] = &[(43, 44, 43, true), (44, 44, 
 /// `ItemArmor`: (item id, `damageReduceAmount`).
 pub const ITEM_ARMOR: &[(u16, i32)] = &[(298, 1), (299, 3), (300, 2), (301, 1), (302, 2), (303, 5), (304, 4), (305, 1), (306, 2), (307, 6), (308, 5), (309, 2), (310, 3), (311, 8), (312, 6), (313, 3), (314, 2), (315, 5), (316, 3), (317, 1), ];
 
+/// `ItemArmor` with `ArmorMaterial.CLOTH` (dyeable leather armor).
+pub const DYEABLE_ARMOR: &[u16] = &[298, 299, 300, 301, ];
+
 /// `ItemTool`: (item id, `toolMaterial.getHarvestLevel()`, `efficiencyOnProperMaterial`).
 pub const ITEM_TOOLS: &[(u16, i32, f32)] = &[(256, 2, 6.0), (257, 2, 6.0), (258, 2, 6.0), (269, 0, 2.0), (270, 0, 2.0), (271, 0, 2.0), (273, 1, 4.0), (274, 1, 4.0), (275, 1, 4.0), (277, 3, 8.0), (278, 3, 8.0), (279, 3, 8.0), (284, 0, 12.0), (285, 0, 12.0), (286, 0, 12.0), ];

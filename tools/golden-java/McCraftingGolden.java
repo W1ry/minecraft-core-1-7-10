@@ -1,0 +1,402 @@
+// Golden-vector generator for `CraftingManager` and `ContainerPlayer.slotClick`:
+//
+//   crates/mc-world/tests/golden/crafting_vectors.rs
+//
+// Runs real `CraftingManager.findMatchingRecipe` and `ContainerPlayer.slotClick`
+// on a real `EntityPlayer` in an in-memory `World`.
+//
+// See tools/golden-java/README.md for the build/run commands.
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+import com.mojang.authlib.GameProfile;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EnumCreatureType;
+import net.minecraft.entity.item.EntityItem;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.init.Blocks;
+import net.minecraft.init.Bootstrap;
+import net.minecraft.init.Items;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.ContainerPlayer;
+import net.minecraft.inventory.InventoryCrafting;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.crafting.CraftingManager;
+import net.minecraft.nbt.*;
+import net.minecraft.profiler.Profiler;
+import net.minecraft.util.ChunkCoordinates;
+import net.minecraft.util.IChatComponent;
+import net.minecraft.util.IProgressUpdate;
+import net.minecraft.world.ChunkPosition;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldProvider;
+import net.minecraft.world.WorldSettings;
+import net.minecraft.world.WorldType;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.EmptyChunk;
+import net.minecraft.world.chunk.IChunkProvider;
+import net.minecraft.world.storage.MapData;
+import net.minecraft.world.storage.SaveHandlerMP;
+
+public class McCraftingGolden {
+    static final StringBuilder out = new StringBuilder();
+
+    static void line(String s) { out.append(s).append('\n'); }
+
+    static String hex(byte[] b) {
+        StringBuilder s = new StringBuilder();
+        for (byte x : b) s.append(String.format("%02x", x & 0xff));
+        return s.toString();
+    }
+
+    static byte[] rawNbt(NBTTagCompound c) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        CompressedStreamTools.write(c, new DataOutputStream(bytes));
+        return bytes.toByteArray();
+    }
+
+    static String fmtStack(ItemStack s) throws IOException {
+        if (s == null) return "None";
+        int id = Item.getIdFromItem(s.getItem());
+        String tag = s.hasTagCompound() ? "Some(\"" + hex(rawNbt(s.getTagCompound())) + "\")" : "None";
+        return "Some((" + id + ", " + s.stackSize + ", " + s.getMetadata() + ", " + tag + "))";
+    }
+
+    static class Provider implements IChunkProvider {
+        final World world;
+        Provider(World world) { this.world = world; }
+        public boolean chunkExists(int x, int z) { return false; }
+        public Chunk provideChunk(int x, int z) { return new EmptyChunk(world, x, z); }
+        public Chunk loadChunk(int x, int z) { return provideChunk(x, z); }
+        public void populate(IChunkProvider p, int x, int z) {}
+        public boolean saveChunks(boolean all, IProgressUpdate progress) { return true; }
+        public boolean unloadQueuedChunks() { return false; }
+        public boolean canSave() { return false; }
+        public String makeString() { return "golden"; }
+        public List getPossibleCreatures(EnumCreatureType t, int x, int y, int z) { return null; }
+        public ChunkPosition findClosestStructure(World w, String s, int x, int y, int z) { return null; }
+        public int getLoadedChunkCount() { return 0; }
+        public void recreateStructures(int x, int z) {}
+        public void saveExtraData() {}
+    }
+
+    static class TestWorld extends World {
+        final Map<String, MapData> maps = new HashMap<>();
+        TestWorld() {
+            super(new SaveHandlerMP(), "golden",
+                new WorldSettings(0L, WorldSettings.GameType.SURVIVAL, false, false, WorldType.FLAT),
+                (WorldProvider) null, new Profiler());
+        }
+        protected IChunkProvider createChunkProvider() { return new Provider(this); }
+        protected int getRenderDistanceChunks() { return 10; }
+        public Entity getEntityByID(int id) { return null; }
+        public net.minecraft.world.WorldSavedData loadItemData(Class cls, String id) {
+            return maps.get(id);
+        }
+        public void setItemData(String id, net.minecraft.world.WorldSavedData data) {
+            if (data instanceof MapData) maps.put(id, (MapData) data);
+        }
+    }
+
+    static class TestPlayer extends EntityPlayer {
+        final List<ItemStack> dropped = new ArrayList<>();
+        TestPlayer(World w, String name) {
+            super(w, new GameProfile(UUID.nameUUIDFromBytes(name.getBytes(StandardCharsets.UTF_8)), name));
+        }
+        public void addChatMessage(IChatComponent c) {}
+        public boolean canCommandSenderUseCommand(int p, String c) { return false; }
+        public ChunkCoordinates getCommandSenderPosition() { return new ChunkCoordinates(0, 64, 0); }
+        public EntityItem dropPlayerItemWithRandomChoice(ItemStack stack, boolean unused) {
+            if (stack != null) dropped.add(stack.copy());
+            return null;
+        }
+    }
+
+    static ItemStack st(Item item, int count, int dmg) { return new ItemStack(item, count, dmg); }
+    static ItemStack st(net.minecraft.block.Block block, int count, int dmg) { return new ItemStack(block, count, dmg); }
+
+    static void emitRecipeCase(String name, World w, int width, int height, ItemStack[] grid) throws IOException {
+        InventoryCrafting ic = new InventoryCrafting(new Container() {
+            public boolean canInteractWith(EntityPlayer p) { return true; }
+        }, width, height);
+        for (int i = 0; i < grid.length; i++) {
+            ic.setInventorySlotContents(i, grid[i] == null ? null : grid[i].copy());
+        }
+        ItemStack res = CraftingManager.getInstance().findMatchingRecipe(ic, w);
+        StringBuilder g = new StringBuilder("&[");
+        for (int i = 0; i < grid.length; i++) {
+            if (i > 0) g.append(", ");
+            g.append(fmtStack(grid[i]));
+        }
+        g.append("]");
+        line("    RecipeCase { name: \"" + name + "\", width: " + width + ", height: " + height
+            + ", grid: " + g + ", expected: " + fmtStack(res) + " },");
+    }
+
+    static void emitClickStep(ContainerPlayer cp, TestPlayer p, int slotId, int btn, int mode) throws IOException {
+        p.dropped.clear();
+        ItemStack ret = cp.slotClick(slotId, btn, mode, p);
+        StringBuilder slots = new StringBuilder("&[");
+        for (int i = 0; i < 45; i++) {
+            if (i > 0) slots.append(", ");
+            slots.append(fmtStack(((Slot) cp.inventorySlots.get(i)).getStack()));
+        }
+        slots.append("]");
+        StringBuilder drops = new StringBuilder("&[");
+        for (int i = 0; i < p.dropped.size(); i++) {
+            if (i > 0) drops.append(", ");
+            drops.append(fmtStack(p.dropped.get(i)));
+        }
+        drops.append("]");
+        line("    ClickStep { slot: " + slotId + ", button: " + btn + ", mode: " + mode
+            + ", ret: " + fmtStack(ret)
+            + ", cursor: " + fmtStack(p.inventory.getItemStack())
+            + ", slots: " + slots
+            + ", dropped: " + drops + " },");
+    }
+
+    public static void main(String[] args) throws Exception {
+        Bootstrap.register();
+        TestWorld world = new TestWorld();
+        MapData m2 = new MapData("map_2"); m2.scale = 2; world.setItemData("map_2", m2);
+        MapData m4 = new MapData("map_4"); m4.scale = 4; world.setItemData("map_4", m4);
+
+        line("// @generated by tools/golden-java/McCraftingGolden.java from the vanilla 1.7.10 classes.");
+        line("// Do not edit by hand; see tools/golden-java/README.md.");
+        line("#![allow(clippy::too_many_lines, clippy::type_complexity)]");
+        line("");
+        line("pub type RawStack = Option<(u16, i32, i32, Option<&'static str>)>;");
+        line("");
+        line("pub struct RecipeCase {");
+        line("    pub name: &'static str,");
+        line("    pub width: usize,");
+        line("    pub height: usize,");
+        line("    pub grid: &'static [RawStack],");
+        line("    pub expected: RawStack,");
+        line("}");
+        line("");
+        line("pub struct ClickStep {");
+        line("    pub slot: i32,");
+        line("    pub button: i32,");
+        line("    pub mode: i32,");
+        line("    pub ret: RawStack,");
+        line("    pub cursor: RawStack,");
+        line("    pub slots: &'static [RawStack],");
+        line("    pub dropped: &'static [RawStack],");
+        line("}");
+        line("");
+        line("pub const RECIPE_CASES: &[RecipeCase] = &[");
+
+        // Empty
+        emitRecipeCase("empty_2x2", world, 2, 2, new ItemStack[4]);
+        emitRecipeCase("empty_3x3", world, 3, 3, new ItemStack[9]);
+        // Shaped 1x1, 1x2, 2x2, 3x3, mirrored, wildcard
+        emitRecipeCase("oak_planks_2x2", world, 2, 2, new ItemStack[] { null, null, null, st(Blocks.log, 1, 0) });
+        emitRecipeCase("birch_planks_2x2", world, 2, 2, new ItemStack[] { st(Blocks.log, 1, 2), null, null, null });
+        emitRecipeCase("sticks_offset", world, 2, 2, new ItemStack[] { null, st(Blocks.planks, 1, 3), null, st(Blocks.planks, 1, 1) });
+        emitRecipeCase("torches", world, 2, 2, new ItemStack[] { st(Items.coal, 1, 0), null, st(Items.stick, 1, 0), null });
+        emitRecipeCase("charcoal_torches", world, 2, 2, new ItemStack[] { st(Items.coal, 1, 1), null, st(Items.stick, 1, 0), null });
+        emitRecipeCase("workbench", world, 2, 2, new ItemStack[] { st(Blocks.planks, 1, 0), st(Blocks.planks, 1, 1), st(Blocks.planks, 1, 2), st(Blocks.planks, 1, 3) });
+        emitRecipeCase("chest_3x3", world, 3, 3, new ItemStack[] {
+            st(Blocks.planks, 1, 0), st(Blocks.planks, 1, 0), st(Blocks.planks, 1, 0),
+            st(Blocks.planks, 1, 0), null, st(Blocks.planks, 1, 0),
+            st(Blocks.planks, 1, 0), st(Blocks.planks, 1, 0), st(Blocks.planks, 1, 0),
+        });
+        emitRecipeCase("iron_axe_mirrored", world, 3, 3, new ItemStack[] {
+            null, st(Items.iron_ingot, 1, 0), st(Items.iron_ingot, 1, 0),
+            null, st(Items.stick, 1, 0), st(Items.iron_ingot, 1, 0),
+            null, st(Items.stick, 1, 0), null,
+        });
+        emitRecipeCase("bow_3x3", world, 3, 3, new ItemStack[] {
+            null, st(Items.stick, 1, 0), st(Items.string, 1, 0),
+            st(Items.stick, 1, 0), null, st(Items.string, 1, 0),
+            null, st(Items.stick, 1, 0), st(Items.string, 1, 0),
+        });
+        // Shapeless
+        emitRecipeCase("flint_and_steel", world, 2, 2, new ItemStack[] { null, st(Items.flint, 1, 0), st(Items.iron_ingot, 1, 0), null });
+        emitRecipeCase("bonemeal", world, 2, 2, new ItemStack[] { null, st(Items.bone, 1, 0), null, null });
+        emitRecipeCase("mushroom_stew", world, 2, 2, new ItemStack[] { st(Blocks.red_mushroom, 1, 0), st(Items.bowl, 1, 0), null, st(Blocks.brown_mushroom, 1, 0) });
+        emitRecipeCase("book_shapeless", world, 2, 2, new ItemStack[] { st(Items.paper, 1, 0), st(Items.paper, 1, 0), st(Items.paper, 1, 0), st(Items.leather, 1, 0) });
+        // Repair
+        emitRecipeCase("repair_wood_pick", world, 2, 2, new ItemStack[] { st(Items.wooden_pickaxe, 1, 40), null, null, st(Items.wooden_pickaxe, 1, 50) });
+        emitRecipeCase("repair_iron_sword_clamp", world, 2, 2, new ItemStack[] { st(Items.iron_sword, 1, 5), st(Items.iron_sword, 1, 5), null, null });
+        emitRecipeCase("no_repair_stack2", world, 2, 2, new ItemStack[] { st(Items.wooden_pickaxe, 2, 40), st(Items.wooden_pickaxe, 1, 50), null, null });
+        // Armor dyes
+        emitRecipeCase("dye_leather_helmet", world, 2, 2, new ItemStack[] { st(Items.leather_helmet, 1, 0), st(Items.dye, 1, 1), null, null });
+        ItemStack dyedChest = st(Items.leather_chestplate, 1, 0);
+        ((net.minecraft.item.ItemArmor) Items.leather_chestplate).func_82813_b(dyedChest, 0x336699);
+        emitRecipeCase("redye_leather_chest", world, 2, 2, new ItemStack[] { dyedChest, st(Items.dye, 1, 11), st(Items.dye, 1, 4), null });
+        // Fireworks
+        emitRecipeCase("firework_star", world, 3, 3, new ItemStack[] {
+            st(Items.gunpowder, 1, 0), st(Items.dye, 1, 1), st(Items.diamond, 1, 0),
+            st(Items.glowstone_dust, 1, 0), st(Items.fire_charge, 1, 0), null,
+            null, null, null,
+        });
+        ItemStack star = CraftingManager.getInstance().findMatchingRecipe(new InventoryCrafting(new Container() {
+            public boolean canInteractWith(EntityPlayer p) { return true; }
+        }, 3, 3) {{
+            setInventorySlotContents(0, st(Items.gunpowder, 1, 0));
+            setInventorySlotContents(1, st(Items.dye, 1, 1));
+        }}, world);
+        emitRecipeCase("firework_fade", world, 2, 2, new ItemStack[] { star.copy(), st(Items.dye, 1, 15), null, null });
+        emitRecipeCase("firework_rocket_plain", world, 2, 2, new ItemStack[] { st(Items.paper, 1, 0), st(Items.gunpowder, 1, 0), null, null });
+        emitRecipeCase("firework_rocket_with_star", world, 2, 2, new ItemStack[] { st(Items.paper, 1, 0), st(Items.gunpowder, 1, 0), st(Items.gunpowder, 1, 0), star.copy() });
+        // Map cloning & extending
+        ItemStack fmap = st(Items.filled_map, 1, 2);
+        fmap.setStackDisplayName("Home");
+        emitRecipeCase("map_clone", world, 2, 2, new ItemStack[] { fmap.copy(), st(Items.map, 1, 0), st(Items.map, 1, 0), null });
+        emitRecipeCase("map_extend_scale2", world, 3, 3, new ItemStack[] {
+            st(Items.paper, 1, 0), st(Items.paper, 1, 0), st(Items.paper, 1, 0),
+            st(Items.paper, 1, 0), st(Items.filled_map, 1, 2), st(Items.paper, 1, 0),
+            st(Items.paper, 1, 0), st(Items.paper, 1, 0), st(Items.paper, 1, 0),
+        });
+        emitRecipeCase("map_extend_scale4_no_match", world, 3, 3, new ItemStack[] {
+            st(Items.paper, 1, 0), st(Items.paper, 1, 0), st(Items.paper, 1, 0),
+            st(Items.paper, 1, 0), st(Items.filled_map, 1, 4), st(Items.paper, 1, 0),
+            st(Items.paper, 1, 0), st(Items.paper, 1, 0), st(Items.paper, 1, 0),
+        });
+        // Book cloning
+        ItemStack wbook = st(Items.written_book, 1, 0);
+        NBTTagCompound btag = new NBTTagCompound();
+        btag.setString("title", "Test");
+        btag.setString("author", "Steve");
+        wbook.setTagCompound(btag);
+        emitRecipeCase("book_clone", world, 2, 2, new ItemStack[] { wbook, st(Items.writable_book, 1, 0), st(Items.writable_book, 1, 0), null });
+        // Non-matching
+        emitRecipeCase("mismatch", world, 2, 2, new ItemStack[] { st(Blocks.stone, 1, 0), st(Blocks.dirt, 1, 0), null, null });
+        line("];");
+        line("");
+
+        // Sequence 1: Survival clicks (modes 0, 1, 2, 4, 5, 6, crafting shaped, shapeless, armor dye, repair, shift-craft)
+        TestPlayer p1 = new TestPlayer(world, "Crafter");
+        ContainerPlayer cp1 = (ContainerPlayer) p1.inventoryContainer;
+        p1.inventory.setInventorySlotContents(0, st(Blocks.log, 4, 0));           // slot 36
+        p1.inventory.setInventorySlotContents(1, st(Items.bone, 2, 0));          // slot 37
+        p1.inventory.setInventorySlotContents(2, st(Items.leather_helmet, 1, 0));// slot 38
+        p1.inventory.setInventorySlotContents(3, st(Items.dye, 1, 1));           // slot 39
+        p1.inventory.setInventorySlotContents(4, st(Items.wooden_pickaxe, 1, 40));// slot 40
+        p1.inventory.setInventorySlotContents(5, st(Items.wooden_pickaxe, 1, 50));// slot 41
+        p1.inventory.setInventorySlotContents(9, st(Blocks.stone, 10, 0));       // slot 9
+        p1.inventory.setInventorySlotContents(10, st(Blocks.stone, 64, 0));      // slot 10
+        p1.inventory.setInventorySlotContents(11, st(Blocks.stone, 5, 0));       // slot 11
+        p1.inventory.setInventorySlotContents(12, st(Items.iron_chestplate, 1, 0));// slot 12
+
+        line("pub const SURVIVAL_CLICKS: &[ClickStep] = &[");
+        // Mode 0: pick logs (36), right-click 1 into grid (1), left-click remaining to 36
+        emitClickStep(cp1, p1, 36, 0, 0);
+        emitClickStep(cp1, p1, 1, 1, 0);
+        emitClickStep(cp1, p1, 36, 0, 0);
+        // Mode 0: take planks from result (0)
+        emitClickStep(cp1, p1, 0, 0, 0);
+        // Place 1 plank in slot 9? No, put into empty slot 13, then test right-click half
+        emitClickStep(cp1, p1, 13, 0, 0);
+        emitClickStep(cp1, p1, 13, 1, 0); // pick half (2)
+        emitClickStep(cp1, p1, -999, 1, 0); // drop 1
+        emitClickStep(cp1, p1, -999, 0, 0); // drop remaining 1
+        // Mode 1: shift-click logs from 36 into 9..36, then shift-click back, wait: shift-click 36 -> moves to main
+        // Instead, put 3 logs in slot 1 (via 36 -> 1) and shift-click slot 0 until ingredients run out!
+        emitClickStep(cp1, p1, 36, 0, 0);
+        emitClickStep(cp1, p1, 1, 0, 0);
+        emitClickStep(cp1, p1, 0, 0, 1); // shift-craft all 3 logs -> 12 planks!
+        // Mode 0 shapeless: bone (37) -> grid (2), take bonemeal (0)
+        emitClickStep(cp1, p1, 37, 0, 0);
+        emitClickStep(cp1, p1, 2, 1, 0);
+        emitClickStep(cp1, p1, 37, 0, 0);
+        emitClickStep(cp1, p1, 0, 0, 0);
+        emitClickStep(cp1, p1, 14, 0, 0);
+        // Mode 0 special recipe: leather helmet (38) + dye (39) -> grid (1, 2) -> take dyed helmet (0) -> armor slot 5!
+        emitClickStep(cp1, p1, 38, 0, 0);
+        emitClickStep(cp1, p1, 1, 0, 0);
+        emitClickStep(cp1, p1, 39, 0, 0);
+        emitClickStep(cp1, p1, 2, 0, 0);
+        emitClickStep(cp1, p1, 0, 0, 0);
+        emitClickStep(cp1, p1, 5, 0, 0); // put dyed helmet into helmet slot 5!
+        // Armor rejection: try putting stone (9) into boots slot 8 (must not place)
+        emitClickStep(cp1, p1, 9, 0, 0);
+        emitClickStep(cp1, p1, 8, 0, 0);
+        // Mode 6 double-click collect on empty slot 15 (collects partial stone 11 before full 10!)
+        emitClickStep(cp1, p1, 15, 0, 6);
+        emitClickStep(cp1, p1, 15, 0, 0); // put stone in 15
+        // Mode 5 drag/paint: pick stone (15), drag even split (mode 0) across 16, 17, 18
+        emitClickStep(cp1, p1, 15, 0, 0);
+        emitClickStep(cp1, p1, -999, 0, 5); // start even drag
+        emitClickStep(cp1, p1, 16, 1, 5);
+        emitClickStep(cp1, p1, 17, 1, 5);
+        emitClickStep(cp1, p1, 18, 1, 5);
+        emitClickStep(cp1, p1, -999, 2, 5); // finish
+        emitClickStep(cp1, p1, 19, 0, 0); // drop remainder in 19
+        // Mode 5 right-drag (1 per slot)
+        emitClickStep(cp1, p1, 10, 0, 0);
+        emitClickStep(cp1, p1, -999, 4, 5); // start single drag (button 4 = mode 1 << 2 | event 0)
+        emitClickStep(cp1, p1, 20, 5, 5);
+        emitClickStep(cp1, p1, 21, 5, 5);
+        emitClickStep(cp1, p1, -999, 6, 5); // finish
+        emitClickStep(cp1, p1, 10, 0, 0);
+        // Mode 1 shift-click armor (12 = iron chestplate) -> equips to slot 6!
+        emitClickStep(cp1, p1, 12, 0, 1);
+        // Mode 2 number keys: swap slot 40 (wood pick) to grid 1 via hotbar 4, and slot 41 via hotbar 5 -> repair!
+        emitClickStep(cp1, p1, 1, 4, 2);
+        emitClickStep(cp1, p1, 2, 5, 2);
+        emitClickStep(cp1, p1, 0, 6, 2); // take repaired pick into hotbar 6!
+        // Mode 4 drop Q / Ctrl-Q from slot 16 and 17
+        emitClickStep(cp1, p1, 16, 0, 4); // Q (1)
+        emitClickStep(cp1, p1, 17, 1, 4); // Ctrl-Q (all)
+        line("];");
+        line("");
+
+        // Sequence 2: Creative mode (mode 3 middle click) + bucket container item
+        CraftingManager.getInstance().getRecipeList().add(new net.minecraft.item.crafting.ShapelessRecipes(st(Items.baked_potato, 1, 0), Arrays.asList(st(Items.water_bucket, 1, 0))));
+        TestPlayer p2 = new TestPlayer(world, "BucketTest");
+        p2.capabilities.isCreativeMode = true;
+        ContainerPlayer cp2 = (ContainerPlayer) p2.inventoryContainer;
+        p2.inventory.setInventorySlotContents(0, st(Items.water_bucket, 1, 0)); // slot 36
+        p2.inventory.setInventorySlotContents(9, st(Blocks.stone, 3, 0)); // slot 9
+        line("pub const CREATIVE_AND_BUCKET_CLICKS: &[ClickStep] = &[");
+        emitClickStep(cp2, p2, 36, 2, 3); // middle click copy full stack (1)
+        emitClickStep(cp2, p2, 1, 0, 0);  // place water bucket in grid 1
+        emitClickStep(cp2, p2, 0, 0, 0);  // craft -> empty bucket returns to inventory!
+        emitClickStep(cp2, p2, 22, 0, 0); // place baked potato in 22
+        emitClickStep(cp2, p2, 9, 2, 3);  // middle click: a full stack of stone
+        emitClickStep(cp2, p2, 23, 0, 0);
+        line("];");
+        line("");
+
+        // Sequence 3: right-click halves of odd stacks, the helmet slot's
+        // limit of one, shift-clicks from the main inventory and of the
+        // craft result (it fills from the hotbar end), double-click collect
+        // leaving the craft result alone.
+        TestPlayer p3 = new TestPlayer(world, "MoreClicks");
+        ContainerPlayer cp3 = (ContainerPlayer) p3.inventoryContainer;
+        p3.inventory.setInventorySlotContents(0, st(Blocks.log, 3, 0));     // slot 36
+        p3.inventory.setInventorySlotContents(2, st(Blocks.log, 2, 0));     // slot 38
+        p3.inventory.setInventorySlotContents(9, st(Blocks.stone, 7, 0));   // slot 9
+        p3.inventory.setInventorySlotContents(10, st(Blocks.stone, 64, 0)); // slot 10
+        p3.inventory.setInventorySlotContents(20, st(Blocks.pumpkin, 5, 0)); // slot 20
+        line("pub const MORE_CLICKS: &[ClickStep] = &[");
+        emitClickStep(cp3, p3, 9, 1, 0);
+        emitClickStep(cp3, p3, 9, 0, 0);
+        emitClickStep(cp3, p3, 20, 0, 0);
+        emitClickStep(cp3, p3, 5, 0, 0);
+        emitClickStep(cp3, p3, 20, 0, 0);
+        emitClickStep(cp3, p3, 10, 0, 1);
+        emitClickStep(cp3, p3, 36, 0, 0);
+        emitClickStep(cp3, p3, 1, 0, 0);
+        emitClickStep(cp3, p3, 0, 0, 1);
+        emitClickStep(cp3, p3, 38, 0, 0);
+        emitClickStep(cp3, p3, 2, 1, 0);
+        emitClickStep(cp3, p3, 38, 0, 0);
+        emitClickStep(cp3, p3, 44, 0, 0);
+        emitClickStep(cp3, p3, 30, 0, 6);
+        emitClickStep(cp3, p3, 30, 0, 0);
+        line("];");
+
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
+            w.write(out.toString());
+        }
+        System.out.println("wrote crafting golden vectors to " + args[0]);
+    }
+}

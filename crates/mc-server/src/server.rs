@@ -29,7 +29,7 @@ use crate::properties::ServerProperties;
 use crate::tracker::EntityTracker;
 use crate::world::World;
 use mc_storage::{ProfileCache, WorldInfo};
-use mc_world::ItemRegistry;
+use mc_world::{CraftingManager, ItemRegistry};
 use mc_world::entity::list::EntityEvent;
 
 /// Tick period.
@@ -140,6 +140,8 @@ pub struct Server {
     rand: JavaRandom,
     /// `Item.itemRegistry`.
     items: ItemRegistry,
+    /// `CraftingManager.getInstance()`.
+    recipes: CraftingManager,
     /// `EntityTracker` (players only so far).
     tracker: EntityTracker,
     /// Player positions handed to the world tick, reused between ticks.
@@ -231,6 +233,7 @@ impl Server {
             last_status_refresh: None,
             rand: JavaRandom::new_unseeded(),
             items: ItemRegistry::vanilla(),
+            recipes: CraftingManager::vanilla(),
             tracker: EntityTracker::default(),
             positions: Vec::new(),
             storage,
@@ -580,9 +583,26 @@ impl Server {
                 )
             }
             PlayServerbound::HeldItemChange(p) => player.handle_held_item_change(p.slot),
+            PlayServerbound::ClickWindow(p) => {
+                let dropped = player.handle_click_window(&p, &self.items, &self.recipes);
+                if !dropped.is_empty() {
+                    for (stack, thrower) in dropped {
+                        self.drop_item(index, Some(stack), thrower);
+                    }
+                }
+            }
+            PlayServerbound::CloseWindow(p) => {
+                let dropped = player.handle_close_window(&p);
+                for stack in dropped {
+                    self.drop_item(index, Some(stack), false);
+                }
+            }
+            PlayServerbound::ConfirmTransaction(p) => {
+                player.handle_confirm_transaction(&p);
+            }
             PlayServerbound::CreativeInventoryAction(p) => {
                 if let crate::inventory::CreativeOutcome::Dropped(stack) =
-                    player.handle_creative_action(&p, &self.items)
+                    player.handle_creative_action(&p, &self.items, &self.recipes)
                 {
                     creative_drop = Some(stack);
                 }

@@ -139,14 +139,22 @@ public class McWorldItems {
         }
         // ItemArmor: (item id, damageReduceAmount).
         StringBuilder armor = new StringBuilder();
+        StringBuilder dyeable = new StringBuilder();
         for (Map.Entry<Integer, Item> e : items.entrySet()) {
             if (e.getValue() instanceof ItemArmor) {
-                armor.append("(").append(e.getKey()).append(", ").append(((ItemArmor) e.getValue()).damageReduceAmount).append("), ");
+                ItemArmor a = (ItemArmor) e.getValue();
+                armor.append("(").append(e.getKey()).append(", ").append(a.damageReduceAmount).append("), ");
+                if (a.getArmorMaterial() == ItemArmor.ArmorMaterial.CLOTH) {
+                    dyeable.append(e.getKey()).append(", ");
+                }
             }
         }
         line("");
         line("/// `ItemArmor`: (item id, `damageReduceAmount`).");
         line("pub const ITEM_ARMOR: &[(u16, i32)] = &[" + armor + "];");
+        line("");
+        line("/// `ItemArmor` with `ArmorMaterial.CLOTH` (dyeable leather armor).");
+        line("pub const DYEABLE_ARMOR: &[u16] = &[" + dyeable + "];");
         line("");
         line("/// `ItemTool`: (item id, `toolMaterial.getHarvestLevel()`, `efficiencyOnProperMaterial`).");
         line("pub const ITEM_TOOLS: &[(u16, i32, f32)] = &[" + tools + "];");

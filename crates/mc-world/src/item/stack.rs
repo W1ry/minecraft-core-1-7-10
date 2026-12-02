@@ -54,6 +54,22 @@ impl ItemStack {
         self.damage = damage.max(0);
     }
 
+    /// `splitStack(amount)`: removes up to `amount` items and returns them.
+    #[must_use]
+    pub fn split(&mut self, amount: i32) -> Self {
+        let taken = amount.min(self.size);
+        self.size -= taken;
+        let mut out = self.clone();
+        out.size = taken;
+        out
+    }
+
+    /// `isItemEqual(other)`: same item id and damage.
+    #[must_use]
+    pub fn is_item_equal(&self, other: &Self) -> bool {
+        self.item == other.item && self.damage == other.damage
+    }
+
     /// `EnchantmentHelper.getEnchantmentLevel(id, stack)`: the level of the
     /// first entry of `ench` with that id (0 when there is none).
     #[must_use]

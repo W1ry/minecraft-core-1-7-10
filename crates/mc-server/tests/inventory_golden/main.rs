@@ -73,6 +73,8 @@ fn window_layout_matches_container_player() {
 #[test]
 fn listener_packets_match_vanilla() {
     let (mut inv, items) = loaded();
+    let recipes = mc_world::CraftingManager::vanilla();
+    let ctx = mc_world::CraftingContext::default();
     let mut window = PlayerWindow::default();
     let mut packets: Vec<(&str, Vec<u8>)> = Vec::new();
     let push_slot =
@@ -92,7 +94,8 @@ fn listener_packets_match_vanilla() {
     let mut b = BytesMut::new();
     WindowItems {
         window_id: 0,
-        stacks: PlayerWindow::contents(&inv)
+        stacks: window
+            .contents(&inv)
             .iter()
             .map(|s| wire(s.as_ref(), &items))
             .collect(),
@@ -106,7 +109,9 @@ fn listener_packets_match_vanilla() {
     }
     assert_eq!(packets.len(), v::LOGIN_PACKETS);
 
-    let put = |inv: &mut PlayerInventory, slot, stack| assert!(PlayerWindow::put(inv, slot, stack));
+    let mut put = |inv: &mut PlayerInventory, slot, stack| {
+        assert!(window.put(inv, slot, stack, &items, &recipes, &ctx));
+    };
     put(&mut inv, 36, Some(ItemStack::new(20, 16, 0)));
     put(&mut inv, 5, Some(ItemStack::new(260, 2, 0)));
     put(&mut inv, 10, None);
