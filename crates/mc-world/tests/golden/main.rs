@@ -1054,6 +1054,12 @@ fn lighting_matches_vanilla() {
                 let got = tile.map_or((-2, 0), |t| (t.item.map_or(-1, i32::from), t.data));
                 assert_eq!(got, (a[3], a[4]), "step {step}: {name} {a:?}");
             }
+            "sign" => {
+                let got = light
+                    .sign_tile_at(a[0], a[1], a[2])
+                    .map_or(-2, |t| i32::from(t.editable));
+                assert_eq!(got, a[3], "step {step}: {name} {a:?}");
+            }
             "click_block" => {
                 let id = light.block_id(a[0], a[1], a[2]);
                 if let Some(b) = blocks.behavior(id).cloned() {
@@ -1522,6 +1528,54 @@ fn flower_pot_nbt_round_trip_matches_vanilla() {
         assert_eq!((x, y, z), (-9, 66, 30));
         assert_eq!((tile.item, tile.data), want);
         assert_eq!(tile.to_nbt(x, y, z), vanilla_tag);
+    }
+}
+
+fn nbt_from_hex(hex: &str) -> mc_core::nbt::NbtCompound {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    mc_core::nbt::read(bytes.as_slice()).unwrap()
+}
+
+#[test]
+fn sign_nbt_round_trip_matches_vanilla() {
+    use mc_world::tile::SignTile;
+    // A sign's own NBT (unicode and section signs) reads back and is
+    // written the same.
+    let written = nbt_from_hex(vectors::SIGN_NBT_HEX[0]);
+    let ((x, y, z), tile) = SignTile::from_nbt(&written).expect("sign nbt");
+    assert_eq!((x, y, z), (-9, 66, 30));
+    assert_eq!(tile.text[1], "\u{a7}cRed \u{a7}lbold");
+    assert_eq!(tile.to_nbt(x, y, z), written);
+    // readFromNBT cuts long lines to 15 characters, reads a missing line
+    // as empty and an int line as its text, and leaves the sign not
+    // editable; writeToNBT then gives vanilla's tag.
+    let input = nbt_from_hex(vectors::SIGN_NBT_HEX[1]);
+    let ((x, y, z), tile) = SignTile::from_nbt(&input).expect("sign nbt");
+    assert_eq!(tile.editable, vectors::SIGN_READ_EDITABLE);
+    assert_eq!(tile.to_nbt(x, y, z), nbt_from_hex(vectors::SIGN_NBT_HEX[2]));
+    // Not a sign.
+    let mut other = input.clone();
+    other.set_string("id", "Chest");
+    assert!(SignTile::from_nbt(&other).is_none());
+}
+
+#[test]
+fn sign_lines_are_checked_like_vanilla() {
+    for (line, want) in vectors::SIGN_LINES {
+        assert_eq!(mc_world::tile::filter_sign_line(line), *want, "{line:?}");
+    }
+    // ChatAllowedCharacters.isAllowedCharacter over every char, one at a
+    // time (a lone surrogate cannot be in a Rust string: it is checked
+    // through the line of its pair above).
+    for c in 0..=u16::MAX {
+        let Some(ch) = char::from_u32(u32::from(c)) else {
+            continue;
+        };
+        let refused = mc_world::tile::filter_sign_line(&ch.to_string()) == "!?";
+        assert_eq!(refused, vectors::CHAT_REFUSED_CHARS.contains(&c), "{c}");
     }
 }
 

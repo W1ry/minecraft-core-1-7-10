@@ -260,6 +260,7 @@ pub fn places_blocks(item: &VanillaItem) -> bool {
                 | "ItemFlintAndSteel"
                 | "ItemFireball"
                 | "ItemRedstone"
+                | "ItemSign"
         )
 }
 
@@ -538,6 +539,12 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
         z: i32,
     ) -> Option<crate::tile::FlowerPotTile> {
         Lighting::remove_flower_pot_tile(self, x, y, z)
+    }
+    fn set_sign_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::SignTile) {
+        self.store_sign_tile(x, y, z, tile);
+    }
+    fn remove_sign_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::SignTile> {
+        Lighting::remove_sign_tile(self, x, y, z)
     }
     fn mark_block_for_update(&mut self, x: i32, y: i32, z: i32) {
         self.marks.push((x, y, z));
@@ -1400,6 +1407,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 return self.use_igniter(item, stack, (x, y, z), side);
             }
             "ItemSeeds" | "ItemSeedFood" => return self.use_seeds(item, stack, (x, y, z), side),
+            "ItemSign" => return self.use_sign(stack, (x, y, z), side, user.placer),
             // Cocoa beans; bone meal (15) is not ported.
             "ItemDye" if stack.damage() == 3 => return self.use_cocoa(stack, (x, y, z), side, hit),
             "ItemReed" => {
@@ -1560,6 +1568,62 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         self.set_block(x, y + 1, z, crop, 0);
         stack.size -= 1;
         PlaceOutcome::Used(None)
+    }
+
+    /// `ItemSign.onItemUse` (the player's `canPlayerEdit` is the caller's):
+    /// not from below, only on a solid material; a standing sign facing
+    /// the player on a top face, a wall sign with the clicked side as
+    /// metadata on the others. No place sound, and the stack loses one
+    /// even when `setBlock` fails (above the world). `Placed` is the new
+    /// sign when its tile entity is there, for `displayGUIEditSign`.
+    fn use_sign(
+        &mut self,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        side: i32,
+        placer: Placer,
+    ) -> PlaceOutcome {
+        if side == 0 {
+            return PlaceOutcome::Refused;
+        }
+        let solid = self
+            .blocks
+            .def(self.block_at(x, y, z))
+            .is_some_and(|d| d.material.solid);
+        if !solid {
+            return PlaceOutcome::Refused;
+        }
+        let (x, y, z) = offset(x, y, z, side);
+        let (Some(standing), Some(wall)) = (
+            self.blocks.id_from_name("standing_sign"),
+            self.blocks.id_from_name("wall_sign"),
+        ) else {
+            return PlaceOutcome::Refused;
+        };
+        // Blocks.standing_sign.canPlaceBlockAt (Block's: replaceable).
+        if !default_can_place(self, x, y, z) {
+            return PlaceOutcome::Refused;
+        }
+        let (block, metadata) = if side == 1 {
+            let facing = mc_core::math::floor_double(
+                f64::from((placer.yaw + 180.0) * 16.0 / 360.0) + 0.5,
+            ) & 15;
+            (standing, facing)
+        } else {
+            (wall, side)
+        };
+        if (0..256).contains(&y)
+            && let Err(u) = self.check_set_block(x, y, z, block)
+        {
+            return PlaceOutcome::Unsupported(u);
+        }
+        self.set_block(x, y, z, block, metadata);
+        stack.size -= 1;
+        let placed = self.sign_tile_at(x, y, z).is_some().then_some(Placed {
+            pos: (x, y, z),
+            block,
+        });
+        PlaceOutcome::Used(placed)
     }
 
     /// `ItemDye.onItemUse` with cocoa beans: on the side of a jungle log

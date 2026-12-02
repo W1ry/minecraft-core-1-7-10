@@ -418,6 +418,37 @@ public class McWorldLightGolden {
         }
     }
 
+    /** The sign tile entity in the chunk's map (no getTileEntity, which
+     *  would create one): 1 when editable, 0 when not, -2 when none. */
+    static void sign(int x, int y, int z) {
+        Object t = chunk(x >> 4, z >> 4).chunkTileEntityMap.get(new ChunkPosition(x & 15, y, z & 15));
+        int r = -2;
+        if (t instanceof net.minecraft.tileentity.TileEntitySign) {
+            r = ((net.minecraft.tileentity.TileEntitySign) t).getIsEditable() ? 1 : 0;
+        }
+        op("sign", x, y, z, r);
+    }
+
+    /** A Rust string literal of s (Unicode escapes outside printable ASCII). */
+    static String rustStr(String s) {
+        StringBuilder b = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp >= 32 && cp < 127 && cp != '"' && cp != '\\') b.append((char) cp);
+            else b.append("\\u{").append(Integer.toHexString(cp)).append("}");
+        }
+        return b.append("\"").toString();
+    }
+
+    static String nbtHex(NBTTagCompound tag) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        CompressedStreamTools.write(tag, new DataOutputStream(bytes));
+        StringBuilder hex = new StringBuilder();
+        for (byte b : bytes.toByteArray()) hex.append(String.format("%02x", b & 0xff));
+        return hex.toString();
+    }
+
     /** Block.onBlockClicked by the player. */
     static void clickBlock(int x, int y, int z) {
         world.getBlock(x, y, z).onBlockClicked(world, x, y, z, player);
@@ -2952,6 +2983,81 @@ public class McWorldLightGolden {
         ticks(2);
         snapshot();
 
+        // Signs: standing signs facing each of the sixteen rotations, wall
+        // signs on each side (on glass, on another sign), the refusals
+        // (from below, on non-solid blocks, into a block, the stack used
+        // even above the world), and dropping when the support goes.
+        fill(1, 90, 1, 14, 96, 14, 0, 0);
+        fill(1, 90, 1, 14, 90, 14, 1, 0);
+        float[] signYaws = {0.0F, 11.249992F, 11.25F, 33.75F, 45.0F, 90.0F, 135.0F, 180.0F, 202.5F, -90.0F, -22.5F,
+            -168.75F, 348.75F, 359.0F, 720.0F, -1000.0F};
+        for (int i = 0; i < signYaws.length; i++) {
+            use(323, 0, i < 14 ? 1 + i : i - 13, 90, i < 14 ? 2 : 13, 1, 8, 16, 8, signYaws[i]);
+            sign(i < 14 ? 1 + i : i - 13, 91, i < 14 ? 2 : 13);
+        }
+        use(323, 0, 1, 90, 4, 0, 8, 0, 8, 0.0F);
+        fill(2, 91, 4, 2, 91, 4, 31, 1);
+        use(323, 0, 2, 91, 4, 1, 8, 16, 8, 0.0F);
+        use(323, 0, 2, 92, 4, 1, 8, 16, 8, 0.0F);
+        fill(3, 91, 4, 3, 91, 4, 1, 0);
+        use(323, 0, 3, 90, 4, 1, 8, 16, 8, 0.0F);
+        fill(4, 91, 4, 4, 91, 4, 31, 1);
+        use(323, 0, 4, 90, 4, 1, 8, 16, 8, 0.0F);
+        sign(4, 91, 4);
+        fill(5, 91, 4, 5, 91, 4, 50, 5);
+        use(323, 0, 5, 91, 4, 2, 8, 8, 0, 0.0F);
+        fill(8, 91, 8, 8, 91, 8, 1, 0);
+        for (int side = 2; side <= 5; side++) use(323, 0, 8, 91, 8, side, 8, 8, 8, 0.0F);
+        sign(8, 91, 7);
+        sign(8, 91, 9);
+        sign(7, 91, 8);
+        sign(9, 91, 8);
+        fill(11, 91, 8, 11, 91, 8, 20, 0);
+        use(323, 0, 11, 91, 8, 2, 8, 8, 0, 0.0F);
+        use(323, 0, 1, 91, 2, 3, 8, 8, 16, 0.0F);
+        sign(1, 91, 3);
+        fill(12, 255, 12, 12, 255, 12, 1, 0);
+        use(323, 0, 12, 255, 12, 1, 8, 16, 8, 0.0F);
+        fill(12, 255, 12, 12, 255, 12, 0, 0);
+        snapshot();
+        // The support goes: the pillar under four wall signs, a standing
+        // sign's ground, glass under one (stays), tall grass under one,
+        // a carpet for the glass behind a wall sign, the sign holding a
+        // wall sign; a wall sign without a facing drops on any neighbour
+        // change, one with stone behind it stays.
+        setBlock(8, 91, 8, 0, 0);
+        sign(8, 91, 7);
+        setBlock(5, 90, 2, 0, 0);
+        setBlock(6, 90, 2, 20, 0);
+        setBlock(7, 90, 2, 31, 1);
+        setBlock(11, 91, 8, 171, 0);
+        sign(11, 91, 7);
+        setBlock(1, 91, 2, 0, 0);
+        sign(1, 91, 3);
+        fill(13, 91, 6, 13, 91, 7, 1, 0);
+        setBlock(13, 91, 5, 68, 2);
+        setBlock(12, 91, 6, 68, 0);
+        setBlock(13, 92, 5, 1, 0);
+        setBlock(12, 92, 6, 1, 0);
+        sign(13, 91, 5);
+        sign(12, 91, 6);
+        snapshot();
+        // A sign replaced by a sign gets a new tile entity; survival and
+        // creative breaking.
+        setBlock(2, 91, 2, 63, 9);
+        sign(2, 91, 2);
+        harvest(3, 91, 2, false);
+        harvest(9, 91, 2, true);
+        hold(0, 0, 0, 0, 0, 0, 0, 3);
+        minerAt(8 * 16, 91 * 16, 10 * 16, true);
+        playerHarvest(10, 91, 2);
+        sign(10, 91, 2);
+        ticks(2);
+        snapshot();
+        fill(1, 90, 1, 14, 96, 14, 0, 0);
+        ticks(2);
+        snapshot();
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;
@@ -3000,6 +3106,46 @@ public class McWorldLightGolden {
             potNbtHex[i] = phex.toString();
         }
 
+        // TileEntitySign NBT: written by a sign; and read from a tag with
+        // long lines, a missing line and an int line, then written again.
+        net.minecraft.tileentity.TileEntitySign nbtSign = new net.minecraft.tileentity.TileEntitySign();
+        nbtSign.xCoord = -9; nbtSign.yCoord = 66; nbtSign.zCoord = 30;
+        nbtSign.signText = new String[] {"Hello", "\u00a7cRed \u00a7lbold", "\u041f\u0440\u0438\u0432\u0435\u0442 \u2603", "\ud83d\ude00 smile"};
+        NBTTagCompound stag = new NBTTagCompound();
+        nbtSign.writeToNBT(stag);
+        String signWrittenHex = nbtHex(stag);
+        NBTTagCompound sin = new NBTTagCompound();
+        sin.setString("id", "Sign");
+        sin.setInteger("x", 100); sin.setInteger("y", 3); sin.setInteger("z", -200);
+        sin.setString("Text1", "0123456789abcdefghij");
+        sin.setString("Text2", "\u00a7a\u00a7b\u00a7c\u00a7d\u00a7e\u00a7f\u00a70\u00a71\u00a72");
+        sin.setInteger("Text4", 12);
+        String signInHex = nbtHex(sin);
+        net.minecraft.tileentity.TileEntitySign readSign = new net.minecraft.tileentity.TileEntitySign();
+        readSign.readFromNBT(sin);
+        NBTTagCompound sout = new NBTTagCompound();
+        readSign.writeToNBT(sout);
+        String signOutHex = nbtHex(sout);
+        String readEditable = readSign.getIsEditable() ? "true" : "false";
+
+        // processUpdateSign's line check, and ChatAllowedCharacters over
+        // every char.
+        String[] signLines = {"", "Hello", "\u00a7cRed", "tab\there", "del\u007f", "nul\u0000", "~`|\\\"<>*?:/",
+            "0123456789abcde", "0123456789abcdef", "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+            "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+            "\u041f\u0440\u0438\u0432\u0435\u0442 \u2603", "\u00a0nbsp", "a\u00a7", "\u001f"};
+        StringBuilder lineVecs = new StringBuilder();
+        for (String line : signLines) {
+            boolean ok = true;
+            if (line.length() > 15) ok = false;
+            else for (int i = 0; i < line.length(); i++)
+                if (!net.minecraft.util.ChatAllowedCharacters.isAllowedCharacter(line.charAt(i))) ok = false;
+            lineVecs.append("    (").append(rustStr(line)).append(", ").append(rustStr(ok ? line : "!?")).append("),\n");
+        }
+        StringBuilder refused = new StringBuilder();
+        for (int c = 0; c < 65536; c++)
+            if (!net.minecraft.util.ChatAllowedCharacters.isAllowedCharacter((char) c)) refused.append(c).append(", ");
+
         StringBuilder out = new StringBuilder();
         out.append("// Generated by tools/golden-java/McWorldLightGolden.java from the vanilla 1.7.10\n");
         out.append("// World/Chunk lighting code. Do not edit.\n\n");
@@ -3019,6 +3165,15 @@ public class McWorldLightGolden {
         out.append("pub const NOTE_NBT_HEX: &str = \"").append(noteNbtHex).append("\";\n");
         out.append("/// Vanilla-written `TileEntityFlowerPot` NBT (uncompressed): a red flower 5, then an empty pot.\n");
         out.append("pub const FLOWER_POT_NBT_HEX: [&str; 2] = [\"").append(potNbtHex[0]).append("\", \"").append(potNbtHex[1]).append("\"];\n");
+        out.append("/// Vanilla-written `TileEntitySign` NBT (uncompressed): a sign's own, then a tag read by\n");
+        out.append("/// `readFromNBT` and that sign's `writeToNBT` (and whether it is still editable).\n");
+        out.append("pub const SIGN_NBT_HEX: [&str; 3] = [\"").append(signWrittenHex).append("\", \"").append(signInHex)
+            .append("\", \"").append(signOutHex).append("\"];\n");
+        out.append("pub const SIGN_READ_EDITABLE: bool = ").append(readEditable).append(";\n");
+        out.append("/// `processUpdateSign`'s line check: a line and what the sign takes.\n");
+        out.append("pub const SIGN_LINES: &[(&str, &str)] = &[\n").append(lineVecs).append("];\n");
+        out.append("/// The chars `ChatAllowedCharacters.isAllowedCharacter` refuses.\n");
+        out.append("pub const CHAT_REFUSED_CHARS: &[u16] = &[").append(refused).append("];\n");
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
         System.out.println("wrote " + args[0] + " (" + snapshotCount + " snapshots)");
     }

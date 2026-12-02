@@ -551,6 +551,7 @@ impl Server {
             PlayServerbound::PlayerBlockPlacement(p) => return self.handle_placement(index, p),
             PlayServerbound::EntityAction(p) => return self.handle_entity_action(index, p.action),
             PlayServerbound::UseEntity(p) => return self.handle_use_entity(index, *p),
+            PlayServerbound::UpdateSign(p) => return self.handle_update_sign(index, p),
             PlayServerbound::ClientStatus(p) => {
                 if p.status == mc_protocol::types::ClientStatusAction::PerformRespawn {
                     self.respawn(index);
