@@ -1698,13 +1698,28 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     }
 }
 
+/// What a player's bounding box touched during `doBlockCollisions` and
+/// `moveEntity`'s `func_147470_e` fire check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerCollisions {
+    /// Touched a `BlockCactus`.
+    pub cactus: bool,
+    /// Touched a `BlockWeb`.
+    pub in_web: bool,
+    /// `World.func_147470_e` (fire or lava inside the contracted box).
+    pub fire_or_lava: bool,
+}
+
 impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
-    /// `Entity.doBlockCollisions` for a player's box: the blocks it touches
-    /// that react to any entity (pressure plates, wooden buttons). A
-    /// player's own fire, cactus and web effects need health and are not
-    /// ported.
-    pub fn player_block_collisions(&mut self, bb: &AxisAlignedBB) {
+    /// `Entity.doBlockCollisions` for a player's box: pressure plates, wooden
+    /// buttons, cactus, cobweb, and `func_147470_e` fire/lava contact.
+    pub fn player_block_collisions(&mut self, bb: &AxisAlignedBB) -> PlayerCollisions {
         use mc_core::math::floor_double;
+        let mut out = PlayerCollisions {
+            cactus: false,
+            in_web: false,
+            fire_or_lava: self.fire_in_bb(&bb.contract(0.001, 0.001, 0.001)),
+        };
         let x0 = floor_double(bb.min_x + 0.001);
         let y0 = floor_double(bb.min_y + 0.001);
         let z0 = floor_double(bb.min_z + 0.001);
@@ -1712,7 +1727,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let y1 = floor_double(bb.max_y - 0.001);
         let z1 = floor_double(bb.max_z - 0.001);
         if !self.check_chunks_exist(x0, y0, z0, x1, y1, z1) {
-            return;
+            return out;
         }
         for x in x0..=x1 {
             for y in y0..=y1 {
@@ -1721,18 +1736,20 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     let Some(def) = self.blocks.def(id) else {
                         continue;
                     };
-                    if !matches!(
-                        def.info.class,
-                        "BlockPressurePlate" | "BlockPressurePlateWeighted" | "BlockButtonWood"
-                    ) {
-                        continue;
-                    }
-                    if let Some(b) = self.behavior(id) {
-                        b.on_entity_collided(self, x, y, z);
+                    match def.info.class {
+                        "BlockCactus" => out.cactus = true,
+                        "BlockWeb" => out.in_web = true,
+                        "BlockPressurePlate" | "BlockPressurePlateWeighted" | "BlockButtonWood" => {
+                            if let Some(b) = self.behavior(id) {
+                                b.on_entity_collided(self, x, y, z);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
         }
+        out
     }
 }
 

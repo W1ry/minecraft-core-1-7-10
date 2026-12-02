@@ -3287,3 +3287,349 @@ async fn furnace_smelt_xp_and_resume_across_restart() {
     server2.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn walk_to(
+    c: &mut Client,
+    from: (f64, f64, f64),
+    to: (f64, f64, f64),
+    on_ground: bool,
+) {
+    let steps = 8;
+    for i in 1..=steps {
+        let t = f64::from(i) / f64::from(steps);
+        let x = from.0 + (to.0 - from.0) * t;
+        let y = from.1 + (to.1 - from.1) * t;
+        let z = from.2 + (to.2 - from.2) * t;
+        c.play(serverbound::PlayerPosition {
+            x,
+            y,
+            stance: y + 1.62,
+            z,
+            on_ground,
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn player_in_lava_burns() {
+    use mc_core::data_watcher::WatchedValue;
+    use mc_core::nbt::NbtCompound;
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-lava-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let mut saved = NbtCompound::new();
+    saved.set_int("playerGameType", 0);
+    let path = players.join(format!("{}.dat", mc_core::util::offline_player_uuid("Steve").hyphenated()));
+    let mut f = std::fs::File::create(&path).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
+    let lava_pos = (
+        alex_feet.0.floor() as i32,
+        alex_feet.1.floor() as i32,
+        alex_feet.2.floor() as i32,
+    );
+
+    // Alex looks straight down and pours a lava bucket at her feet.
+    alex.play(serverbound::PlayerLook {
+        yaw: 0.0,
+        pitch: 90.0,
+        on_ground: true,
+    })
+    .await;
+    let lava_bucket = ItemStackWire {
+        item_id: 327,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    alex.play(serverbound::CreativeInventoryAction {
+        slot: 36,
+        stack: Some(lava_bucket.clone()),
+    })
+    .await;
+    alex.play(serverbound::PlayerBlockPlacement {
+        x: -1,
+        y: 255,
+        z: -1,
+        direction: 255,
+        stack: Some(lava_bucket),
+        facing_x: 0.0,
+        facing_y: 0.0,
+        facing_z: 0.0,
+    })
+    .await;
+    let placed = block_change_at(&mut alex, lava_pos).await;
+    assert!(matches!(placed.block_id, 10 | 11), "expected lava, got {placed:?}");
+
+    let mut steve = Client::login(addr, "Steve").await;
+    let steve_spawn = spawn_of(&mut steve).await;
+    let steve_feet = walk_east(&mut steve, &steve_spawn, 0).await;
+    let steve_id = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SpawnPlayer(s) if s.name == "Steve" => Some(s.entity_id),
+        _ => None,
+    })
+    .await;
+
+    // Wait out the 60-tick (3 s) spawn invulnerability, then step into lava.
+    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
+    walk_to(
+        &mut steve,
+        steve_feet,
+        (f64::from(lava_pos.0) + 0.5, f64::from(lava_pos.1), f64::from(lava_pos.2) + 0.5),
+        false,
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    steve.play(serverbound::Player { on_ground: false }).await;
+
+    let health = next_matching(&mut steve, |p| match p {
+        PlayClientbound::UpdateHealth(h) if h.health < 20.0 => Some(h.health),
+        _ => None,
+    })
+    .await;
+    assert!(health < 20.0);
+
+    let burning = next_matching(&mut alex, |p| match p {
+        PlayClientbound::EntityMetadata(m) if m.entity_id == steve_id => {
+            m.metadata.iter().find_map(|e| match (e.id, &e.value) {
+                (0, WatchedValue::Byte(b)) if b & 1 != 0 => Some(true),
+                _ => None,
+            })
+        }
+        _ => None,
+    })
+    .await;
+    assert!(burning);
+
+    drop(steve);
+    drop(alex);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn player_underwater_loses_air_and_drowns() {
+    use mc_core::nbt::NbtCompound;
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-drown-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let mut saved = NbtCompound::new();
+    saved.set_int("playerGameType", 0);
+    let path = players.join(format!("{}.dat", mc_core::util::offline_player_uuid("Steve").hyphenated()));
+    let mut f = std::fs::File::create(&path).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
+    let bx = alex_feet.0.floor() as i32 + 2;
+    let bz = alex_feet.2.floor() as i32;
+
+    // Dig a 2-deep pit at (bx, 2..3, bz) and pour water at y=3 and y=2.
+    for y in [3_i32, 2] {
+        alex.play(serverbound::PlayerDigging {
+            status: 0,
+            x: bx,
+            y: y as u8,
+            z: bz,
+            face: 1,
+        })
+        .await;
+        block_change_at(&mut alex, (bx, y, bz)).await;
+    }
+    let water = ItemStackWire {
+        item_id: 326,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    alex.play(serverbound::CreativeInventoryAction {
+        slot: 36,
+        stack: Some(water.clone()),
+    })
+    .await;
+    for y in [1_i32, 2] {
+        alex.play(serverbound::PlayerBlockPlacement {
+            x: bx,
+            y: y as u8,
+            z: bz,
+            direction: 1,
+            stack: Some(water.clone()),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+        block_change_at(&mut alex, (bx, y + 1, bz)).await;
+    }
+
+    let mut steve = Client::login(addr, "Steve").await;
+    let steve_spawn = spawn_of(&mut steve).await;
+    let steve_feet = walk_east(&mut steve, &steve_spawn, 0).await;
+    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
+    // Stand at y = 2.0 so eyes (3.62) are inside water at y = 3.
+    walk_to(
+        &mut steve,
+        steve_feet,
+        (f64::from(bx) + 0.5, 2.0, f64::from(bz) + 0.5),
+        true,
+    )
+    .await;
+    for _ in 0..325 {
+        steve.play(serverbound::Player { on_ground: true }).await;
+    }
+
+    let health = next_matching(&mut steve, |p| match p {
+        PlayClientbound::UpdateHealth(h) if h.health < 20.0 => Some(h.health),
+        _ => None,
+    })
+    .await;
+    assert!(
+        (health - 18.0).abs() < 1e-4 || (health - 19.0).abs() < 1e-4,
+        "expected 18.0 (or 19.0 after regen) after drown, got {health}"
+    );
+
+    drop(steve);
+    drop(alex);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pvp_hit_and_pvp_disabled() {
+    use mc_protocol::types::UseEntityAction;
+
+    // 1. pvp = true: Steve hits Alex -> S1A 2, S12 knockback, S06 drops.
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-pvp-on-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_with(dir.clone(), &[("gamemode", "0"), ("pvp", "true")]).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let steve_spawn = spawn_of(&mut steve).await;
+    let steve_feet = walk_east(&mut steve, &steve_spawn, 0).await;
+
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
+    let alex_id = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SpawnPlayer(s) if s.name == "Alex" => Some(s.entity_id),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
+    walk_to(
+        &mut alex,
+        alex_feet,
+        (steve_feet.0 + 1.0, steve_feet.1, steve_feet.2),
+        true,
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    steve
+        .play(serverbound::UseEntity {
+            entity_id: alex_id,
+            action: UseEntityAction::Attack,
+        })
+        .await;
+
+    let status = next_matching(&mut alex, |p| match p {
+        PlayClientbound::EntityStatus(s) if s.entity_id == alex_id && s.status == 2 => Some(s.status),
+        _ => None,
+    })
+    .await;
+    assert_eq!(status, 2);
+    let vel = next_matching(&mut alex, |p| match p {
+        PlayClientbound::EntityVelocity(v) if v.entity_id == alex_id => Some(v.velocity),
+        _ => None,
+    })
+    .await;
+    assert!(vel.1 > 0, "expected upward knockback, got {vel:?}");
+    alex.play(serverbound::Player { on_ground: true }).await;
+    let health = next_matching(&mut alex, |p| match p {
+        PlayClientbound::UpdateHealth(h) if h.health < 20.0 => Some(h.health),
+        _ => None,
+    })
+    .await;
+    assert!((health - 19.0).abs() < 1e-4);
+
+    drop(steve);
+    drop(alex);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 2. pvp = false: nothing happens.
+    let dir2 = std::env::temp_dir().join(format!(
+        "mc-e2e-pvp-off-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server2 = start_server_with(dir2.clone(), &[("gamemode", "0"), ("pvp", "false")]).await;
+    let addr2 = addr_of(&server2);
+    let mut steve2 = Client::login(addr2, "Steve").await;
+    let steve2_spawn = spawn_of(&mut steve2).await;
+    let steve2_feet = walk_east(&mut steve2, &steve2_spawn, 0).await;
+
+    let mut alex2 = Client::login(addr2, "Alex").await;
+    let alex2_spawn = spawn_of(&mut alex2).await;
+    let alex2_feet = walk_east(&mut alex2, &alex2_spawn, 0).await;
+    let alex2_id = next_matching(&mut steve2, |p| match p {
+        PlayClientbound::SpawnPlayer(s) if s.name == "Alex" => Some(s.entity_id),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
+    walk_to(
+        &mut alex2,
+        alex2_feet,
+        (steve2_feet.0 + 1.0, steve2_feet.1, steve2_feet.2),
+        true,
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    steve2
+        .play(serverbound::UseEntity {
+            entity_id: alex2_id,
+            action: UseEntityAction::Attack,
+        })
+        .await;
+    let got_hurt = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        next_matching(&mut alex2, |p| match p {
+            PlayClientbound::UpdateHealth(h) if h.health < 20.0 => Some(()),
+            PlayClientbound::EntityStatus(s) if s.entity_id == alex2_id && s.status == 2 => Some(()),
+            _ => None,
+        }),
+    )
+    .await;
+    assert!(got_hurt.is_err(), "expected no damage with pvp=false");
+
+    drop(steve2);
+    drop(alex2);
+    server2.stop().await;
+    let _ = std::fs::remove_dir_all(&dir2);
+}

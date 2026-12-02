@@ -112,6 +112,10 @@ pub struct Player {
     pub(crate) fall_distance: f32,
     /// `inWater` (updated by `handleWaterMovement`).
     pub(crate) in_water: bool,
+    /// `Entity.fire` (`> 0`: burning ticks left; `<= 0`: `-fireResistance` = -20).
+    pub(crate) fire: i32,
+    /// `Entity.getAir()` (watched object 1, 300 max, -20 drowns).
+    pub(crate) air: i32,
     /// `field_147101_bU`: ticks of spawn protection left.
     pub(crate) spawn_invulnerable: i32,
     /// Dead and taken out of the world (`setDead`), waiting to respawn.
@@ -211,6 +215,8 @@ impl Player {
             combat: mc_world::living::CombatTracker::default(),
             fall_distance: 0.0,
             in_water: false,
+            fire: -20,
+            air: 300,
             spawn_invulnerable: 60,
             removed: false,
             ticks_existed: 0,
@@ -523,6 +529,8 @@ impl Player {
         self.combat = mc_world::living::CombatTracker::default();
         self.fall_distance = 0.0;
         self.in_water = false;
+        self.fire = -20;
+        self.air = 300;
         self.spawn_invulnerable = 60;
         self.removed = false;
         self.ticks_existed = 0;

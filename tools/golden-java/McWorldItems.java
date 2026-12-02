@@ -158,6 +158,20 @@ public class McWorldItems {
         line("");
         line("/// `ItemTool`: (item id, `toolMaterial.getHarvestLevel()`, `efficiencyOnProperMaterial`).");
         line("pub const ITEM_TOOLS: &[(u16, i32, f32)] = &[" + tools + "];");
+        // Item attack damage attribute modifier: (item id, amount).
+        StringBuilder dmg = new StringBuilder();
+        String attrName = net.minecraft.entity.SharedMonsterAttributes.attackDamage.getAttributeUnlocalizedName();
+        for (Map.Entry<Integer, Item> e : items.entrySet()) {
+            @SuppressWarnings("unchecked")
+            com.google.common.collect.Multimap<String, net.minecraft.entity.ai.attributes.AttributeModifier> map =
+                e.getValue().getItemAttributeModifiers();
+            for (net.minecraft.entity.ai.attributes.AttributeModifier m : map.get(attrName)) {
+                dmg.append("(").append(e.getKey()).append(", ").append(m.getAmount()).append("_f64), ");
+            }
+        }
+        line("");
+        line("/// `SharedMonsterAttributes.attackDamage` modifier: (item id, `amount`).");
+        line("pub const ITEM_ATTACK_DAMAGE: &[(u16, f64)] = &[" + dmg + "];");
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
             w.write(out.toString());
         }

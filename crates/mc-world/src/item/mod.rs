@@ -71,6 +71,7 @@ pub struct ItemRegistry {
     tools: rustc_hash::FxHashMap<u16, ToolMaterial>,
     armor: rustc_hash::FxHashMap<u16, i32>,
     dyeable_armor: rustc_hash::FxHashSet<u16>,
+    attack_damage: rustc_hash::FxHashMap<u16, f64>,
 }
 
 impl ItemRegistry {
@@ -96,6 +97,9 @@ impl ItemRegistry {
         }
         for &id in vanilla::DYEABLE_ARMOR {
             reg.register_dyeable_armor(id);
+        }
+        for &(id, dmg) in vanilla::ITEM_ATTACK_DAMAGE {
+            reg.register_attack_damage(id, dmg);
         }
         reg
     }
@@ -125,6 +129,17 @@ impl ItemRegistry {
     #[must_use]
     pub fn is_dyeable_armor(&self, id: u16) -> bool {
         self.dyeable_armor.contains(&id)
+    }
+
+    /// Gives item `id` its `SharedMonsterAttributes.attackDamage` modifier.
+    pub fn register_attack_damage(&mut self, id: u16, damage: f64) {
+        self.attack_damage.insert(id, damage);
+    }
+
+    /// `SharedMonsterAttributes.attackDamage` modifier of `id` (0 if none).
+    #[must_use]
+    pub fn attack_damage(&self, id: u16) -> f64 {
+        self.attack_damage.get(&id).copied().unwrap_or(0.0)
     }
 
     /// `ItemArmor.damageReduceAmount` (`None` for other items).

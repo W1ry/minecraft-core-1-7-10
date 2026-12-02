@@ -88,6 +88,10 @@ impl Player {
             l.food.exhaustion = nbt.get_float("foodExhaustionLevel");
         }
         self.fall_distance = nbt.get_float("FallDistance");
+        self.fire = i32::from(nbt.get_short("Fire"));
+        if nbt.has_key_of_type("Air", tag_id::ANY_NUMERIC) {
+            self.air = i32::from(nbt.get_short("Air"));
+        }
         self.experience_bar = nbt.get_float("XpP");
         self.experience_level = nbt.get_int("XpLevel");
         self.experience_total = nbt.get_int("XpTotal");
@@ -104,10 +108,12 @@ impl Player {
         if let Ok(abilities) = nbt.get_compound("abilities") {
             self.flying = abilities.get_bool("flying");
         }
-        // The watched values: health, absorption, score.
+        // The watched values: health, absorption, score, fire, air.
         self.entity.set_absorption(self.living.absorption);
         self.entity.set_health(self.living.health);
         self.entity.set_score(nbt.get_int("Score"));
+        self.entity.set_burning(self.fire > 0);
+        self.entity.set_air(self.air as i16);
         // EntityPlayer: Inventory + SelectedItemSlot.
         self.inventory.read_player_nbt(nbt, items);
         self.saved = Some(nbt.clone());
@@ -168,6 +174,8 @@ impl Player {
         }
         let l = &self.living;
         c.set_float("FallDistance", self.fall_distance);
+        c.set_short("Fire", self.fire as i16);
+        c.set_short("Air", self.air as i16);
         c.set_float("HealF", l.health);
         c.set_short("Health", l.health.ceil() as i16);
         c.set_short("HurtTime", l.hurt_time as i16);

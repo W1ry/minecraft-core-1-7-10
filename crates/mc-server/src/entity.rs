@@ -137,6 +137,22 @@ impl PlayerEntity {
         self.set_flag(1, on);
     }
 
+    /// `isBurning()` (flag 0 bit 0).
+    pub fn set_burning(&mut self, on: bool) {
+        self.set_flag(0, on);
+    }
+
+    /// `setAir` (watched object 1).
+    pub fn set_air(&mut self, air: i16) {
+        self.watcher.update(1, WatchedValue::Short(air));
+    }
+
+    /// `isSprinting()`.
+    #[must_use]
+    pub fn sprinting(&self) -> bool {
+        self.flag(3)
+    }
+
     /// `EntityLivingBase.setSprinting`: the flag, and the sprint speed
     /// modifier removed and re-applied (each marks the attribute dirty).
     pub fn set_sprinting(&mut self, on: bool) {

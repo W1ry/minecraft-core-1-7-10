@@ -12,8 +12,10 @@
 
 use mc_core::chat::{ChatComponent, ChatStyle, ClickAction, TranslationArg};
 use mc_core::math::{floor_double, AxisAlignedBB};
-use mc_protocol::packets::play::clientbound::{self, EntityVelocity, SoundEffect};
-use mc_world::living::{ArmorHit, CombatEntry, DamageSource, Hit};
+use mc_protocol::packets::play::clientbound::{self, Animation, EntityVelocity, SoundEffect};
+use mc_protocol::packets::play::serverbound::UseEntity;
+use mc_protocol::types::UseEntityAction;
+use mc_world::living::{ArmorHit, CombatAttacker, CombatEntry, DamageSource, Hit};
 use tracing::debug;
 
 use super::Server;
@@ -23,19 +25,55 @@ impl Server {
     /// The living part of `onUpdateEntity`, run for each movement packet
     /// with the player still at `at` (before the new position applies).
     pub(super) fn update_living(&mut self, index: usize, at: (f64, f64, f64)) {
-        // Entity.onEntityUpdate: handleWaterMovement, then the void.
+        // Entity.onEntityUpdate: handleWaterMovement, burning, lava, void, watched fire flag.
         let in_water = self.eyes_free_water(at);
         let p = &mut self.players[index];
         if in_water {
             p.fall_distance = 0.0;
+            p.fire = 0;
         }
         p.in_water = in_water;
+        if p.fire > 0 {
+            if p.fire % 20 == 0 {
+                self.hurt_player(index, DamageSource::OnFire, 1.0);
+            }
+            self.players[index].fire -= 1;
+        }
+        if self.in_lava(at) {
+            self.hurt_player(index, DamageSource::Lava, 4.0);
+            self.set_player_fire(index, 15);
+            self.players[index].fall_distance *= 0.5;
+        }
         if at.1 < -64.0 {
             // kill(): attackEntityFrom(outOfWorld, 4).
             self.hurt_player(index, DamageSource::OutOfWorld, 4.0);
         }
-        // EntityLivingBase.onEntityUpdate: the hurt timer, the death timer.
         let p = &mut self.players[index];
+        p.entity.set_burning(p.fire > 0);
+        // EntityLivingBase.onEntityUpdate: suffocation, drowning, wet extinguish, hurt/death timers.
+        if p.living.health > 0.0 && self.in_opaque_block(at) {
+            self.hurt_player(index, DamageSource::InWall, 1.0);
+        }
+        let alive = self.players[index].living.health > 0.0;
+        let underwater = alive && self.eyes_in_water(at);
+        let p = &mut self.players[index];
+        if underwater {
+            if !p.abilities().invulnerable {
+                p.air = mc_world::living::decrease_air_supply(&p.inventory.armor, p.air, &mut p.rand);
+                if p.air == -20 {
+                    p.air = 0;
+                    self.hurt_player(index, DamageSource::Drown, 2.0);
+                }
+            }
+        } else {
+            p.air = 300;
+        }
+        let p = &mut self.players[index];
+        p.entity.set_air(p.air as i16);
+        if p.living.health > 0.0 && p.in_water {
+            p.fire = 0;
+            p.entity.set_burning(false);
+        }
         if p.living.hurt_time > 0 {
             p.living.hurt_time -= 1;
         }
@@ -60,6 +98,49 @@ impl Server {
         self.players[index].sync_stats();
     }
 
+    /// `Entity.setFire(seconds)` with Fire Protection.
+    pub(super) fn set_player_fire(&mut self, index: usize, seconds: i32) {
+        let p = &mut self.players[index];
+        let ticks = mc_world::living::fire_time_for_entity(&p.inventory.armor, seconds * 20);
+        if p.fire < ticks {
+            p.fire = ticks;
+        }
+        p.entity.set_burning(p.fire > 0);
+    }
+
+    /// `Entity.doBlockCollisions` + `moveEntity`'s `func_147470_e` fire check.
+    pub(super) fn handle_player_collisions(
+        &mut self,
+        index: usize,
+        hit: mc_world::edit::PlayerCollisions,
+    ) {
+        if hit.cactus {
+            self.hurt_player(index, DamageSource::Cactus, 1.0);
+        }
+        let wet = self.players[index].in_water;
+        if hit.fire_or_lava {
+            self.hurt_player(index, DamageSource::InFire, 1.0);
+            if !wet {
+                self.players[index].fire += 1;
+                if self.players[index].fire == 0 {
+                    self.set_player_fire(index, 8);
+                }
+            }
+        } else if self.players[index].fire <= 0 {
+            self.players[index].fire = -20;
+        }
+        if wet && self.players[index].fire > 0 {
+            let r = &mut self.players[index].rand;
+            let pitch = 1.6 + (r.next_float() - r.next_float()) * 0.4;
+            let pos = self.players[index].pos;
+            let packet = SoundEffect::new("random.fizz", pos.0, pos.1, pos.2, 0.7, pitch);
+            self.send_to_everyone_near(None, pos, 16.0, &packet);
+            self.players[index].fire = -20;
+        }
+        let p = &mut self.players[index];
+        p.entity.set_burning(p.fire > 0);
+    }
+
     /// The watched health and absorption follow the living state.
     fn sync_living(&mut self, index: usize) {
         let p = &mut self.players[index];
@@ -74,6 +155,51 @@ impl Server {
             .expand(0.0, -0.400_000_005_960_464_5, 0.0)
             .contract(0.001, 0.001, 0.001);
         self.world.view().reaches_material(&bb, "water")
+    }
+
+    /// `Entity.handleLavaMovement` for a player standing at `at`.
+    fn in_lava(&mut self, at: (f64, f64, f64)) -> bool {
+        let bb = player_box(at).expand(
+            -0.100_000_001_490_116_12,
+            -0.400_000_005_960_464_5,
+            -0.100_000_001_490_116_12,
+        );
+        self.world.view().is_material_in_bb(&bb, "lava")
+    }
+
+    /// `Entity.isEntityInsideOpaqueBlock` for a player at `at` (eye height 1.62).
+    fn in_opaque_block(&mut self, at: (f64, f64, f64)) -> bool {
+        let view = self.world.view();
+        for i in 0..8 {
+            let dx = ((i % 2) as f32 - 0.5) * 0.6 * 0.8;
+            let dy = (((i >> 1) % 2) as f32 - 0.5) * 0.1;
+            let dz = (((i >> 2) % 2) as f32 - 0.5) * 0.6 * 0.8;
+            let bx = floor_double(at.0 + f64::from(dx));
+            let by = floor_double(at.1 + f64::from(1.62_f32) + f64::from(dy));
+            let bz = floor_double(at.2 + f64::from(dz));
+            let id = view.block_id(bx, by, bz);
+            if view.blocks.fast(id).is_normal_cube {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `Entity.isInsideOfMaterial(Material.water)` at `at` (eye height 1.62).
+    fn eyes_in_water(&mut self, at: (f64, f64, f64)) -> bool {
+        let eye_y = at.1 + f64::from(1.62_f32);
+        let bx = floor_double(at.0);
+        let by = floor_double(eye_y);
+        let bz = floor_double(at.2);
+        let view = self.world.view();
+        let id = view.block_id(bx, by, bz);
+        if view.blocks.def(id).is_none_or(|d| d.material.name != "water") {
+            return false;
+        }
+        let meta = i32::from(view.block_metadata(bx, by, bz));
+        let h = mc_world::entity::physics::liquid_height_percent(meta) - 0.111_111_11;
+        let surface = (by + 1) as f32 - h;
+        eye_y < f64::from(surface)
     }
 
     /// `EntityLivingBase.isOnLadder` at `pos`: the block at the feet.
@@ -200,13 +326,27 @@ impl Server {
 
     /// `EntityPlayerMP.attackEntityFrom`: whether the hit went through.
     pub(super) fn hurt_player(&mut self, index: usize, source: DamageSource, amount: f32) -> bool {
+        self.hurt_player_from(index, source, amount, None, None).is_some()
+    }
+
+    /// `EntityPlayerMP.attackEntityFrom` with an optional attacker and PvP
+    /// knockback `(attacker_pos, attacker_yaw, extra_knockback)`.
+    /// Returns the [`Hit`] if the hit went through.
+    pub(super) fn hurt_player_from(
+        &mut self,
+        index: usize,
+        source: DamageSource,
+        amount: f32,
+        attacker: Option<CombatAttacker>,
+        pvp_knock: Option<((f64, f64, f64), f32, i32)>,
+    ) -> Option<Hit> {
         let pvp_fall = self.props.pvp && source == DamageSource::Fall;
         let p = &mut self.players[index];
         if p.removed {
-            return false;
+            return None;
         }
         if !pvp_fall && p.spawn_invulnerable > 0 && source != DamageSource::OutOfWorld {
-            return false;
+            return None;
         }
         let disable_damage = p.abilities().invulnerable;
         let (world_rand, enchantment_rand) = self.world.rands();
@@ -224,16 +364,34 @@ impl Server {
         for pitch in broke {
             self.play_break_sound(index, pitch);
         }
-        let Some(hit) = hit else {
-            return false;
-        };
-        self.after_hit(index, source, hit);
-        true
+        let hit = hit?;
+        let knockback = pvp_knock.map(|(apos, ayaw, kb)| {
+            let p = &mut self.players[index];
+            let motion = mc_world::living::pvp_knockback(
+                [0.0; 3],
+                hit.fresh,
+                apos,
+                p.pos,
+                ayaw,
+                kb,
+                &mut p.rand,
+            );
+            (motion, hit.fresh || kb > 0)
+        });
+        self.after_hit(index, source, hit, attacker, knockback);
+        Some(hit)
     }
 
     /// What follows a hit: the combat log, the hurt animation (`S1A` 2)
     /// and knock (`S12`), the hurt or death sound, and death.
-    fn after_hit(&mut self, index: usize, source: DamageSource, hit: Hit) {
+    fn after_hit(
+        &mut self,
+        index: usize,
+        source: DamageSource,
+        hit: Hit,
+        attacker: Option<CombatAttacker>,
+        knockback: Option<([f64; 3], bool)>,
+    ) {
         let pos = self.players[index].pos;
         if hit.took_health {
             let location = self.ladder_at(pos).or_else(|| self.players[index].in_water.then_some("water"));
@@ -241,8 +399,10 @@ impl Server {
             let alive = p.living.health > 0.0;
             let entry = CombatEntry {
                 source,
+                amount: hit.damage_taken,
                 fall_distance: p.fall_distance,
                 location,
+                attacker,
             };
             p.combat.record(entry, p.ticks_existed, alive);
         }
@@ -254,12 +414,15 @@ impl Server {
                 clientbound::EntityStatus { entity_id: id, status: 2 }.into();
             self.tracker.send_to_tracking(&self.players, id, &status);
             self.players[index].connection.send(status);
-            if source != DamageSource::Drown {
-                let knock: mc_protocol::packets::play::PlayClientbound =
-                    EntityVelocity::new(id, [0.0; 3]).into();
-                self.tracker.send_to_tracking(&self.players, id, &knock);
-                self.players[index].connection.send(knock);
-            }
+        }
+        let send_s12 = source != DamageSource::Drown
+            && knockback.map_or(hit.fresh, |(_, send)| send);
+        if send_s12 {
+            let motion = knockback.map_or([0.0; 3], |(m, _)| m);
+            let knock: mc_protocol::packets::play::PlayClientbound =
+                EntityVelocity::new(id, motion).into();
+            self.tracker.send_to_tracking(&self.players, id, &knock);
+            self.players[index].connection.send(knock);
         }
         let r = &mut self.players[index].rand;
         if hit.died {
@@ -279,13 +442,21 @@ impl Server {
     fn on_death(&mut self, index: usize) {
         let p = &self.players[index];
         let name = p.name().to_owned();
-        let formatted = ChatComponent::text(&name).with_style(
-            ChatStyle::default().with_click_event(ClickAction::SuggestCommand, format!("/msg {name} ")),
-        );
-        let message = ChatComponent::translation(
-            p.combat.death_message_key(),
-            vec![TranslationArg::Component(formatted)],
-        );
+        let format_player = |who: &str| {
+            ChatComponent::text(who).with_style(
+                ChatStyle::default()
+                    .with_click_event(ClickAction::SuggestCommand, format!("/msg {who} ")),
+            )
+        };
+        let death = p.combat.death_message();
+        let mut args = vec![TranslationArg::Component(format_player(&name))];
+        if let Some(attacker) = death.attacker {
+            args.push(TranslationArg::Component(format_player(&attacker)));
+        }
+        if let Some(item) = death.item {
+            args.push(TranslationArg::Component(ChatComponent::text(item)));
+        }
+        let message = ChatComponent::translation(death.key, args);
         self.broadcast(clientbound::Chat { message });
         if !self.world.keep_inventory {
             // InventoryPlayer.dropAllItems: the main slots, then the armour.
@@ -459,6 +630,152 @@ impl Server {
             if dx * dx + dy * dy + dz * dz < range * range {
                 p.connection.send(packet.clone());
             }
+        }
+    }
+
+    /// `NetHandlerPlayServer.processUseEntity` + `EntityPlayer.attackTargetEntityWithCurrentItem`.
+    pub(super) fn handle_use_entity(&mut self, index: usize, packet: UseEntity) {
+        if packet.action != UseEntityAction::Attack {
+            return;
+        }
+        let attacker_id = self.players[index].entity_id;
+        if packet.entity_id == attacker_id
+            || matches!(
+                self.world.entities.get(packet.entity_id),
+                Some(mc_world::entity::WorldEntity::Item(_) | mc_world::entity::WorldEntity::XpOrb(_))
+            )
+        {
+            self.players[index].kick("Attempting to attack an invalid entity");
+            return;
+        }
+        let Some(target_idx) = self
+            .players
+            .iter()
+            .position(|t| t.entity_id == packet.entity_id && !t.removed && !t.kicked)
+        else {
+            return;
+        };
+        let apos = self.players[index].pos;
+        let tpos = self.players[target_idx].pos;
+        let eye = f64::from(1.62_f32);
+        let can_see = self
+            .world
+            .view()
+            .ray_trace_blocks(
+                [apos.0, apos.1 + eye, apos.2],
+                [tpos.0, tpos.1 + eye, tpos.2],
+                false,
+                false,
+                false,
+            )
+            .is_ok_and(|h| h.is_none());
+        let max_dist_sq = if can_see { 36.0 } else { 9.0 };
+        let (dx, dy, dz) = (apos.0 - tpos.0, apos.1 - tpos.1, apos.2 - tpos.2);
+        if dx * dx + dy * dy + dz * dz >= max_dist_sq {
+            return;
+        }
+        if !self.props.pvp {
+            return;
+        }
+
+        let attacker = &self.players[index];
+        let held = attacker
+            .inventory
+            .main
+            .get(attacker.inventory.current_item as usize)
+            .and_then(|s| s.as_ref())
+            .cloned();
+        let mut base = mc_world::living::attack_damage(held.as_ref(), &self.items);
+        let sharp = mc_world::living::sharpness_bonus(held.as_ref());
+        let knockback = mc_world::living::knockback_level(held.as_ref(), attacker.entity.sprinting());
+        if base <= 0.0 && sharp <= 0.0 {
+            return;
+        }
+        let crit_base = attacker.fall_distance > 0.0 && !attacker.on_ground && !attacker.in_water;
+        let crit = crit_base && self.ladder_at(apos).is_none();
+        if crit && base > 0.0 {
+            base *= 1.5;
+        }
+        let damage = base + sharp;
+        let fire_aspect = mc_world::living::fire_aspect_level(held.as_ref());
+        let was_burning = self.players[target_idx].fire > 0;
+        if fire_aspect > 0 && !was_burning {
+            self.set_player_fire(target_idx, 1);
+        }
+
+        let combat_attacker = CombatAttacker {
+            name: self.players[index].name().to_owned(),
+            held_item_name: held
+                .as_ref()
+                .and_then(|s| s.custom_display_name().map(str::to_owned)),
+            is_player: true,
+        };
+        let ayaw = self.players[index].rotation.0;
+        let hit = self.hurt_player_from(
+            target_idx,
+            DamageSource::Player,
+            damage,
+            Some(combat_attacker),
+            Some((apos, ayaw, knockback)),
+        );
+        if hit.is_some() {
+            if knockback > 0 {
+                self.players[index].entity.set_sprinting(false);
+            }
+            let target_id = self.players[target_idx].entity_id;
+            if crit {
+                let anim: mc_protocol::packets::play::PlayClientbound = Animation {
+                    entity_id: target_id,
+                    animation: 4,
+                }
+                .into();
+                self.tracker.send_to_tracking(&self.players, attacker_id, &anim);
+                self.players[index].connection.send(anim);
+            }
+            if sharp > 0.0 {
+                let anim: mc_protocol::packets::play::PlayClientbound = Animation {
+                    entity_id: target_id,
+                    animation: 5,
+                }
+                .into();
+                self.tracker.send_to_tracking(&self.players, attacker_id, &anim);
+                self.players[index].connection.send(anim);
+            }
+            if !self.players[index].abilities().creative_mode
+                && let Some(stack) = held.as_ref()
+            {
+                let wear = mc_world::living::hit_entity_wear(stack, &self.items);
+                if wear > 0 {
+                    let slot = self.players[index].inventory.current_item as usize;
+                    let (world_rand, _) = self.world.rands();
+                    let p = &mut self.players[index];
+                    let broke = if let Some(s) = p.inventory.main[slot].as_mut() {
+                        let pitch = mc_world::dig::damage_item(
+                            world_rand,
+                            s,
+                            wear,
+                            &self.items,
+                            &mut p.rand,
+                        );
+                        if s.size == 0 {
+                            p.inventory.main[slot] = None;
+                        }
+                        pitch
+                    } else {
+                        None
+                    };
+                    if let Some(pitch) = broke {
+                        self.play_break_sound(index, pitch);
+                    }
+                }
+            }
+            if fire_aspect > 0 {
+                self.set_player_fire(target_idx, fire_aspect * 4);
+            }
+            self.players[index].living.food.add_exhaustion(0.3);
+        } else if fire_aspect > 0 && !was_burning {
+            self.players[target_idx].fire = 0;
+            self.players[target_idx].entity.set_burning(false);
         }
     }
 

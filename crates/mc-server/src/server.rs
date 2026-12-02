@@ -550,6 +550,7 @@ impl Server {
             PlayServerbound::PlayerDigging(p) => return self.handle_digging(index, p),
             PlayServerbound::PlayerBlockPlacement(p) => return self.handle_placement(index, p),
             PlayServerbound::EntityAction(p) => return self.handle_entity_action(index, p.action),
+            PlayServerbound::UseEntity(p) => return self.handle_use_entity(index, *p),
             PlayServerbound::ClientStatus(p) => {
                 if p.status == mc_protocol::types::ClientStatusAction::PerformRespawn {
                     self.respawn(index);
@@ -651,10 +652,11 @@ impl Server {
             _ => {}
         }
         if moving {
-            // moveEntity's doBlockCollisions: plates and wooden buttons.
+            // moveEntity's doBlockCollisions: plates, wooden buttons, cactus, web, fire/lava.
             self.refresh_player_boxes();
             let bb = self.players[index].bounding_box();
-            self.world.edit(|w| w.player_block_collisions(&bb));
+            let hit = self.world.edit(|w| w.player_block_collisions(&bb));
+            self.handle_player_collisions(index, hit);
         }
         if let Some(at) = picked_at {
             self.update_living(index, at);

@@ -160,6 +160,23 @@ fn lighting_matches_vanilla() {
     let mut miner_armor: [Option<ItemStack>; 4] = Default::default();
     let mut miner_rand = JavaRandom::new(0);
     let mut miner_health = mc_world::living::PlayerHealth::default();
+    let mut miner_combat = mc_world::living::CombatTracker::default();
+    let mut miner_fire: i32 = -20;
+    let mut miner_air: i32 = 300;
+    let mut miner_fall: f32 = 0.0;
+    let mut miner_in_water = false;
+    let mut miner_ticks = 0_i32;
+    let mut attacker_pos = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut attacker_yaw = 0.0_f32;
+    let mut attacker_ground = true;
+    let mut attacker_fall = 0.0_f32;
+    let mut attacker_sprinting = false;
+    let mut attacker_held: Option<ItemStack> = None;
+    let mut attacker_rand = JavaRandom::new(0);
+    let mut pending_env: Option<[i32; 12]> = None;
+    let mut pending_pvp: Option<[i32; 12]> = None;
+    let mut pending_pvp_motion: Option<[i32; 12]> = None;
+    let mut pending_pvp_death: Option<[i32; 12]> = None;
     let mut enchantment_rand = JavaRandom::new(0);
     let mut pending_health: Option<[i32; 12]> = None;
     // Block events (WorldServer's queue), the piston tile entities in
@@ -287,9 +304,467 @@ fn lighting_matches_vanilla() {
             h.food.timer = a[5];
             h.hurt_resistant_time = 0;
             h.last_damage = 0.0;
+            miner_combat = mc_world::living::CombatTracker::default();
             miner_rand = JavaRandom::new(i64::from(a[6]));
             enchantment_rand = JavaRandom::new(i64::from(a[6]) + 1);
             rand = JavaRandom::new(i64::from(a[6]) + 2);
+            continue;
+        }
+        if name == "env_reset" {
+            miner_fire = a[0];
+            miner_air = a[1];
+            miner_fall = f32::from_bits(a[2] as u32);
+            miner_rand = JavaRandom::new(i64::from(a[3]));
+            continue;
+        }
+        if name == "env_ticks" {
+            for _ in 0..a[0] {
+                miner_ticks += 1;
+                let bb = mc_core::math::AxisAlignedBB::new(
+                    miner_pos.0 - 0.3,
+                    miner_pos.1,
+                    miner_pos.2 - 0.3,
+                    miner_pos.0 + 0.3,
+                    miner_pos.1 + 1.8,
+                    miner_pos.2 + 0.3,
+                );
+                let col = {
+                    let mut l = Lighting::new(&mut chunks, &blocks, true, &mut queue)
+                        .with_rand(&mut rand)
+                        .with_item_rand(&mut item_rand)
+                        .with_torch_toggles(&mut toggles);
+                    l.player_block_collisions(&bb)
+                };
+                let hurt = |src: mc_world::living::DamageSource, amt: f32,
+                            fall: f32,
+                            armor: &mut [Option<ItemStack>; 4],
+                            h: &mut mc_world::living::PlayerHealth,
+                            mr: &mut JavaRandom,
+                            wr: &mut JavaRandom,
+                            er: &mut JavaRandom,
+                            c: &mut mc_world::living::CombatTracker| {
+                    let mut ah = mc_world::living::ArmorHit {
+                        armor,
+                        items: &items,
+                        rand: mr,
+                        world_rand: wr,
+                        enchantment_rand: er,
+                        broke: Vec::new(),
+                    };
+                    let with_armor = (!src.is_absolute()).then_some(&mut ah);
+                    if let Some(hit) = h.attack(src, amt, false, with_armor)
+                        && hit.took_health
+                    {
+                        c.record(
+                            mc_world::living::CombatEntry {
+                                source: src,
+                                amount: hit.damage_taken,
+                                fall_distance: fall,
+                                location: None,
+                                attacker: None,
+                            },
+                            miner_ticks,
+                            h.health > 0.0,
+                        );
+                    }
+                };
+                if col.cactus {
+                    hurt(
+                        mc_world::living::DamageSource::Cactus,
+                        1.0,
+                        miner_fall,
+                        &mut miner_armor,
+                        &mut miner_health,
+                        &mut miner_rand,
+                        &mut rand,
+                        &mut enchantment_rand,
+                        &mut miner_combat,
+                    );
+                }
+                if col.fire_or_lava {
+                    hurt(
+                        mc_world::living::DamageSource::InFire,
+                        1.0,
+                        miner_fall,
+                        &mut miner_armor,
+                        &mut miner_health,
+                        &mut miner_rand,
+                        &mut rand,
+                        &mut enchantment_rand,
+                        &mut miner_combat,
+                    );
+                    if !miner_in_water {
+                        miner_fire += 1;
+                        if miner_fire == 0 {
+                            let ticks = mc_world::living::fire_time_for_entity(&miner_armor, 8 * 20);
+                            if miner_fire < ticks {
+                                miner_fire = ticks;
+                            }
+                        }
+                    }
+                } else if miner_fire <= 0 {
+                    miner_fire = -20;
+                }
+                if miner_in_water && miner_fire > 0 {
+                    let _ = miner_rand.next_float();
+                    let _ = miner_rand.next_float();
+                    miner_fire = -20;
+                }
+                // Entity.onEntityUpdate
+                let water_bb = bb
+                    .expand(0.0, -0.400_000_005_960_464_5, 0.0)
+                    .contract(0.001, 0.001, 0.001);
+                let in_water = Lighting::new(&mut chunks, &blocks, true, &mut queue)
+                    .reaches_material(&water_bb, "water");
+                if in_water {
+                    miner_fall = 0.0;
+                    miner_fire = 0;
+                }
+                miner_in_water = in_water;
+                if miner_fire > 0 {
+                    if miner_fire % 20 == 0 {
+                        hurt(
+                            mc_world::living::DamageSource::OnFire,
+                            1.0,
+                            miner_fall,
+                            &mut miner_armor,
+                            &mut miner_health,
+                            &mut miner_rand,
+                            &mut rand,
+                            &mut enchantment_rand,
+                            &mut miner_combat,
+                        );
+                    }
+                    miner_fire -= 1;
+                }
+                let lava_bb = bb.expand(
+                    -0.100_000_001_490_116_12,
+                    -0.400_000_005_960_464_5,
+                    -0.100_000_001_490_116_12,
+                );
+                if Lighting::new(&mut chunks, &blocks, true, &mut queue)
+                    .is_material_in_bb(&lava_bb, "lava")
+                {
+                    hurt(
+                        mc_world::living::DamageSource::Lava,
+                        4.0,
+                        miner_fall,
+                        &mut miner_armor,
+                        &mut miner_health,
+                        &mut miner_rand,
+                        &mut rand,
+                        &mut enchantment_rand,
+                        &mut miner_combat,
+                    );
+                    let ticks = mc_world::living::fire_time_for_entity(&miner_armor, 15 * 20);
+                    if miner_fire < ticks {
+                        miner_fire = ticks;
+                    }
+                    miner_fall *= 0.5;
+                }
+                if miner_pos.1 < -64.0 {
+                    hurt(
+                        mc_world::living::DamageSource::OutOfWorld,
+                        4.0,
+                        miner_fall,
+                        &mut miner_armor,
+                        &mut miner_health,
+                        &mut miner_rand,
+                        &mut rand,
+                        &mut enchantment_rand,
+                        &mut miner_combat,
+                    );
+                }
+                // EntityLivingBase.onEntityUpdate
+                if miner_health.health > 0.0 {
+                    let mut in_wall = false;
+                    let l = Lighting::new(&mut chunks, &blocks, true, &mut queue);
+                    for i in 0..8 {
+                        let dx = ((i % 2) as f32 - 0.5) * 0.6 * 0.8;
+                        let dy = (((i >> 1) % 2) as f32 - 0.5) * 0.1;
+                        let dz = (((i >> 2) % 2) as f32 - 0.5) * 0.6 * 0.8;
+                        let bx = mc_core::math::floor_double(miner_pos.0 + f64::from(dx));
+                        let by = mc_core::math::floor_double(
+                            miner_pos.1 + f64::from(1.62_f32) + f64::from(dy),
+                        );
+                        let bz = mc_core::math::floor_double(miner_pos.2 + f64::from(dz));
+                        let id = l.block_id(bx, by, bz);
+                        if l.blocks.fast(id).is_normal_cube {
+                            in_wall = true;
+                            break;
+                        }
+                    }
+                    if in_wall {
+                        hurt(
+                            mc_world::living::DamageSource::InWall,
+                            1.0,
+                            miner_fall,
+                            &mut miner_armor,
+                            &mut miner_health,
+                            &mut miner_rand,
+                            &mut rand,
+                            &mut enchantment_rand,
+                            &mut miner_combat,
+                        );
+                    }
+                }
+                let underwater = miner_health.health > 0.0 && {
+                    let eye_y = miner_pos.1 + f64::from(1.62_f32);
+                    let bx = mc_core::math::floor_double(miner_pos.0);
+                    let by = mc_core::math::floor_double(eye_y);
+                    let bz = mc_core::math::floor_double(miner_pos.2);
+                    let l = Lighting::new(&mut chunks, &blocks, true, &mut queue);
+                    let id = l.block_id(bx, by, bz);
+                    if l.blocks.def(id).is_some_and(|d| d.material.name == "water") {
+                        let meta = i32::from(l.block_metadata(bx, by, bz));
+                        let h = mc_world::entity::physics::liquid_height_percent(meta)
+                            - 0.111_111_11;
+                        let surface = (by + 1) as f32 - h;
+                        eye_y < f64::from(surface)
+                    } else {
+                        false
+                    }
+                };
+                if underwater {
+                    miner_air = mc_world::living::decrease_air_supply(
+                        &miner_armor,
+                        miner_air,
+                        &mut miner_rand,
+                    );
+                    if miner_air == -20 {
+                        miner_air = 0;
+                        for _ in 0..24 {
+                            let _ = miner_rand.next_float();
+                        }
+                        hurt(
+                            mc_world::living::DamageSource::Drown,
+                            2.0,
+                            miner_fall,
+                            &mut miner_armor,
+                            &mut miner_health,
+                            &mut miner_rand,
+                            &mut rand,
+                            &mut enchantment_rand,
+                            &mut miner_combat,
+                        );
+                    }
+                } else {
+                    miner_air = 300;
+                }
+                if miner_health.health > 0.0 && miner_in_water {
+                    miner_fire = 0;
+                }
+                if miner_health.hurt_resistant_time > 0 {
+                    miner_health.hurt_resistant_time -= 1;
+                }
+            }
+            pending_env = Some([
+                miner_health.health.to_bits() as i32,
+                miner_health.hurt_resistant_time,
+                miner_fire,
+                miner_air,
+                i32::from(miner_fire > 0),
+                i32::from(miner_in_water),
+                miner_fall.to_bits() as i32,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]);
+            continue;
+        }
+        if name == "env_state" {
+            assert_eq!(pending_env.take(), Some(a), "step {step}: env_state");
+            continue;
+        }
+        if name == "attacker" {
+            attacker_pos = (
+                f64::from(a[0]) / 16.0,
+                f64::from(a[1]) / 16.0,
+                f64::from(a[2]) / 16.0,
+            );
+            attacker_yaw = f32::from_bits(a[3] as u32);
+            attacker_ground = a[4] == 1;
+            attacker_fall = f32::from_bits(a[5] as u32);
+            attacker_sprinting = a[6] == 1;
+            continue;
+        }
+        if name == "attacker_hold" {
+            attacker_held = (a[0] != 0).then(|| {
+                let mut s = ItemStack::new(a[0] as u16, 1, a[1]);
+                if a[2] != 0 {
+                    add_enchantment(&mut s, a[2], a[3]);
+                }
+                if a[4] != 0 {
+                    add_enchantment(&mut s, a[4], a[5]);
+                }
+                if a[6] != 0 {
+                    let mut display = mc_core::nbt::NbtCompound::new();
+                    display.set_string("Name", "Excalibur");
+                    s.tag
+                        .get_or_insert_with(mc_core::nbt::NbtCompound::new)
+                        .set_compound("display", display);
+                }
+                s
+            });
+            continue;
+        }
+        if name == "pvp_hit" {
+            let disable_damage = a[0] == 1;
+            let mut exhaustion = 0.0_f32;
+            let mut motion = [0.0_f64; 3];
+            let mut base = mc_world::living::attack_damage(attacker_held.as_ref(), &items);
+            let sharp = mc_world::living::sharpness_bonus(attacker_held.as_ref());
+            let kb = mc_world::living::knockback_level(attacker_held.as_ref(), attacker_sprinting);
+            if base > 0.0 || sharp > 0.0 {
+                let crit = attacker_fall > 0.0 && !attacker_ground;
+                if crit && base > 0.0 {
+                    base *= 1.5;
+                }
+                let dmg = base + sharp;
+                let fa = mc_world::living::fire_aspect_level(attacker_held.as_ref());
+                let mut set_temp_fire = false;
+                if fa > 0 && miner_fire <= 0 {
+                    set_temp_fire = true;
+                    let ticks = mc_world::living::fire_time_for_entity(&miner_armor, 20);
+                    if miner_fire < ticks {
+                        miner_fire = ticks;
+                    }
+                }
+                let mut ah = mc_world::living::ArmorHit {
+                    armor: &mut miner_armor,
+                    items: &items,
+                    rand: &mut miner_rand,
+                    world_rand: &mut rand,
+                    enchantment_rand: &mut enchantment_rand,
+                    broke: Vec::new(),
+                };
+                if let Some(hit) = miner_health.attack(
+                    mc_world::living::DamageSource::Player,
+                    dmg,
+                    disable_damage,
+                    Some(&mut ah),
+                ) {
+                    if hit.took_health {
+                        miner_combat.record(
+                            mc_world::living::CombatEntry {
+                                source: mc_world::living::DamageSource::Player,
+                                amount: hit.damage_taken,
+                                fall_distance: miner_fall,
+                                location: None,
+                                attacker: Some(mc_world::living::CombatAttacker {
+                                    name: "Steve".to_owned(),
+                                    held_item_name: attacker_held
+                                        .as_ref()
+                                        .and_then(|s| s.custom_display_name().map(str::to_owned)),
+                                    is_player: true,
+                                }),
+                            },
+                            miner_ticks,
+                            miner_health.health > 0.0,
+                        );
+                    }
+                    motion = mc_world::living::pvp_knockback(
+                        motion,
+                        hit.fresh,
+                        attacker_pos,
+                        miner_pos,
+                        attacker_yaw,
+                        kb,
+                        &mut miner_rand,
+                    );
+                    if kb > 0 {
+                        attacker_sprinting = false;
+                    }
+                    if let Some(s) = attacker_held.as_mut() {
+                        let wear = mc_world::living::hit_entity_wear(s, &items);
+                        if wear > 0 {
+                            mc_world::dig::damage_item(
+                                &mut rand,
+                                s,
+                                wear,
+                                &items,
+                                &mut attacker_rand,
+                            );
+                            if s.size == 0 {
+                                attacker_held = None;
+                            }
+                        }
+                    }
+                    if fa > 0 {
+                        let ticks = mc_world::living::fire_time_for_entity(&miner_armor, fa * 4 * 20);
+                        if miner_fire < ticks {
+                            miner_fire = ticks;
+                        }
+                    }
+                    exhaustion = (exhaustion + 0.3).min(40.0);
+                } else if set_temp_fire {
+                    miner_fire = 0;
+                }
+            }
+            pending_pvp = Some([
+                miner_health.health.to_bits() as i32,
+                miner_health.hurt_resistant_time,
+                miner_fire,
+                exhaustion.to_bits() as i32,
+                attacker_held.as_ref().map_or(-1, ItemStack::damage),
+                i32::from(attacker_sprinting),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]);
+            let [mx, my, mz] = motion.map(f64::to_bits);
+            pending_pvp_motion = Some([
+                mx as i32,
+                (mx >> 32) as i32,
+                my as i32,
+                (my >> 32) as i32,
+                mz as i32,
+                (mz >> 32) as i32,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]);
+            continue;
+        }
+        if name == "pvp_state" {
+            assert_eq!(pending_pvp.take(), Some(a), "step {step}: pvp_state");
+            continue;
+        }
+        if name == "pvp_motion" {
+            assert_eq!(pending_pvp_motion.take(), Some(a), "step {step}: pvp_motion");
+            continue;
+        }
+        if name == "pvp_death" {
+            let d = miner_combat.death_message();
+            let mut sig = format!("{}|jeb_", d.key);
+            if let Some(att) = d.attacker {
+                sig.push('|');
+                sig.push_str(&att);
+            }
+            if let Some(item) = d.item {
+                sig.push_str("|[");
+                sig.push_str(&item);
+                sig.push(']');
+            }
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in sig.bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            let _ = &mut pending_pvp_death;
+            assert_eq!(
+                [h as i32, (h >> 32) as i32],
+                [a[0], a[1]],
+                "step {step}: pvp_death ({sig})"
+            );
             continue;
         }
         if name == "resist" {
@@ -323,7 +798,23 @@ fn lighting_matches_vanilla() {
                     broke: Vec::new(),
                 };
                 let armor = (!source.is_absolute()).then_some(&mut hit);
-                i32::from(miner_health.attack(source, f32::from_bits(a[1] as u32), false, armor).is_some())
+                let res = miner_health.attack(source, f32::from_bits(a[1] as u32), false, armor);
+                if let Some(h) = res
+                    && h.took_health
+                {
+                    miner_combat.record(
+                        mc_world::living::CombatEntry {
+                            source,
+                            amount: h.damage_taken,
+                            fall_distance: miner_fall,
+                            location: None,
+                            attacker: None,
+                        },
+                        miner_ticks,
+                        miner_health.health > 0.0,
+                    );
+                }
+                i32::from(res.is_some())
             } else {
                 for _ in 0..a[0] {
                     if miner_health.food_tick(difficulty, true) {

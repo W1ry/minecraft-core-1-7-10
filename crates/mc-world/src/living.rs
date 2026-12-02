@@ -33,6 +33,8 @@ pub enum DamageSource {
     Fall,
     /// `outOfWorld`: below the world.
     OutOfWorld,
+    /// `player`: attacked by another player.
+    Player,
     /// `generic`.
     Generic,
 }
@@ -51,6 +53,7 @@ impl DamageSource {
             Self::Cactus => "cactus",
             Self::Fall => "fall",
             Self::OutOfWorld => "outOfWorld",
+            Self::Player => "player",
             Self::Generic => "generic",
         }
     }
@@ -58,7 +61,10 @@ impl DamageSource {
     /// `isUnblockable` (`setDamageBypassesArmor`).
     #[must_use]
     pub fn is_unblockable(self) -> bool {
-        !matches!(self, Self::InFire | Self::Lava | Self::Cactus)
+        !matches!(
+            self,
+            Self::InFire | Self::Lava | Self::Cactus | Self::Player
+        )
     }
 
     /// `isDamageAbsolute`.
@@ -77,6 +83,15 @@ impl DamageSource {
     #[must_use]
     pub fn is_fire(self) -> bool {
         matches!(self, Self::InFire | Self::OnFire | Self::Lava)
+    }
+
+    /// Whether `death.attack.<type>.player` exists in vanilla's `en_US.lang`.
+    #[must_use]
+    pub fn has_player_death_translation(self) -> bool {
+        matches!(
+            self,
+            Self::InFire | Self::OnFire | Self::Lava | Self::Drown | Self::Cactus
+        )
     }
 
     /// `getHungerDamage`: 0.3, none for armour-bypassing sources.
@@ -149,7 +164,7 @@ pub struct ArmorHit<'a> {
 }
 
 /// What a hit that went through did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hit {
     /// A fresh hit (not one inside the hurt-resistant time):
     /// `setEntityState(2)`, `setBeenAttacked` (not for drowning) and the
@@ -159,6 +174,8 @@ pub struct Hit {
     pub died: bool,
     /// Health was taken (`CombatTracker.func_94547_a`).
     pub took_health: bool,
+    /// The damage that reached health (`CombatEntry.field_94563_c`).
+    pub damage_taken: f32,
 }
 
 /// A player's `EntityLivingBase` health state and `FoodStats`.
@@ -282,6 +299,7 @@ impl PlayerHealth {
         if self.health <= 0.0 || amount == 0.0 {
             return None;
         }
+        let before_health = self.health;
         let (fresh, took_health) =
             if self.hurt_resistant_time as f32 > MAX_HURT_RESISTANT_TIME as f32 / 2.0 {
                 if amount <= self.last_damage {
@@ -302,6 +320,7 @@ impl PlayerHealth {
             fresh,
             died: self.health <= 0.0,
             took_health,
+            damage_taken: (before_health - self.health).max(0.0),
         })
     }
 
@@ -404,19 +423,162 @@ fn damage_armor(a: &mut ArmorHit<'_>, amount: f32) {
     }
 }
 
+/// Maximum level of enchantment `ench_id` across `armor` (`EnchantmentHelper.getMaxEnchantmentLevel`).
+#[must_use]
+pub fn max_armor_enchantment(armor: &[Option<ItemStack>; 4], ench_id: i16) -> i32 {
+    armor
+        .iter()
+        .flatten()
+        .map(|s| s.enchantment_level(ench_id))
+        .max()
+        .unwrap_or(0)
+}
+
+/// `EnchantmentProtection.getFireTimeForEntity`: reduces fire ticks by 15% per
+/// Fire Protection level (enchantment id 1).
+#[must_use]
+pub fn fire_time_for_entity(armor: &[Option<ItemStack>; 4], ticks: i32) -> i32 {
+    let level = max_armor_enchantment(armor, 1);
+    if level > 0 {
+        ticks - mc_core::math::floor_float(ticks as f32 * level as f32 * 0.15)
+    } else {
+        ticks
+    }
+}
+
+/// `EntityLivingBase.decreaseAirSupply`: Respiration (enchantment id 5)
+/// gives a `level / (level + 1)` chance per tick to keep air unchanged.
+pub fn decrease_air_supply(
+    armor: &[Option<ItemStack>; 4],
+    air: i32,
+    rand: &mut JavaRandom,
+) -> i32 {
+    let level = max_armor_enchantment(armor, 5);
+    if level > 0 && rand.next_int_bounded(level + 1) > 0 {
+        air
+    } else {
+        air - 1
+    }
+}
+
+/// `SharedMonsterAttributes.attackDamage` for a player holding `held` (base 1.0
+/// plus the held item's weapon/tool modifier).
+#[must_use]
+pub fn attack_damage(held: Option<&ItemStack>, items: &ItemRegistry) -> f32 {
+    1.0 + held.map_or(0.0, |s| items.attack_damage(s.item) as f32)
+}
+
+/// `EnchantmentHelper.getEnchantmentModifierLiving` against a player (only
+/// Sharpness, id 16, applies: `level * 1.25`).
+#[must_use]
+pub fn sharpness_bonus(held: Option<&ItemStack>) -> f32 {
+    let level = held.map_or(0, |s| s.enchantment_level(16));
+    level as f32 * 1.25
+}
+
+/// `EnchantmentHelper.getKnockbackModifier` + sprinting bonus.
+#[must_use]
+pub fn knockback_level(held: Option<&ItemStack>, sprinting: bool) -> i32 {
+    let ench = held.map_or(0, |s| s.enchantment_level(19));
+    ench + i32::from(sprinting)
+}
+
+/// `EnchantmentHelper.getFireAspectModifier` (enchantment id 20).
+#[must_use]
+pub fn fire_aspect_level(held: Option<&ItemStack>) -> i32 {
+    held.map_or(0, |s| s.enchantment_level(20))
+}
+
+/// `Item.hitEntity` durability wear (1 for `ItemSword`, 2 for `ItemTool` and
+/// other `hitEntity` overrides, 0 otherwise).
+#[must_use]
+pub fn hit_entity_wear(stack: &ItemStack, items: &ItemRegistry) -> i32 {
+    let Some(def) = items.get(i32::from(stack.item)) else {
+        return 0;
+    };
+    if def.class == "ItemSword" {
+        1
+    } else if def.overrides("hitEntity") {
+        2
+    } else {
+        0
+    }
+}
+
+/// `EntityLivingBase.knockBack` (when `fresh` is true) followed by
+/// `EntityPlayer.attackTargetEntityWithCurrentItem`'s extra knockback
+/// (`knockback_level > 0`).
+pub fn pvp_knockback(
+    mut motion: [f64; 3],
+    fresh: bool,
+    attacker_pos: (f64, f64, f64),
+    target_pos: (f64, f64, f64),
+    attacker_yaw: f32,
+    knockback: i32,
+    target_rand: &mut JavaRandom,
+) -> [f64; 3] {
+    if fresh {
+        // knockbackResistance is 0.0 for players, so nextDouble() >= 0.0 is always true.
+        let _ = target_rand.next_double();
+        let mut dx = attacker_pos.0 - target_pos.0;
+        let mut dz = attacker_pos.2 - target_pos.2;
+        if dx * dx + dz * dz < 1.0e-4 {
+            dx = 0.005;
+            dz = 0.005;
+        }
+        let dist = f64::from(mc_core::math::sqrt_double(dx * dx + dz * dz));
+        let scale = f64::from(0.4_f32);
+        motion[0] = motion[0] / 2.0 - dx / dist * scale;
+        motion[1] = (motion[1] / 2.0 + scale).min(0.400_000_005_960_464_5);
+        motion[2] = motion[2] / 2.0 - dz / dist * scale;
+    }
+    if knockback > 0 {
+        let yaw_rad = attacker_yaw * std::f32::consts::PI / 180.0;
+        motion[0] += f64::from(-mc_core::math::sin(yaw_rad) * knockback as f32 * 0.5);
+        motion[1] += 0.1;
+        motion[2] += f64::from(mc_core::math::cos(yaw_rad) * knockback as f32 * 0.5);
+    }
+    motion
+}
+
+/// Attacker details recorded on a [`CombatEntry`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CombatAttacker {
+    /// Attacker's display name.
+    pub name: String,
+    /// Custom display name (`tag.display.Name`) of the attacker's held item.
+    pub held_item_name: Option<String>,
+    /// Whether the attacker is an `EntityPlayer`.
+    pub is_player: bool,
+}
+
 /// One `CombatEntry`: a hit that took health.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CombatEntry {
     /// `damageSrc`.
     pub source: DamageSource,
+    /// `field_94563_c`: damage taken.
+    pub amount: f32,
     /// `field_94564_f`: the fall distance at the hit.
     pub fall_distance: f32,
     /// `field_94566_e`: `"ladder"`, `"vines"` or `"water"`.
     pub location: Option<&'static str>,
+    /// `damageSrc.getEntity()` when an entity caused the hit.
+    pub attacker: Option<CombatAttacker>,
 }
 
-/// `CombatTracker` for the world's damage sources (no attackers): what
-/// the death message says.
+/// Resolved death message (`CombatTracker.func_151521_b`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeathMessage {
+    /// Translation key (e.g. `"death.attack.player"`).
+    pub key: String,
+    /// Second argument (`%2$s`), when an attacker is named.
+    pub attacker: Option<String>,
+    /// Third argument (`%3$s`), when the attacker's held item has a custom name.
+    pub item: Option<String>,
+}
+
+/// `CombatTracker`: tracks recent hits and builds the death message.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CombatTracker {
     entries: Vec<CombatEntry>,
@@ -463,23 +625,125 @@ impl CombatTracker {
         best.filter(|&(_, d)| d > 5.0).map(|(e, _)| e)
     }
 
-    /// `func_151521_b`'s translation key (its one argument is the player's
-    /// name).
+    /// `func_94550_c`: the best attacker in the combat log (a player wins if
+    /// their largest hit is at least a third of the largest overall hit).
+    fn best_attacker(&self) -> Option<&CombatAttacker> {
+        let mut best_living: Option<(&CombatAttacker, f32)> = None;
+        let mut best_player: Option<(&CombatAttacker, f32)> = None;
+        for e in &self.entries {
+            let Some(a) = e.attacker.as_ref() else {
+                continue;
+            };
+            if a.is_player && best_player.is_none_or(|(_, d)| e.amount > d) {
+                best_player = Some((a, e.amount));
+            }
+            if best_living.is_none_or(|(_, d)| e.amount > d) {
+                best_living = Some((a, e.amount));
+            }
+        }
+        if let (Some((p, pd)), Some((_, ld))) = (best_player, best_living)
+            && pd >= ld / 3.0
+        {
+            return Some(p);
+        }
+        best_living.map(|(a, _)| a)
+    }
+
+    /// `func_151521_b`: full death message key and optional attacker/item args.
+    #[must_use]
+    pub fn death_message(&self) -> DeathMessage {
+        let Some(last) = self.entries.last() else {
+            return DeathMessage {
+                key: "death.attack.generic".to_owned(),
+                attacker: None,
+                item: None,
+            };
+        };
+        if let Some(cause) = self.fall_cause()
+            && last.source == DamageSource::Fall
+        {
+            if matches!(cause.source, DamageSource::Fall | DamageSource::OutOfWorld) {
+                return DeathMessage {
+                    key: format!("death.fell.accident.{}", cause.location.unwrap_or("generic")),
+                    attacker: None,
+                    item: None,
+                };
+            }
+            let last_name = last.attacker.as_ref().map(|a| a.name.as_str());
+            if let Some(a) = cause.attacker.as_ref()
+                && last_name != Some(a.name.as_str())
+            {
+                return if let Some(item) = a.held_item_name.clone() {
+                    DeathMessage {
+                        key: "death.fell.assist.item".to_owned(),
+                        attacker: Some(a.name.clone()),
+                        item: Some(item),
+                    }
+                } else {
+                    DeathMessage {
+                        key: "death.fell.assist".to_owned(),
+                        attacker: Some(a.name.clone()),
+                        item: None,
+                    }
+                };
+            }
+            if let Some(a) = last.attacker.as_ref() {
+                return if let Some(item) = a.held_item_name.clone() {
+                    DeathMessage {
+                        key: "death.fell.finish.item".to_owned(),
+                        attacker: Some(a.name.clone()),
+                        item: Some(item),
+                    }
+                } else {
+                    DeathMessage {
+                        key: "death.fell.finish".to_owned(),
+                        attacker: Some(a.name.clone()),
+                        item: None,
+                    }
+                };
+            }
+            return DeathMessage {
+                key: "death.fell.killer".to_owned(),
+                attacker: None,
+                item: None,
+            };
+        }
+        if last.source == DamageSource::Player
+            && let Some(a) = last.attacker.as_ref()
+        {
+            return if let Some(item) = a.held_item_name.clone() {
+                DeathMessage {
+                    key: "death.attack.player.item".to_owned(),
+                    attacker: Some(a.name.clone()),
+                    item: Some(item),
+                }
+            } else {
+                DeathMessage {
+                    key: "death.attack.player".to_owned(),
+                    attacker: Some(a.name.clone()),
+                    item: None,
+                }
+            };
+        }
+        if last.source.has_player_death_translation()
+            && let Some(a) = self.best_attacker()
+        {
+            return DeathMessage {
+                key: format!("death.attack.{}.player", last.source.name()),
+                attacker: Some(a.name.clone()),
+                item: None,
+            };
+        }
+        DeathMessage {
+            key: format!("death.attack.{}", last.source.name()),
+            attacker: None,
+            item: None,
+        }
+    }
+
+    /// `func_151521_b`'s translation key.
     #[must_use]
     pub fn death_message_key(&self) -> String {
-        let Some(last) = self.entries.last() else {
-            return "death.attack.generic".to_owned();
-        };
-        match self.fall_cause() {
-            Some(cause) if last.source == DamageSource::Fall => {
-                if matches!(cause.source, DamageSource::Fall | DamageSource::OutOfWorld) {
-                    format!("death.fell.accident.{}", cause.location.unwrap_or("generic"))
-                } else {
-                    // Without an attacker on either hit.
-                    "death.fell.killer".to_owned()
-                }
-            }
-            _ => format!("death.attack.{}", last.source.name()),
-        }
+        self.death_message().key
     }
 }

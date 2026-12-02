@@ -495,6 +495,8 @@ public class McWorldLightGolden {
     /** A second, survival player for digging, with an EntityPlayerMP's eye
      *  height (1.62) and yOffset (0); never added to the world. */
     static EntityPlayer miner;
+    static EntityPlayer attacker;
+    static ItemStack prevAttackerHeld;
 
     /** The miner stands at (x, y, z) in sixteenths, on the ground or not. */
     static void minerAt(int x16, int y16, int z16, boolean ground) {
@@ -637,6 +639,120 @@ public class McWorldLightGolden {
         op("food_ticks", n);
         for (int i = 0; i < n; i++) miner.getFoodStats().onUpdate(miner);
         healthState("food_state", 0);
+    }
+
+    static int getFire(net.minecraft.entity.Entity e) throws Exception {
+        Field f = net.minecraft.entity.Entity.class.getDeclaredField("fire");
+        f.setAccessible(true);
+        return f.getInt(e);
+    }
+
+    static void setFireField(net.minecraft.entity.Entity e, int v) throws Exception {
+        Field f = net.minecraft.entity.Entity.class.getDeclaredField("fire");
+        f.setAccessible(true);
+        f.setInt(e, v);
+    }
+
+    static void setInWater(net.minecraft.entity.Entity e, boolean v) throws Exception {
+        Field f = net.minecraft.entity.Entity.class.getDeclaredField("inWater");
+        f.setAccessible(true);
+        f.setBoolean(e, v);
+    }
+
+    static void envReset(int fire, int air, float fallDist, int seed) throws Exception {
+        op("env_reset", fire, air, bits(fallDist), seed);
+        setFireField(miner, fire);
+        miner.setAir(air);
+        miner.fallDistance = fallDist;
+        miner.getRNG().setSeed(seed);
+    }
+
+    static void envTicks(int n) throws Exception {
+        op("env_ticks", n);
+        for (int i = 0; i < n; i++) {
+            miner.moveEntity(0.0, 0.0, 0.0);
+            miner.onEntityUpdate();
+        }
+        op("env_state", bits(miner.getHealth()), miner.hurtResistantTime, getFire(miner),
+            miner.getAir(), miner.isBurning() ? 1 : 0, miner.isInWater() ? 1 : 0, bits(miner.fallDistance));
+    }
+
+    static void attackerAt(int x16, int y16, int z16, float yaw, boolean ground, float fallDist, boolean sprinting) {
+        op("attacker", x16, y16, z16, bits(yaw), ground ? 1 : 0, bits(fallDist), sprinting ? 1 : 0);
+        attacker.yOffset = 0.0F;
+        attacker.setPosition(x16 / 16.0, y16 / 16.0, z16 / 16.0);
+        attacker.rotationYaw = yaw;
+        attacker.onGround = ground;
+        attacker.fallDistance = fallDist;
+        attacker.setSprinting(sprinting);
+    }
+
+    static void attackerHold(int item, int damage, int e1, int l1, int e2, int l2, int named) {
+        op("attacker_hold", item, damage, e1, l1, e2, l2, named);
+        if (prevAttackerHeld != null) {
+            attacker.getAttributeMap().removeAttributeModifiers(prevAttackerHeld.getAttributeModifiers());
+        }
+        ItemStack s = null;
+        if (item != 0) {
+            s = new ItemStack(Item.getItemById(item), 1, damage);
+            if (e1 != 0) s.addEnchantment(net.minecraft.enchantment.Enchantment.enchantmentsList[e1], l1);
+            if (e2 != 0) s.addEnchantment(net.minecraft.enchantment.Enchantment.enchantmentsList[e2], l2);
+            if (named != 0) s.setStackDisplayName("Excalibur");
+            attacker.getAttributeMap().applyAttributeModifiers(s.getAttributeModifiers());
+        }
+        prevAttackerHeld = s;
+        attacker.inventory.currentItem = 0;
+        attacker.inventory.mainInventory[0] = s;
+    }
+
+    static long fnv64(String s) {
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i < s.length(); i++) {
+            h ^= s.charAt(i) & 0xff;
+            h *= 0x100000001b3L;
+        }
+        return h;
+    }
+
+    static String lastDeathSig = "";
+
+    static void emitDeath() {
+        long dh = fnv64(lastDeathSig);
+        op("pvp_death", (int) dh, (int) (dh >>> 32));
+    }
+
+    static void recordDeath(net.minecraft.entity.player.EntityPlayer p) {
+        net.minecraft.util.ChatComponentTranslation death =
+            (net.minecraft.util.ChatComponentTranslation) p.getCombatTracker().func_151521_b();
+        StringBuilder sig = new StringBuilder(death.getKey());
+        for (Object arg : death.getFormatArgs()) {
+            sig.append('|').append(arg instanceof IChatComponent ? ((IChatComponent) arg).getUnformattedText() : String.valueOf(arg));
+        }
+        lastDeathSig = sig.toString();
+    }
+
+    static void pvpHit(boolean creativeTarget) throws Exception {
+        op("pvp_hit", creativeTarget ? 1 : 0);
+        miner.capabilities.disableDamage = creativeTarget;
+        miner.motionX = 0.0;
+        miner.motionY = 0.0;
+        miner.motionZ = 0.0;
+        foodField("foodExhaustionLevel").setFloat(attacker.getFoodStats(), 0.0F);
+        attacker.attackTargetEntityWithCurrentItem(miner);
+        miner.capabilities.disableDamage = false;
+        ItemStack held = attacker.getCurrentEquippedItem();
+        op("pvp_state", bits(miner.getHealth()), miner.hurtResistantTime, getFire(miner),
+            bits(foodField("foodExhaustionLevel").getFloat(attacker.getFoodStats())),
+            held == null ? -1 : held.getMetadata(),
+            attacker.isSprinting() ? 1 : 0);
+        if (miner.getHealth() > 0.0F) {
+            long mx = Double.doubleToRawLongBits(miner.motionX);
+            long my = Double.doubleToRawLongBits(miner.motionY);
+            long mz = Double.doubleToRawLongBits(miner.motionZ);
+            op("pvp_motion", (int) mx, (int) (mx >>> 32), (int) my, (int) (my >>> 32), (int) mz, (int) (mz >>> 32));
+        } else {
+            emitDeath();
+        }
     }
 
     static void seed(long s) {
@@ -815,6 +931,16 @@ public class McWorldLightGolden {
         // Far away and not spawned in the world: never in the way.
         player.setLocationAndAngles(1000.5, 100.0, 1000.5, 0.0F, 0.0F);
         miner = new EntityPlayer(world, new com.mojang.authlib.GameProfile(UUID.fromString("853c80ef-3c37-49fd-aa49-938b674adae6"), "jeb_")) {
+            public void addChatMessage(IChatComponent message) {}
+            public boolean canCommandSenderUseCommand(int level, String command) { return false; }
+            public ChunkCoordinates getCommandSenderPosition() { return new ChunkCoordinates(0, 0, 0); }
+            public float getEyeHeight() { return 1.62F; }
+            public void onDeath(net.minecraft.util.DamageSource s) {
+                recordDeath(this);
+                super.onDeath(s);
+            }
+        };
+        attacker = new EntityPlayer(world, new com.mojang.authlib.GameProfile(UUID.fromString("069a79f4-44e9-4726-a5be-fca90e38aaf5"), "Steve")) {
             public void addChatMessage(IChatComponent message) {}
             public boolean canCommandSenderUseCommand(int level, String command) { return false; }
             public ChunkCoordinates getCommandSenderPosition() { return new ChunkCoordinates(0, 0, 0); }
@@ -2219,6 +2345,122 @@ public class McWorldLightGolden {
         StringBuilder fhex = new StringBuilder();
         for (byte b : fnbtBytes.toByteArray()) fhex.append(String.format("%02x", b & 0xff));
         furnaceNbtHex = fhex.toString();
+
+        // Environment damage (fire, lava, inWall, drowning + respiration, cactus) and PvP.
+        world.getGameRules().setOrCreateGameRule("keepInventory", "true");
+        fill(1, 49, 1, 14, 56, 14, 0, 0);
+        fill(1, 49, 1, 14, 49, 14, 1, 0);
+        for (int s = 0; s < 4; s++) armor(s, 0, 0, -1, 0);
+        // Fire block at (4, 50, 4): 25 ticks -> inFire 1, then fire reaches 0 -> setFire(8) -> 160 ticks, onFire at 160, 140.
+        setBlock(4, 50, 4, 51, 0);
+        minerAt(4 * 16 + 8, 50 * 16, 4 * 16 + 8, true);
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 11);
+        envReset(-20, 300, 0.0F, 11);
+        envTicks(1);
+        envTicks(19);
+        envTicks(1);
+        envTicks(21);
+        // Fire Protection IV reduces setFire(8) from 160 to 64.
+        armor(2, 311, 0, 1, 4);
+        minerAt(4 * 16 + 8, 50 * 16, 4 * 16 + 8, true);
+        envReset(-1, 300, 0.0F, 11);
+        envTicks(1);
+        armor(2, 0, 0, -1, 0);
+        // Water at (6, 50, 4) extinguishes fire.
+        setBlock(6, 50, 4, 9, 0);
+        minerAt(6 * 16 + 8, 50 * 16, 4 * 16 + 8, true);
+        envTicks(1);
+        // Lava at (8, 50, 4): lava 4, 15s fire (300), fallDistance *= 0.5.
+        setBlock(8, 50, 4, 11, 0);
+        minerAt(8 * 16 + 8, 50 * 16, 4 * 16 + 8, false);
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 12);
+        envReset(-20, 300, 6.0F, 12);
+        envTicks(1);
+        // InWall: stone at (10, 51, 4).
+        setBlock(10, 51, 4, 1, 0);
+        minerAt(10 * 16 + 8, 50 * 16, 4 * 16 + 8, true);
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 13);
+        envReset(-20, 300, 0.0F, 13);
+        envTicks(1);
+        // Drowning: 2-high water at (6, 50..51, 6), 320 ticks -> air -20 -> 0 + drown 2, then Respiration III.
+        setBlock(6, 50, 6, 9, 0);
+        setBlock(6, 51, 6, 9, 0);
+        minerAt(6 * 16 + 8, 50 * 16, 6 * 16 + 8, true);
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 14);
+        envReset(-20, 300, 0.0F, 14);
+        envTicks(320);
+        envTicks(1);
+        armor(3, 310, 0, 5, 3);
+        envReset(-20, 300, 0.0F, 15);
+        envTicks(40);
+        armor(3, 0, 0, -1, 0);
+        // Air refills out of water.
+        minerAt(2 * 16 + 8, 50 * 16, 2 * 16 + 8, true);
+        envTicks(1);
+        // Cactus at (12, 50, 4).
+        setBlock(12, 49, 4, 12, 0);
+        setBlock(12, 50, 4, 81, 0);
+        minerAt(12 * 16 + 8, 50 * 16, 4 * 16 + 8, true);
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 16);
+        envReset(-20, 300, 0.0F, 16);
+        envTicks(1);
+
+        // PvP: attacker hits miner.
+        minerAt(2 * 16 + 8, 50 * 16, 2 * 16 + 8, true);
+        envReset(-20, 300, 0.0F, 20);
+        // 1. Bare fist, no sprint.
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 20);
+        attackerAt(2 * 16, 50 * 16, 2 * 16, 45.0F, true, 0.0F, false);
+        attackerHold(0, 0, 0, 0, 0, 0, 0);
+        pvpHit(false);
+        // 2. Diamond sword (+7) + Sharpness II (+2.5) + crit (1.5x base) + Knockback I + sprinting + Fire Aspect II.
+        resist(20);
+        attackerAt(2 * 16, 50 * 16 + 4, 2 * 16, 90.0F, false, 1.5F, true);
+        attackerHold(276, 0, 16, 2, 19, 1, 0);
+        pvpHit(false);
+        // 3. Fire Aspect extinguish on creative target.
+        resist(20);
+        envReset(-20, 300, 0.0F, 21);
+        attackerHold(276, 0, 20, 2, 0, 0, 0);
+        pvpHit(true);
+        // 4. Fire Aspect on survival target -> setFire(8) = 160 ticks, plus sword wear 1.
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 21);
+        pvpHit(false);
+        // 4b. Named sword kill -> death.attack.player.item.
+        resist(20);
+        attackerHold(276, 0, 16, 5, 0, 0, 1);
+        pvpHit(false);
+        // 5. Pickaxe wear = 2, then a deadly fall: the lethal fall's own
+        //    record clears the log first (the player is no longer alive),
+        //    so vanilla says death.fell.accident.generic, never .assist.
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 22);
+        envReset(-20, 300, 0.0F, 22);
+        attackerHold(278, 0, 0, 0, 0, 0, 0);
+        pvpHit(false);
+        resist(20);
+        envReset(-20, 300, 6.0F, 22);
+        hurt(7, 20.0F);
+        emitDeath();
+        // A fall over five blocks that does not kill, then a player's hit
+        // that does not kill either (no death message).
+        miner.setHealth(0.0F);
+        miner.getCombatTracker().func_94549_h();
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 23);
+        envReset(-20, 300, 6.0F, 23);
+        hurt(7, 10.0F);
+        resist(20);
+        attackerHold(0, 0, 0, 0, 0, 0, 0);
+        pvpHit(false);
+        // A player's hit that does not kill, then a deadly fall from over
+        // five blocks: again an accident (see above).
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 24);
+        envReset(-20, 300, 0.0F, 24);
+        attackerHold(268, 0, 0, 0, 0, 0, 0);
+        pvpHit(false);
+        resist(20);
+        envReset(-20, 300, 7.0F, 24);
+        hurt(7, 30.0F);
+        emitDeath();
 
         StringBuilder out = new StringBuilder();
         out.append("// Generated by tools/golden-java/McWorldLightGolden.java from the vanilla 1.7.10\n");
