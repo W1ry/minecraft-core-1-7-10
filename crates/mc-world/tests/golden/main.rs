@@ -1032,6 +1032,28 @@ fn lighting_matches_vanilla() {
                 });
                 assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
             }
+            "activate_holding" => {
+                let id = light.block_id(a[0], a[1], a[2]);
+                let mut held = Some(ItemStack::new(a[3] as u16, a[5], a[4]));
+                let used = blocks.behavior(id).cloned().is_some_and(|b| {
+                    b.on_block_activated_holding(
+                        &mut light,
+                        a[0],
+                        a[1],
+                        a[2],
+                        player_look,
+                        &mut held,
+                        a[6] == 1,
+                    )
+                });
+                let after = held.map_or((-1, 0), |s| (i32::from(s.item), s.size));
+                assert_eq!((used, after), (a[7] == 1, (a[8], a[9])), "step {step}: {name} {a:?}");
+            }
+            "pot" => {
+                let tile = light.flower_pot_tile_at(a[0], a[1], a[2]);
+                let got = tile.map_or((-2, 0), |t| (t.item.map_or(-1, i32::from), t.data));
+                assert_eq!(got, (a[3], a[4]), "step {step}: {name} {a:?}");
+            }
             "click_block" => {
                 let id = light.block_id(a[0], a[1], a[2]);
                 if let Some(b) = blocks.behavior(id).cloned() {
@@ -1484,6 +1506,23 @@ fn daylight_detector_nbt_round_trip_matches_vanilla() {
         mc_world::tile::DaylightDetectorTile::from_nbt(&vanilla_tag).expect("dl nbt");
     assert_eq!((x, y, z), (7, 70, 11));
     assert_eq!(tile.to_nbt(x, y, z), vanilla_tag);
+}
+
+#[test]
+fn flower_pot_nbt_round_trip_matches_vanilla() {
+    let items = mc_world::item::ItemRegistry::vanilla();
+    for (hex, want) in vectors::FLOWER_POT_NBT_HEX.iter().zip([(Some(38), 5), (None, 0)]) {
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let vanilla_tag = mc_core::nbt::read(bytes.as_slice()).unwrap();
+        let ((x, y, z), tile) =
+            mc_world::tile::FlowerPotTile::from_nbt(&vanilla_tag, &items).expect("pot nbt");
+        assert_eq!((x, y, z), (-9, 66, 30));
+        assert_eq!((tile.item, tile.data), want);
+        assert_eq!(tile.to_nbt(x, y, z), vanilla_tag);
+    }
 }
 
 #[test]

@@ -1811,6 +1811,83 @@ async fn a_sunflower_is_placed_and_broken_by_its_top() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The next `S35` of a filled pot at a position: its action and the item
+/// and data in the pot.
+async fn pot_update_at(c: &mut Client, at: (i32, i32, i32)) -> (u8, i32, i32) {
+    next_matching(c, |p| match p {
+        PlayClientbound::UpdateTileEntity(t) if (t.x, i32::from(t.y), t.z) == at => {
+            // (the empty pot's own S35 comes first, with the placement)
+            let nbt = t.nbt.as_ref().filter(|n| n.get_int("Item") != 0)?;
+            Some((t.action, nbt.get_int("Item"), nbt.get_int("Data")))
+        }
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flower_pot_is_filled_seen_and_kept_across_restart() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-pot-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let pot = (ground.0, 4, ground.2);
+    let place = |item_id: i16, damage: i16, at: (i32, i32, i32)| {
+        let stack = ItemStackWire {
+            item_id,
+            count: 1,
+            damage,
+            tag: None,
+        };
+        (
+            serverbound::CreativeInventoryAction {
+                slot: 36,
+                stack: Some(stack.clone()),
+            },
+            serverbound::PlayerBlockPlacement {
+                x: at.0,
+                y: at.1 as u8,
+                z: at.2,
+                direction: 1,
+                stack: Some(stack),
+                facing_x: 0.5,
+                facing_y: 1.0,
+                facing_z: 0.5,
+            },
+        )
+    };
+    let (give, click) = place(390, 0, ground);
+    steve.play(give).await;
+    steve.play(click).await;
+    let placed = block_change_at(&mut steve, pot).await;
+    assert_eq!(placed.block_id, 140);
+    // A red tulip (red_flower 4) clicked into the pot: the pot's metadata
+    // becomes 4 and its tile entity goes out as S35 action 5.
+    let (give, click) = place(38, 4, pot);
+    steve.play(give).await;
+    steve.play(click).await;
+    assert_eq!(pot_update_at(&mut steve, pot).await, (5, 38, 4));
+    drop(steve);
+    server.stop().await;
+
+    // After a restart the pot keeps its plant, and a player gets it with
+    // the chunk.
+    let server = start_server_in(dir.clone()).await;
+    let mut alex = Client::login(addr_of(&server), "Alex").await;
+    assert_eq!(pot_update_at(&mut alex, pot).await, (5, 38, 4));
+    drop(alex);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;

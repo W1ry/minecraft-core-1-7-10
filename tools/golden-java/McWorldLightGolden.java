@@ -390,6 +390,34 @@ public class McWorldLightGolden {
         op("activate", x, y, z, r ? 1 : 0);
     }
 
+    /** Block.onBlockActivated by the player holding a stack of (item,
+     *  damage, size), in creative mode or not: whether it was used and the
+     *  held stack after (item -1 when none is left). */
+    static void activateHolding(int x, int y, int z, int item, int damage, int size, boolean creative) {
+        player.capabilities.isCreativeMode = creative;
+        player.inventory.currentItem = 0;
+        player.inventory.mainInventory[0] = new ItemStack(Item.getItemById(item), size, damage);
+        boolean r = world.getBlock(x, y, z).onBlockActivated(world, x, y, z, player, 1, 0.5F, 0.5F, 0.5F);
+        ItemStack after = player.inventory.getCurrentItem();
+        op("activate_holding", x, y, z, item, damage, size, creative ? 1 : 0, r ? 1 : 0,
+            after == null ? -1 : Item.getIdFromItem(after.getItem()), after == null ? 0 : after.stackSize);
+        player.inventory.mainInventory[0] = null;
+        player.capabilities.isCreativeMode = false;
+    }
+
+    /** The flower pot tile entity's item id (-1 for none) and data, or -2
+     *  when there is no flower pot tile entity. */
+    static void pot(int x, int y, int z) {
+        net.minecraft.tileentity.TileEntity t = world.getTileEntity(x, y, z);
+        if (t instanceof net.minecraft.tileentity.TileEntityFlowerPot) {
+            net.minecraft.tileentity.TileEntityFlowerPot f = (net.minecraft.tileentity.TileEntityFlowerPot) t;
+            op("pot", x, y, z, f.getFlowerPotItem() == null ? -1 : Item.getIdFromItem(f.getFlowerPotItem()),
+                f.getFlowerPotData());
+        } else {
+            op("pot", x, y, z, -2, 0);
+        }
+    }
+
     /** Block.onBlockClicked by the player. */
     static void clickBlock(int x, int y, int z) {
         world.getBlock(x, y, z).onBlockClicked(world, x, y, z, player);
@@ -967,8 +995,13 @@ public class McWorldLightGolden {
             public float getEyeHeight() { return 1.62F; }
         };
         for (int cx = -2; cx <= 2; cx++)
-            for (int cz = -2; cz <= 2; cz++)
-                world.provider().chunks.put(Provider.key(cx, cz), new Chunk(world, cx, cz));
+            for (int cz = -2; cz <= 2; cz++) {
+                // Loaded like a server's chunks: removeTileEntity only acts
+                // on loaded chunks.
+                Chunk c = new Chunk(world, cx, cz);
+                c.isChunkLoaded = true;
+                world.provider().chunks.put(Provider.key(cx, cz), c);
+            }
 
         // Superflat-like ground.
         fill(-32, 0, -32, 47, 0, 47, 7, 0);
@@ -2867,6 +2900,58 @@ public class McWorldLightGolden {
         snapshot();
         fill(1, 70, 1, 14, 76, 14, 0, 0);
 
+        // Flower pots: placed (only on solid tops), filled by right-clicks
+        // with each kind of plant (and refusing the others, a second plant,
+        // non-block items), set with each metadata, broken in survival and
+        // creative, and dropping when the block below goes.
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        fill(1, 70, 1, 14, 70, 14, 1, 0);
+        use(390, 0, 2, 70, 2, 1, 8, 16, 8, 0.0F);
+        fill(4, 71, 2, 4, 71, 2, 20, 0);
+        use(390, 0, 4, 71, 2, 1, 8, 16, 8, 0.0F);
+        fill(6, 71, 2, 6, 71, 2, 44, 8);
+        use(390, 0, 6, 71, 2, 1, 8, 16, 8, 0.0F);
+        pot(2, 71, 2);
+        pot(4, 72, 2);
+        pot(6, 72, 2);
+        int[][] plants = {
+            {38, 5, 3, 0}, {6, 3, 2, 0}, {31, 2, 1, 0}, {31, 1, 4, 0}, {81, 0, 1, 0}, {1, 0, 5, 0},
+            {295, 0, 5, 0}, {37, 0, 3, 1}, {175, 1, 1, 0}, {39, 0, 1, 0}, {40, 0, 1, 0}, {32, 0, 1, 0},
+        };
+        for (int i = 0; i < plants.length; i++) {
+            use(390, 0, 1 + i, 70, 4, 1, 8, 16, 8, 0.0F);
+            activateHolding(1 + i, 71, 4, plants[i][0], plants[i][1], plants[i][2], plants[i][3] == 1);
+            pot(1 + i, 71, 4);
+        }
+        activateHolding(1, 71, 4, 37, 0, 1, false);
+        activateHolding(1, 71, 4, 38, 2, 1, false);
+        pot(1, 71, 4);
+        snapshot();
+        for (int m = 0; m < 16; m++) {
+            setBlock(m < 14 ? 1 + m : m - 13, 71, m < 14 ? 7 : 9, 140, m);
+            pot(m < 14 ? 1 + m : m - 13, 71, m < 14 ? 7 : 9);
+        }
+        snapshot();
+        // Breaking: survival removeBlock drops the plant, creative does
+        // not, a full survival harvest gives the pot too, and a pot whose
+        // ground goes drops both.
+        harvest(1, 71, 4, false);
+        harvest(2, 71, 4, true);
+        hold(0, 0, 0, 0, 0, 0, 0, 3);
+        minerAt(8 * 16, 71 * 16, 10 * 16, true);
+        playerHarvest(3, 71, 4);
+        playerHarvest(4, 71, 4);
+        setBlock(5, 70, 4, 0, 0);
+        setBlock(6, 70, 4, 20, 0);
+        // A pot replaced by a pot: breakBlock drops the old plant.
+        setBlock(2, 71, 7, 140, 9);
+        pot(2, 71, 7);
+        ticks(2);
+        snapshot();
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        ticks(2);
+        snapshot();
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;
@@ -2900,6 +2985,21 @@ public class McWorldLightGolden {
         for (byte b : nnbtBytes.toByteArray()) nhex.append(String.format("%02x", b & 0xff));
         String noteNbtHex = nhex.toString();
 
+        String[] potNbtHex = new String[2];
+        for (int i = 0; i < 2; i++) {
+            net.minecraft.tileentity.TileEntityFlowerPot nbtPot = i == 0
+                ? new net.minecraft.tileentity.TileEntityFlowerPot(Item.getItemFromBlock(net.minecraft.init.Blocks.red_flower), 5)
+                : new net.minecraft.tileentity.TileEntityFlowerPot(null, 0);
+            nbtPot.xCoord = -9; nbtPot.yCoord = 66; nbtPot.zCoord = 30;
+            NBTTagCompound ptag = new NBTTagCompound();
+            nbtPot.writeToNBT(ptag);
+            ByteArrayOutputStream pnbtBytes = new ByteArrayOutputStream();
+            CompressedStreamTools.write(ptag, new DataOutputStream(pnbtBytes));
+            StringBuilder phex = new StringBuilder();
+            for (byte b : pnbtBytes.toByteArray()) phex.append(String.format("%02x", b & 0xff));
+            potNbtHex[i] = phex.toString();
+        }
+
         StringBuilder out = new StringBuilder();
         out.append("// Generated by tools/golden-java/McWorldLightGolden.java from the vanilla 1.7.10\n");
         out.append("// World/Chunk lighting code. Do not edit.\n\n");
@@ -2917,6 +3017,8 @@ public class McWorldLightGolden {
         out.append("pub const DAYLIGHT_NBT_HEX: &str = \"").append(daylightNbtHex).append("\";\n");
         out.append("/// Vanilla-written `TileEntityNote` NBT (uncompressed).\n");
         out.append("pub const NOTE_NBT_HEX: &str = \"").append(noteNbtHex).append("\";\n");
+        out.append("/// Vanilla-written `TileEntityFlowerPot` NBT (uncompressed): a red flower 5, then an empty pot.\n");
+        out.append("pub const FLOWER_POT_NBT_HEX: [&str; 2] = [\"").append(potNbtHex[0]).append("\", \"").append(potNbtHex[1]).append("\"];\n");
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
         System.out.println("wrote " + args[0] + " (" + snapshotCount + " snapshots)");
     }

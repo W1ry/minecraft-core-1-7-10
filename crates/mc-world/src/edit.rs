@@ -522,6 +522,26 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn remove_note_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::NoteTile> {
         Lighting::remove_note_tile(self, x, y, z)
     }
+    fn flower_pot_tile(&self, x: i32, y: i32, z: i32) -> Option<crate::tile::FlowerPotTile> {
+        self.flower_pot_tile_at(x, y, z).copied()
+    }
+    fn set_flower_pot_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::FlowerPotTile) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        self.store_flower_pot_tile(x, y, z, tile);
+    }
+    fn remove_flower_pot_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::FlowerPotTile> {
+        Lighting::remove_flower_pot_tile(self, x, y, z)
+    }
+    fn mark_block_for_update(&mut self, x: i32, y: i32, z: i32) {
+        self.marks.push((x, y, z));
+    }
     fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32) {
         self.block_events.push(crate::tile::BlockEvent {
             pos: (x, y, z),

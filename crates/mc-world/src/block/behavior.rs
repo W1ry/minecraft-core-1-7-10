@@ -188,6 +188,31 @@ pub trait BlockWorld {
         let _ = (x, y, z);
         None
     }
+    /// The `TileEntityFlowerPot` at a position.
+    fn flower_pot_tile(&self, x: i32, y: i32, z: i32) -> Option<crate::tile::FlowerPotTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of a flower pot tile entity (also replaces the one
+    /// there).
+    fn set_flower_pot_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::FlowerPotTile) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of a flower pot tile entity.
+    fn remove_flower_pot_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::FlowerPotTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `markBlockForUpdate(x, y, z)`: the block (and its tile entity's
+    /// description) goes to the players again.
+    fn mark_block_for_update(&mut self, x: i32, y: i32, z: i32) {
+        let _ = (x, y, z);
+    }
     /// `addBlockEvent(x, y, z, block, id, param)`.
     fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32);
     /// `EntityPlayer.displayGUIWorkbench(x, y, z)`.
@@ -587,6 +612,24 @@ pub trait BlockBehavior: Send + Sync + Debug {
     ) -> bool {
         let _ = player;
         self.on_block_activated(w, x, y, z)
+    }
+
+    /// `onBlockActivated` by a player holding `held` (the player's current
+    /// stack, which the block may use up: `None` once gone), in creative
+    /// mode or not. By default [`Self::on_block_activated_by`].
+    #[allow(clippy::too_many_arguments)]
+    fn on_block_activated_holding(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        player: Placer,
+        held: &mut Option<crate::item::ItemStack>,
+        creative: bool,
+    ) -> bool {
+        let _ = (held, creative);
+        self.on_block_activated_by(w, x, y, z, player)
     }
 
     /// `onBlockHarvested(metadata, player)` before a player removes it.
@@ -5904,6 +5947,195 @@ impl BlockBehavior for PistonMoving {
     }
 }
 
+/// `BlockFlowerPot` + `TileEntityFlowerPot`: on a solid top surface; a
+/// plant clicked into it stays in the tile entity (metadata = the plant's
+/// data value) and drops when the pot breaks.
+#[derive(Debug)]
+struct FlowerPot {
+    id: u16,
+}
+
+impl FlowerPot {
+    /// `createNewTileEntity(meta)`: the plant a pot placed with this
+    /// metadata holds (`(block, data)`; none for other values).
+    fn contents(meta: u8) -> Option<(&'static str, i32)> {
+        Some(match meta {
+            1 => ("red_flower", 0),
+            2 => ("yellow_flower", 0),
+            3..=6 => ("sapling", i32::from(meta) - 3),
+            7 => ("red_mushroom", 0),
+            8 => ("brown_mushroom", 0),
+            9 => ("cactus", 0),
+            10 => ("deadbush", 0),
+            11 => ("tallgrass", 2),
+            12 => ("sapling", 4),
+            13 => ("sapling", 5),
+            _ => return None,
+        })
+    }
+
+    /// `func_149928_a`: the plants a pot takes (any flower or sapling,
+    /// cactus, mushrooms, dead bushes, and ferns: tall grass 2).
+    fn takes(name: &str, data: i32) -> bool {
+        matches!(
+            name,
+            "yellow_flower"
+                | "red_flower"
+                | "cactus"
+                | "brown_mushroom"
+                | "red_mushroom"
+                | "sapling"
+                | "deadbush"
+        ) || (name == "tallgrass" && data == 2)
+    }
+}
+
+impl BlockBehavior for FlowerPot {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "getItemDropped"
+                | "canPlaceBlockAt"
+                | "onBlockActivated"
+                | "onBlockEventReceived"
+                | "onBlockHarvested"
+                | "getItem"
+                | "getDamageValue"
+                | "createNewTileEntity"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        default_can_place(w, x, y, z) && has_solid_top_surface(w, x, y - 1, z)
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // Chunk.func_150807_a: the tile entity from createNewTileEntity.
+        let (item, data) = match Self::contents(w.metadata(x, y, z)) {
+            Some((name, data)) => (
+                w.blocks()
+                    .id_from_name(name)
+                    .and_then(|b| item_from_block(w.blocks(), b)),
+                data,
+            ),
+            None => (None, 0),
+        };
+        w.set_flower_pot_tile(x, y, z, crate::tile::FlowerPotTile::new(item, data));
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if !has_solid_top_surface(w, x, y - 1, z) {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        if let Some(tile) = w.flower_pot_tile(x, y, z)
+            && let Some(item) = tile.item
+        {
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(item, 1, tile.data));
+        }
+        w.remove_flower_pot_tile(x, y, z);
+    }
+
+    fn on_block_harvested(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _metadata: u8,
+        creative: bool,
+    ) {
+        // A creative player empties the pot first: nothing drops.
+        if creative && let Some(mut tile) = w.flower_pot_tile(x, y, z) {
+            tile.item = None;
+            tile.data = 0;
+            w.set_flower_pot_tile(x, y, z, tile);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        w.items().and_then(|items| items.id_of("flower_pot"))
+    }
+
+    fn on_block_activated(&self, _w: &mut dyn BlockWorld, _x: i32, _y: i32, _z: i32) -> bool {
+        false
+    }
+
+    fn on_block_activated_holding(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _player: Placer,
+        held: &mut Option<crate::item::ItemStack>,
+        creative: bool,
+    ) -> bool {
+        let Some(stack) = held.as_mut() else {
+            return false;
+        };
+        // An ItemBlock: its block, and the stack's metadata.
+        let Some(block) = w
+            .items()
+            .and_then(|items| items.get(i32::from(stack.item)))
+            .and_then(|i| i.block)
+        else {
+            return false;
+        };
+        let Some(mut tile) = w.flower_pot_tile(x, y, z) else {
+            return false;
+        };
+        if tile.item.is_some() {
+            return false;
+        }
+        let data = stack.damage();
+        let takes = w
+            .blocks()
+            .def(block)
+            .is_some_and(|d| Self::takes(d.info.name.trim_start_matches("minecraft:"), data));
+        if !takes {
+            return false;
+        }
+        tile.item = Some(stack.item);
+        tile.data = data;
+        w.set_flower_pot_tile(x, y, z, tile);
+        if !w.set_metadata_with_notify(x, y, z, data, 2) {
+            w.mark_block_for_update(x, y, z);
+        }
+        if !creative {
+            stack.size -= 1;
+            if stack.size <= 0 {
+                *held = None;
+            }
+        }
+        true
+    }
+}
+
 /// `BlockDoublePlant`: a two-block plant (metadata `& 7` the type in the
 /// lower half, `8` the upper half) on grass, dirt or farmland. Types 2
 /// (tall grass) and 3 (large fern) drop only to shears, as two of their
@@ -8227,6 +8459,7 @@ pub(crate) fn vanilla_behavior(
         "BlockCarpet" => Arc::new(Carpet { id }),
         "BlockCocoa" => Arc::new(Cocoa { id }),
         "BlockDoublePlant" => Arc::new(DoublePlant { id }),
+        "BlockFlowerPot" => Arc::new(FlowerPot { id }),
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),
         }),

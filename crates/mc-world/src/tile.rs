@@ -554,6 +554,59 @@ impl NoteTile {
     }
 }
 
+/// `TileEntityFlowerPot`: the item in the pot (`None` when empty) and its
+/// data value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowerPotTile {
+    /// Identity in the chunk.
+    pub serial: u64,
+    /// `flowerPotItem` (an item id; `None` is a null item).
+    pub item: Option<u16>,
+    /// `flowerPotData`.
+    pub data: i32,
+}
+
+impl FlowerPotTile {
+    /// `new TileEntityFlowerPot(item, data)`.
+    #[must_use]
+    pub fn new(item: Option<u16>, data: i32) -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            item,
+            data,
+        }
+    }
+
+    /// `writeToNBT`: `id = "FlowerPot"`, `x`, `y`, `z`, `Item` (`0` for no
+    /// item: `getIdFromItem(null)`), `Data`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "FlowerPot");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        c.set_int("Item", self.item.map_or(0, i32::from));
+        c.set_int("Data", self.data);
+        c
+    }
+
+    /// `readFromNBT` of a `FlowerPot` tile entity: an unknown item id reads
+    /// as no item (`getItemById`).
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound, items: &ItemRegistry) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "FlowerPot" {
+            return None;
+        }
+        let id = c.get_int("Item");
+        let item = u16::try_from(id).ok().filter(|_| items.get(id).is_some());
+        Some((
+            (c.get_int("x"), c.get_int("y"), c.get_int("z")),
+            Self::new(item, c.get_int("Data")),
+        ))
+    }
+}
+
 /// The key of a block inside its chunk.
 #[must_use]
 pub fn local_key(x: i32, y: i32, z: i32) -> u16 {
@@ -1278,6 +1331,36 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
         c.modified = true;
         c.daylight_detectors.remove(&local_key(x, y, z))
+    }
+
+    /// The flower pot tile entity at a position.
+    #[must_use]
+    pub fn flower_pot_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&FlowerPotTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .flower_pots
+            .get(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_flower_pot_tile(&mut self, x: i32, y: i32, z: i32, t: FlowerPotTile) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.flower_pots.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_flower_pot_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<FlowerPotTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.flower_pots.remove(&local_key(x, y, z))
     }
 
     pub(crate) fn store_note_tile(&mut self, x: i32, y: i32, z: i32, t: NoteTile) {

@@ -644,6 +644,9 @@ impl Player {
             let pos = self.chunk_queue[i];
             if let Some(payload) = world.payload(pos) {
                 self.connection.send(payload.packet(pos));
+                for d in world.chunk_tile_descriptions(pos) {
+                    self.connection.send(d);
+                }
                 self.chunk_queue.remove(i);
                 sent.push(pos);
             } else {

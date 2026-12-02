@@ -23,7 +23,9 @@ use std::sync::{Arc, mpsc};
 use bytes::Bytes;
 use mc_core::JavaRandom;
 use mc_protocol::chunk::{BIOMES_LEN, SECTIONS, SectionView, compress, extract_chunk};
-use mc_protocol::packets::play::clientbound::{BlockChange, ChunkData, MultiBlockChange};
+use mc_protocol::packets::play::clientbound::{
+    BlockChange, ChunkData, MultiBlockChange, UpdateTileEntity,
+};
 use mc_world::edit::{TickRun, WorldSound};
 use mc_world::entity::falling::{self as entity_falling, EntityFallingBlock};
 use mc_world::entity::item::{self as entity_item, EntityItem};
@@ -1056,9 +1058,56 @@ impl World {
         }
     }
 
-    /// `PlayerManager.updatePlayerInstances`: the packet per flagged chunk,
-    /// built from the current world state.
-    pub fn take_block_updates(&mut self) -> Vec<(ChunkPos, BlockUpdate)> {
+    /// `TileEntity.getDescriptionPacket` of the tile entity at a position
+    /// in a loaded chunk (`None` for tile entities without one).
+    fn tile_description(chunk: &Chunk, x: i32, y: i32, z: i32) -> Option<UpdateTileEntity> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let pot = chunk.flower_pots.get(&mc_world::tile::local_key(x, y, z))?;
+        Some(UpdateTileEntity {
+            x,
+            y: y as i16,
+            z,
+            action: 5,
+            nbt: Some(pot.to_nbt(x, y, z)),
+        })
+    }
+
+    /// The description packets of the tile entities in a chunk whose block
+    /// rows `y_min..y_max` are given (`func_147486_a` over the chunk), in
+    /// position order.
+    fn chunk_descriptions(chunk: &Chunk, y_min: i32, y_max: i32) -> Vec<UpdateTileEntity> {
+        let mut keys: Vec<u16> = chunk.flower_pots.keys().copied().collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .filter_map(|k| {
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                (y_min..y_max)
+                    .contains(&y)
+                    .then(|| Self::tile_description(chunk, x, y, z))
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// The description packets `EntityPlayerMP.onUpdate` sends after a
+    /// chunk goes to a player.
+    #[must_use]
+    pub fn chunk_tile_descriptions(&self, pos: ChunkPos) -> Vec<UpdateTileEntity> {
+        self.columns
+            .get(&pos)
+            .map_or_else(Vec::new, |c| Self::chunk_descriptions(&c.chunk, 0, 256))
+    }
+
+    /// `PlayerInstance.sendChunkUpdate`: the packet per flagged chunk,
+    /// built from the current world state, and the description packets of
+    /// the tile entities at the changed blocks (or in the changed sections).
+    pub fn take_block_updates(&mut self) -> Vec<(ChunkPos, BlockUpdate, Vec<UpdateTileEntity>)> {
         let pending = std::mem::take(&mut self.pending_updates);
         let mut out = Vec::with_capacity(pending.len());
         for (pos, update) in pending {
@@ -1079,6 +1128,22 @@ impl World {
                     0
                 };
                 (id, chunk.metadata(x, y, z))
+            };
+            let at = |tile: u16| {
+                Self::tile_description(
+                    chunk,
+                    pos.0 * 16 + i32::from(tile >> 12 & 15),
+                    i32::from(tile & 255),
+                    pos.1 * 16 + i32::from(tile >> 8 & 15),
+                )
+            };
+            let descriptions: Vec<UpdateTileEntity> = if update.tiles.len() >= 64 {
+                (0..SECTIONS as i32)
+                    .filter(|i| update.sections & (1 << i) != 0)
+                    .flat_map(|i| Self::chunk_descriptions(chunk, i * 16, i * 16 + 16))
+                    .collect()
+            } else {
+                update.tiles.iter().filter_map(|&t| at(t)).collect()
             };
             let packet = match update.tiles.len() {
                 0 => continue,
@@ -1132,7 +1197,7 @@ impl World {
                         .collect(),
                 }),
             };
-            out.push((pos, packet));
+            out.push((pos, packet, descriptions));
         }
         out
     }

@@ -869,9 +869,20 @@ impl Server {
                         pitch: player.rotation.1,
                         pos: player.pos,
                     };
-                    let used = self
-                        .world
-                        .edit(|w| b.on_block_activated_by(w, x, y, z, player));
+                    let creative = self.players[index].game_type == GameType::Creative;
+                    let mut in_hand = held.clone();
+                    let used = self.world.edit(|w| {
+                        b.on_block_activated_holding(w, x, y, z, player, &mut in_hand, creative)
+                    });
+                    if in_hand != held {
+                        // The block used up the held stack.
+                        let p = &mut self.players[index];
+                        if let Ok(slot) = usize::try_from(p.inventory.current_item) {
+                            p.inventory.set(slot, in_hand);
+                        }
+                        p.send_inventory_window(&self.items);
+                        return;
+                    }
                     if let Some((wx, wy, wz)) = self.world.take_open_workbench() {
                         self.players[index].display_gui_workbench(
                             wx,
@@ -1007,7 +1018,7 @@ impl Server {
     /// `PlayerManager.updatePlayerInstances`: each flagged chunk's packet to
     /// the players that already have the chunk.
     pub(super) fn send_block_updates(&mut self) {
-        for (pos, update) in self.world.take_block_updates() {
+        for (pos, update, descriptions) in self.world.take_block_updates() {
             for p in &self.players {
                 if !p.watching.contains(&pos) || p.chunk_queue.contains(&pos) {
                     continue;
@@ -1017,6 +1028,9 @@ impl Server {
                     crate::world::BlockUpdate::Multi(m) => p.connection.send(m.clone()),
                     crate::world::BlockUpdate::Sections(s) => p.connection.send(s.clone()),
                 };
+                for d in &descriptions {
+                    p.connection.send(d.clone());
+                }
             }
         }
     }
