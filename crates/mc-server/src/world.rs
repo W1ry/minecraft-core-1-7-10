@@ -171,6 +171,8 @@ pub struct World {
     pub do_daylight_cycle: bool,
     /// The `doTileDrops` game rule.
     pub tile_drops: bool,
+    /// `skylightSubtracted`: the time of day's dimming of sky light.
+    skylight_subtracted: i32,
     /// `playAuxSFXAtEntity` calls of edits, for the server to send.
     effects: Vec<mc_world::edit::AuxEffect>,
     /// World spawn point (`SpawnX/Y/Z`).
@@ -264,6 +266,7 @@ impl World {
             world_time: 0,
             do_daylight_cycle: true,
             tile_drops: true,
+            skylight_subtracted: mc_world::light::skylight_subtracted(0),
             effects: Vec::new(),
             spawn: (0, 4, 0),
         }
@@ -314,6 +317,7 @@ impl World {
     /// moves did to blocks and the sounds they played.
     pub fn update_entities(&mut self) {
         let tile_drops = self.tile_drops;
+        let skylight = self.skylight_subtracted;
         let recorded = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -323,6 +327,7 @@ impl World {
             )
             .with_rand(&mut self.rand);
             view.tile_drops = tile_drops;
+            view.skylight_subtracted = skylight;
             self.entities.update(&mut view, &self.items);
             Recorded::take(&mut view)
         };
@@ -374,6 +379,8 @@ impl World {
     }
     /// `WorldServer.tick` time advance.
     pub fn tick_time(&mut self) {
+        // calculateSkylightSubtracted(1.0) before the clock moves on.
+        self.skylight_subtracted = mc_world::light::skylight_subtracted(self.world_time);
         self.total_time += 1;
         if self.do_daylight_cycle {
             self.world_time += 1;
@@ -412,6 +419,7 @@ impl World {
     /// ticks ([`mc_world::random_tick`]).
     pub fn tick_chunks(&mut self, players: &[(f64, f64, f64)], radius: i32) {
         let tile_drops = self.tile_drops;
+        let skylight = self.skylight_subtracted;
         let recorded = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -421,6 +429,7 @@ impl World {
             )
             .with_rand(&mut self.rand);
             view.tile_drops = tile_drops;
+            view.skylight_subtracted = skylight;
             self.random_ticks.tick(&mut view, players, radius);
             Recorded::take(&mut view)
         };
@@ -443,6 +452,7 @@ impl World {
     /// sounds they played for [`Self::take_sounds`].
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Lighting<'_, Columns>) -> R) -> R {
         let tile_drops = self.tile_drops;
+        let skylight = self.skylight_subtracted;
         let (result, recorded) = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -452,6 +462,7 @@ impl World {
             )
             .with_rand(&mut self.rand);
             view.tile_drops = tile_drops;
+            view.skylight_subtracted = skylight;
             let result = f(&mut view);
             (result, Recorded::take(&mut view))
         };

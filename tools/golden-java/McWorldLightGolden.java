@@ -79,10 +79,18 @@ public class McWorldLightGolden {
         protected int getRenderDistanceChunks() { return renderDistance; }
         int renderDistance = 10;
 
+        int skylight() { return this.skylightSubtracted; }
+
+        void setTimeOfDay(long t) {
+            this.worldInfo.setWorldTime(t);
+            this.skylightSubtracted = this.calculateSkylightSubtracted(1.0F);
+        }
+
         /** Block classes whose updateTick the port runs on a random tick;
          *  the others are skipped there, and so here. */
         static final Set<String> PORTED_RANDOM_TICKS = new HashSet<>(Arrays.asList(
-            "BlockTorch", "BlockFlower", "BlockTallGrass", "BlockDeadBush", "BlockMushroom", "BlockDynamicLiquid"));
+            "BlockTorch", "BlockFlower", "BlockTallGrass", "BlockDeadBush", "BlockMushroom", "BlockDynamicLiquid",
+            "BlockGrass", "BlockMycelium", "BlockIce", "BlockSnowBlock", "BlockSnow", "BlockOldLeaf", "BlockNewLeaf"));
 
         void setLcg(int lcg, int countdown) throws Exception {
             this.updateLCG = lcg;
@@ -288,6 +296,12 @@ public class McWorldLightGolden {
         world.setLcg(lcg, countdown);
     }
 
+    /** Sets the time of day and World.skylightSubtracted from it. */
+    static void timeOfDay(long t) {
+        world.setTimeOfDay(t);
+        op("skylight", (int) t, world.skylight());
+    }
+
     /** Fills chunk (cx, cz)'s biome bytes with one biome. */
     static void biome(int cx, int cz, int id) {
         op("biome", cx, cz, id);
@@ -295,12 +309,13 @@ public class McWorldLightGolden {
     }
 
     /** n random-tick passes with the player standing at (x + 0.5, y, z + 0.5)
-     *  and a render distance of 2 (the loaded 5x5 chunks). */
+     *  and a render distance of 1, so every chunk a reaction can reach is
+     *  loaded. */
     static void randomTicks(int x, int y, int z, int n) {
         op("random_ticks", x, y, z, n);
         player.setPosition(x + 0.5, y, z + 0.5);
         if (!world.playerEntities.contains(player)) world.playerEntities.add(player);
-        world.renderDistance = 2;
+        world.renderDistance = 1;
         for (int i = 0; i < n; i++) world.randomTicks();
         world.renderDistance = 10;
     }
@@ -309,6 +324,7 @@ public class McWorldLightGolden {
     static void updateTick(int x, int y, int z, int n) {
         op("update_tick", x, y, z, n);
         Block b = world.getBlock(x, y, z);
+        if (!b.getTickRandomly()) return;
         for (int i = 0; i < n; i++) b.updateTick(world, x, y, z, world.rand);
     }
 
@@ -437,6 +453,12 @@ public class McWorldLightGolden {
         queuedChecks.setAccessible(true);
 
         world = new TestWorld();
+        op("skylight", (int) world.getWorldInfo().getWorldTime(), world.skylight());
+        for (int t = 0; t < 24000; t += 25) {
+            world.getWorldInfo().setWorldTime(t);
+            op("skylight_check", t, world.calculateSkylightSubtracted(1.0F));
+        }
+        world.getWorldInfo().setWorldTime(0);
         world.addWorldAccess(new net.minecraft.world.IWorldAccess() {
             public void markBlockForUpdate(int x, int y, int z) {}
             public void markBlockForRenderUpdate(int x, int y, int z) {}
@@ -844,6 +866,46 @@ public class McWorldLightGolden {
         setBlock(25, 5, -18, 8, 0);
         ticks(40);
         snapshot();
+
+        // Grass and mycelium spreading and dying, ice and snow melting by
+        // block light, leaves decaying (chunk (2, -2)), by day and by night.
+        seed(5150);
+        fill(34, 4, -30, 46, 4, -20, 3, 0);
+        fill(38, 4, -26, 38, 4, -26, 2, 0);
+        fill(42, 4, -26, 42, 4, -26, 110, 0);
+        fill(36, 5, -22, 36, 5, -22, 1, 0);
+        fill(35, 4, -22, 35, 4, -22, 2, 0);
+        fill(35, 5, -22, 35, 5, -22, 1, 0);
+        // Ice and snow next to glowstone, where light can spread.
+        fill(-10, 5, 20, -10, 5, 20, 79, 0);
+        fill(-9, 5, 20, -9, 5, 20, 89, 0);
+        fill(-10, 5, 22, -10, 5, 22, 80, 0);
+        fill(-9, 5, 22, -9, 5, 22, 89, 0);
+        fill(-10, 5, 24, -10, 5, 24, 78, 2);
+        fill(-9, 5, 24, -9, 5, 24, 89, 0);
+        fill(-12, 5, 26, -12, 5, 26, 79, 0);
+        for (int x = -11; x <= -8; x++) for (int z = 19; z <= 27; z++) update(false, x, 5, z);
+        for (int x = 34; x <= 46; x++) for (int z = -30; z <= -20; z++) {
+            update(false, x, 5, z);
+            update(true, x, 5, z);
+        }
+        fill(36, 6, -30, 40, 8, -28, 18, 8);
+        fill(41, 6, -30, 43, 8, -28, 161, 9);
+        fill(38, 6, -29, 38, 6, -29, 17, 0);
+        timeOfDay(6000);
+        for (int x = 34; x <= 46; x++) for (int z = -30; z <= -20; z++) updateTick(x, 4, z, 6);
+        updateTick(-10, 5, 20, 1);
+        updateTick(-10, 5, 22, 1);
+        updateTick(-10, 5, 24, 1);
+        updateTick(-12, 5, 26, 1);
+        for (int x = 36; x <= 43; x++) for (int y = 6; y <= 8; y++) for (int z = -30; z <= -28; z++) updateTick(x, y, z, 1);
+        snapshot();
+        timeOfDay(18000);
+        for (int x = 34; x <= 46; x++) for (int z = -30; z <= -20; z++) updateTick(x, 4, z, 3);
+        harvest(38, 6, -29);
+        for (int x = 36; x <= 43; x++) for (int y = 6; y <= 8; y++) for (int z = -30; z <= -28; z++) updateTick(x, y, z, 1);
+        snapshot();
+        timeOfDay(1000);
 
         // Random ticks (WorldServer.func_147456_g) around a player in
         // chunk (0, 0): the active chunks in HashSet order, the light check,

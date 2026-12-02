@@ -116,6 +116,9 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub drops: Vec<crate::edit::BlockDrop>,
     /// The `doTileDrops` game rule.
     pub tile_drops: bool,
+    /// `World.skylightSubtracted`: how much sky light the time of day takes
+    /// away ([`skylight_subtracted`]).
+    pub skylight_subtracted: i32,
     /// `playAuxSFXAtEntity` calls, for the caller to send.
     pub effects: Vec<crate::edit::AuxEffect>,
     /// Falling blocks to spawn (`new EntityFallingBlock`).
@@ -151,6 +154,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             sounds: Vec::new(),
             drops: Vec::new(),
             tile_drops: true,
+            skylight_subtracted: 0,
             effects: Vec::new(),
             falling: Vec::new(),
             rand: None,
@@ -217,6 +221,46 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             Some(c) => c.saved_light(ty, self.has_sky, (x & 15) as usize, y, (z & 15) as usize),
             None => ty.default_value(),
         }
+    }
+
+    /// `World.getBlockLightValue(x, y, z)`: sky light less the time of
+    /// day's dimming, or block light, whichever is brighter; blocks that use
+    /// their neighbours' brightness (slabs, stairs, farmland) take the
+    /// brightest of the five around them.
+    #[must_use]
+    pub fn block_light_value(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.block_light_value_do(x, y, z, true)
+    }
+
+    fn block_light_value_do(&self, x: i32, y: i32, z: i32, neighbours: bool) -> i32 {
+        if !in_world(x, z) {
+            return 15;
+        }
+        if neighbours
+            && self
+                .blocks
+                .fast(self.block_id(x, y, z))
+                .use_neighbor_brightness
+        {
+            let mut v = self.block_light_value_do(x, y + 1, z, false);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                v = v.max(self.block_light_value_do(x + dx, y, z + dz, false));
+            }
+            return v;
+        }
+        if y < 0 {
+            return 0;
+        }
+        let y = y.min(255);
+        self.chunk_at(x, z).map_or(0, |c| {
+            c.block_light_value(
+                self.has_sky,
+                (x & 15) as usize,
+                y,
+                (z & 15) as usize,
+                self.skylight_subtracted,
+            )
+        })
     }
 
     /// `World.getPrecipitationHeight(x, z)` (0 where no chunk is loaded).
@@ -757,6 +801,32 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             }
         }
     }
+}
+
+/// `World.calculateSkylightSubtracted(1.0)` at a world time (without rain
+/// or thunder): 0 by day up to 11 at night.
+#[must_use]
+pub fn skylight_subtracted(world_time: i64) -> i32 {
+    // WorldProvider.calculateCelestialAngle(time, 1.0).
+    let ticks = (world_time % 24000) as i32;
+    let mut angle = (ticks as f32 + 1.0) / 24000.0 - 0.25;
+    if angle < 0.0 {
+        angle += 1.0;
+    }
+    if angle > 1.0 {
+        angle -= 1.0;
+    }
+    let raw = angle;
+    angle = 1.0 - (((f64::from(angle) * std::f64::consts::PI).cos() + 1.0) / 2.0) as f32;
+    angle = raw + (angle - raw) / 3.0;
+    let mut v = 1.0 - (mc_core::math::cos(angle * std::f32::consts::PI * 2.0) * 2.0 + 0.5);
+    v = v.clamp(0.0, 1.0);
+    v = 1.0 - v;
+    // Rain and thunder strength are 0 (no weather).
+    v = (f64::from(v) * (1.0 - 0.0 / 16.0)) as f32;
+    v = (f64::from(v) * (1.0 - 0.0 / 16.0)) as f32;
+    v = 1.0 - v;
+    (v * 11.0) as i32
 }
 
 #[cfg(test)]

@@ -323,6 +323,12 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn full_block_light(&self, x: i32, y: i32, z: i32) -> i32 {
         self.full_block_light_value(x, y, z)
     }
+    fn block_light(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.block_light_value(x, y, z)
+    }
+    fn saved_block_light(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.saved_light(crate::light::LightType::Block, x, y, z)
+    }
     fn check_edit(&self, x: i32, y: i32, z: i32, block: u16) -> Option<&'static str> {
         self.check_set_block(x, y, z, block).err().map(|u| u.what)
     }

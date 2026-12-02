@@ -72,4 +72,8 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | Flowing water and lava are random-ticked as well as scheduled, so they keep moving now and then even with no update pending. | `BlockDynamicLiquid.updateTick` | **Kept.** |
 | The lightning roll `rand.nextInt(100000)` runs for every active chunk every tick, even when it is not raining. | `WorldServer.func_147456_g` | **Kept.** |
 | `BiomeGenBase.getBiome` checks `id <= biomeList.length` instead of `<`, so id 256 would throw (stored biome bytes never reach it). | `BiomeGenBase.getBiome` | **Kept** (unreachable). |
+| The leaf-decay distance grid is one array per leaf block class, shared by every decay check; a check near unloaded chunks skips filling it and decides from what the previous check left there. | `BlockLeaves.field_150128_a` | **Kept.** |
+| Leaves replace `dropBlockAsItemWithChance` and ignore the chance argument (and their own `quantityDropped`). | `BlockLeaves.dropBlockAsItemWithChance` | **Kept.** |
+| A snow block (opaque) never holds block light above 0, so it only melts if light reaches it some other way; only snow layers melt next to a light. | `BlockSnowBlock.updateTick` | **Kept.** |
+| Grass and mycelium spread down to three blocks below themselves but only one above. | `BlockGrass.updateTick` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

@@ -122,6 +122,8 @@ fn lighting_matches_vanilla() {
     let mut random = RandomTicks::new(0, &mut JavaRandom::new(0));
     let mut expected_sounds = Vec::new();
     let mut sounds = Vec::new();
+    // World.skylightSubtracted, as the generator sets it.
+    let mut skylight = 0;
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
         if name == "seed" {
@@ -160,6 +162,25 @@ fn lighting_matches_vanilla() {
             ));
             continue;
         }
+        if name == "skylight_check" {
+            assert_eq!(
+                mc_world::light::skylight_subtracted(i64::from(a[0])),
+                a[1],
+                "skylight at time {}",
+                a[0]
+            );
+            continue;
+        }
+        if name == "skylight" {
+            assert_eq!(
+                mc_world::light::skylight_subtracted(i64::from(a[0])),
+                a[1],
+                "skylight at time {}",
+                a[0]
+            );
+            skylight = a[1];
+            continue;
+        }
         if name == "seed_world" {
             random.update_lcg = a[0];
             random.ambient_countdown = a[1];
@@ -177,6 +198,7 @@ fn lighting_matches_vanilla() {
             continue;
         }
         let mut light = Lighting::new(&mut chunks, &blocks, true, &mut queue).with_rand(&mut rand);
+        light.skylight_subtracted = skylight;
         match name {
             "fill" => {
                 for x in a[0]..=a[3] {
@@ -268,11 +290,14 @@ fn lighting_matches_vanilla() {
                     f64::from(a[2]) + 0.5,
                 )];
                 for _ in 0..a[3] {
-                    random.tick(&mut light, &player, 2);
+                    random.tick(&mut light, &player, 1);
                 }
             }
             "update_tick" => {
                 let id = light.block_id(a[0], a[1], a[2]);
+                if !blocks.fast(id).tick_randomly {
+                    continue;
+                }
                 let b = blocks.behavior(id).cloned().expect("a ported block");
                 assert!(b.ports("updateTick"), "step {step}: updateTick of {id}");
                 for _ in 0..a[3] {
@@ -300,6 +325,7 @@ fn lighting_matches_vanilla() {
                     for entry in due {
                         let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
                             .with_rand(&mut rand);
+                        view.skylight_subtracted = skylight;
                         match view.run_tick(&entry) {
                             TickRun::Ran | TickRun::Skipped => {}
                             TickRun::ChunkMissing => ticks.consume_probe_id(),
