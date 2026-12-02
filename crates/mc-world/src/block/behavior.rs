@@ -72,6 +72,10 @@ pub trait BlockWorld {
     /// Why `setBlock(x, y, z, block, 3)` would need behaviour that is not
     /// ported (`None`: it would not).
     fn check_edit(&self, x: i32, y: i32, z: i32, block: u16) -> Option<&'static str>;
+    /// Why `notifyBlocksOfNeighborChange(x, y, z)` would need behaviour
+    /// that is not ported, leaving out neighbours of block `skip` (`None`:
+    /// it would not).
+    fn check_reactions(&self, x: i32, y: i32, z: i32, skip: u16) -> Option<&'static str>;
     /// `getFullBlockLightValue(x, y, z)`.
     fn full_block_light(&self, x: i32, y: i32, z: i32) -> i32;
     /// `getBlockLightValue(x, y, z)` (with the time of day).
@@ -213,6 +217,19 @@ pub trait BlockBehavior: Send + Sync + Debug {
     /// `canPlaceBlockAt`.
     fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
         default_can_place(w, x, y, z)
+    }
+
+    /// `canPlaceBlockOnSide(side)` (by default `canPlaceBlockAt`).
+    fn can_place_block_on_side(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+    ) -> bool {
+        let _ = side;
+        self.can_place_block_at(w, x, y, z)
     }
 
     /// `onBlockPlaced(side, hitX, hitY, hitZ, metadata)`: the metadata to
@@ -1312,6 +1329,14 @@ enum PlantKind {
         /// `BlockPotato`: sometimes a poisonous potato too.
         potato: bool,
     },
+    /// `BlockStem` (pumpkin and melon stems): on farmland, growing like
+    /// crops, then growing their fruit beside them; drop seeds.
+    Stem {
+        /// The fruit block's name.
+        fruit: &'static str,
+        /// The seeds item.
+        seed: u16,
+    },
 }
 
 /// `BlockBush` and the plants built on it: they need the right ground
@@ -1335,7 +1360,7 @@ impl Plant {
                 .iter()
                 .any(|n| Self::named(w, ground, n)),
             PlantKind::Mushroom => w.blocks().def(ground).is_some_and(|d| d.info.full_block),
-            PlantKind::Crop { .. } => Self::named(w, ground, "farmland"),
+            PlantKind::Crop { .. } | PlantKind::Stem { .. } => Self::named(w, ground, "farmland"),
             _ => ["grass", "dirt", "farmland"]
                 .iter()
                 .any(|n| Self::named(w, ground, n)),
@@ -1395,6 +1420,16 @@ impl Plant {
         rate
     }
 
+    /// `BlockStem.updateTick`: a fruit goes on an air block over farmland,
+    /// dirt or grass.
+    fn fruit_fits(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let ground = w.block(x, y - 1, z);
+        w.blocks().fast(w.block(x, y, z)).is_air
+            && ["farmland", "dirt", "grass"]
+                .iter()
+                .any(|n| Self::named(w, ground, n))
+    }
+
     /// `BlockMushroom.updateTick`: now and then a mushroom spreads to a
     /// dark spot nearby, unless five already grow around it.
     fn spread(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
@@ -1437,7 +1472,8 @@ impl Plant {
 
 impl BlockBehavior for Plant {
     fn ports(&self, hook: &str) -> bool {
-        if matches!(self.kind, PlantKind::Crop { .. }) {
+        if matches!(self.kind, PlantKind::Crop { .. } | PlantKind::Stem { .. }) {
+            // (setBlockBoundsBasedOnState only shapes the stem's outline.)
             return matches!(
                 hook,
                 "updateTick"
@@ -1448,6 +1484,7 @@ impl BlockBehavior for Plant {
                     | "canPlaceBlockAt"
                     | "canBlockStay"
                     | "getCollisionBoundingBoxFromPool"
+                    | "setBlockBoundsBasedOnState"
                     | "getItem"
             );
         }
@@ -1501,6 +1538,50 @@ impl BlockBehavior for Plant {
                 }
             }
         }
+        if let PlantKind::Stem { fruit, .. } = self.kind
+            && w.block_light(x, y + 1, z) >= 9
+        {
+            let rate = self.crop_growth_rate(w, x, y, z);
+            if w.rand().next_int_bounded((25.0 / rate) as i32 + 1) != 0 {
+                return;
+            }
+            let meta = i32::from(w.metadata(x, y, z));
+            if meta < 7 {
+                w.set_metadata_with_notify(x, y, z, meta + 1, 2);
+                return;
+            }
+            let Some(fruit) = w.blocks().id_from_name(fruit) else {
+                return;
+            };
+            if STEM_SIDES
+                .iter()
+                .any(|&(dx, dz)| w.block(x + dx, y, z + dz) == fruit)
+            {
+                return;
+            }
+            let (dx, dz) = STEM_SIDES[w.rand().next_int_bounded(4) as usize];
+            if Self::fruit_fits(w, x + dx, y, z + dz) {
+                w.set_block_with_flags(x + dx, y, z + dz, fruit, 0, 3);
+            }
+        }
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        // A grown stem may set its fruit on any free side.
+        let PlantKind::Stem { fruit, .. } = self.kind else {
+            return None;
+        };
+        let fruit = w.blocks().id_from_name(fruit)?;
+        if w.metadata(x, y, z) < 7 {
+            return None;
+        }
+        STEM_SIDES.iter().find_map(|&(dx, dz)| {
+            if Self::fruit_fits(w, x + dx, y, z + dz) {
+                w.check_edit(x + dx, y, z + dz, fruit)
+            } else {
+                None
+            }
+        })
     }
 
     fn drop_as_item(
@@ -1513,6 +1594,17 @@ impl BlockBehavior for Plant {
         meta: u8,
         fortune: i32,
     ) -> bool {
+        if let PlantKind::Stem { seed, .. } = self.kind {
+            // Block.dropBlockAsItemWithChance: one roll, no item; then
+            // three chances at a seed (fortune does not help).
+            let _ = w.rand().next_float();
+            for _ in 0..3 {
+                if w.rand().next_int_bounded(15) <= i32::from(meta) {
+                    drop_stack(w, x, y, z, crate::item::ItemStack::new(seed, 1, 0));
+                }
+            }
+            return true;
+        }
         let PlantKind::Crop { seed, potato, .. } = self.kind else {
             return false;
         };
@@ -1552,7 +1644,7 @@ impl BlockBehavior for Plant {
         match self.kind {
             PlantKind::Crop { seed, crop, .. } => Some(if _metadata == 7 { crop } else { seed }),
             PlantKind::TallGrass => (w.rand().next_int_bounded(8) == 0).then_some(295),
-            PlantKind::DeadBush => None,
+            PlantKind::DeadBush | PlantKind::Stem { .. } => None,
             _ => item_from_block(w.blocks(), own),
         }
     }
@@ -1854,15 +1946,24 @@ fn break_block_with_drops(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
     w.set_block_with_flags(x, y, z, 0, 0, 3);
 }
 
-/// The column of `id` above `y` (a cactus or sugar cane breaking takes
-/// the ones on top with it): each removal must be ported.
-fn refuse_column(w: &dyn BlockWorld, id: u16, x: i32, y: i32, z: i32) -> Option<&'static str> {
+/// The column of `id` from `y` on in steps of `dy` (a cactus or sugar
+/// cane breaking takes the ones on top with it, a vine the ones hanging
+/// below): each removal must be ported. The column's own reactions are
+/// this check, so they are left out (checking them would recurse).
+fn refuse_column(
+    w: &dyn BlockWorld,
+    id: u16,
+    x: i32,
+    y: i32,
+    z: i32,
+    dy: i32,
+) -> Option<&'static str> {
     let mut cy = y;
-    while w.block(x, cy, z) == id {
-        if let Some(what) = w.check_edit(x, cy, z, 0) {
+    while (0..256).contains(&cy) && w.block(x, cy, z) == id {
+        if let Some(what) = w.check_reactions(x, cy, z, id) {
             return Some(what);
         }
-        cy += 1;
+        cy += dy;
     }
     None
 }
@@ -1928,12 +2029,12 @@ impl BlockBehavior for Stalk {
     }
 
     fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
-        refuse_column(w, self.id, x, y, z)
+        refuse_column(w, self.id, x, y, z, 1)
     }
 
     fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
         if !self.cactus && !self.can_stay(w, x, y, z) {
-            return refuse_column(w, self.id, x, y, z);
+            return refuse_column(w, self.id, x, y, z, 1);
         }
         if w.blocks().fast(w.block(x, y + 1, z)).is_air {
             if let Some(what) = w.check_edit(x, y + 1, z, self.id) {
@@ -2024,6 +2125,276 @@ impl BlockBehavior for Stalk {
     }
 }
 
+/// `BlockStem`'s sides in the order of its `nextInt(4)`: -x, +x, -z, +z.
+const STEM_SIDES: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+
+/// `BlockMelon`: drops three to seven slices (nine at most with fortune).
+#[derive(Debug)]
+struct Melon;
+
+impl BlockBehavior for Melon {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "quantityDropped" | "getItemDropped" | "quantityDroppedWithBonus"
+        )
+    }
+
+    fn quantity_dropped(&self, w: &mut dyn BlockWorld, _metadata: u8, fortune: i32) -> i32 {
+        let base = 3 + w.rand().next_int_bounded(5);
+        (base + w.rand().next_int_bounded(1 + fortune)).min(9)
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        // Items.melon.
+        Some(360)
+    }
+}
+
+/// `Direction.offsetX` / `offsetZ`: a vine's metadata bit `1 << d` is the
+/// face it hangs on (0 south, 1 west, 2 north, 3 east).
+const VINE_DX: [i32; 4] = [0, -1, 0, 1];
+const VINE_DZ: [i32; 4] = [1, 0, -1, 0];
+
+/// `BlockVine`: hangs on the faces of solid blocks (or under one), spreads
+/// sideways, up and down on random ticks.
+#[derive(Debug)]
+struct Vine {
+    id: u16,
+}
+
+impl Vine {
+    /// `func_150093_a`: a block a vine can hang on.
+    fn holds(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        w.blocks()
+            .def(w.block(x, y, z))
+            .is_some_and(|d| d.info.render_as_normal && d.material.blocks_movement)
+    }
+
+    fn is_air(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        w.blocks().fast(w.block(x, y, z)).is_air
+    }
+
+    /// `func_150094_e`: drops the faces that lost their block (unless the
+    /// vine above hangs on the same face); whether anything still holds it.
+    fn recheck(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let meta = i32::from(w.metadata(x, y, z));
+        let mut kept = meta;
+        if meta > 0 {
+            for d in 0..4 {
+                let bit = 1 << d;
+                if meta & bit != 0
+                    && !Self::holds(w, x + VINE_DX[d], y, z + VINE_DZ[d])
+                    && (w.block(x, y + 1, z) != self.id
+                        || i32::from(w.metadata(x, y + 1, z)) & bit == 0)
+                {
+                    kept &= !bit;
+                }
+            }
+        }
+        if kept == 0 && !Self::holds(w, x, y + 1, z) {
+            return false;
+        }
+        if kept != meta {
+            w.set_metadata_with_notify(x, y, z, kept, 2);
+        }
+        true
+    }
+
+    fn set(w: &mut dyn BlockWorld, id: u16, x: i32, y: i32, z: i32, meta: i32) {
+        w.set_block_with_flags(x, y, z, id, meta, 2);
+    }
+
+    /// The sideways spread of `updateTick` towards face `d`.
+    fn spread_side(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, meta: i32, d: usize) {
+        let (ax, az) = (x + VINE_DX[d], z + VINE_DZ[d]);
+        let id = w.block(ax, y, az);
+        if w.blocks().fast(id).is_air {
+            let l = (d + 1) & 3;
+            let r = (d + 3) & 3;
+            let has = |f: usize| meta & (1 << f) != 0;
+            let back = 1 << ((d + 2) & 3);
+            if has(l) && Self::holds(w, ax + VINE_DX[l], y, az + VINE_DZ[l]) {
+                Self::set(w, self.id, ax, y, az, 1 << l);
+            } else if has(r) && Self::holds(w, ax + VINE_DX[r], y, az + VINE_DZ[r]) {
+                Self::set(w, self.id, ax, y, az, 1 << r);
+            } else if has(l)
+                && Self::is_air(w, ax + VINE_DX[l], y, az + VINE_DZ[l])
+                && Self::holds(w, x + VINE_DX[l], y, z + VINE_DZ[l])
+            {
+                Self::set(w, self.id, ax + VINE_DX[l], y, az + VINE_DZ[l], back);
+            } else if has(r)
+                && Self::is_air(w, ax + VINE_DX[r], y, az + VINE_DZ[r])
+                && Self::holds(w, x + VINE_DX[r], y, z + VINE_DZ[r])
+            {
+                Self::set(w, self.id, ax + VINE_DX[r], y, az + VINE_DZ[r], back);
+            } else if Self::holds(w, ax, y + 1, az) {
+                Self::set(w, self.id, ax, y, az, 0);
+            }
+        } else if w
+            .blocks()
+            .def(id)
+            .is_some_and(|def| def.material.opaque && def.info.render_as_normal)
+        {
+            w.set_metadata_with_notify(x, y, z, meta | (1 << d), 2);
+        }
+    }
+}
+
+impl BlockBehavior for Vine {
+    fn ports(&self, hook: &str) -> bool {
+        // harvestBlock (shears) comes with survival digging.
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "quantityDropped"
+                | "getItemDropped"
+                | "canPlaceBlockOnSide"
+                | "onBlockPlaced"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+        )
+    }
+
+    fn can_place_block_on_side(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+    ) -> bool {
+        match side {
+            1 => Self::holds(w, x, y + 1, z),
+            2 => Self::holds(w, x, y, z + 1),
+            3 => Self::holds(w, x, y, z - 1),
+            4 => Self::holds(w, x + 1, y, z),
+            5 => Self::holds(w, x - 1, y, z),
+            _ => false,
+        }
+    }
+
+    fn on_block_placed(&self, side: i32, _hit: (f32, f32, f32), metadata: i32) -> i32 {
+        match side {
+            2 => 1,
+            3 => 4,
+            4 => 8,
+            5 => 2,
+            _ => metadata,
+        }
+    }
+
+    /// Losing its hold, a vine (and the ones hanging below on it) drops.
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        refuse_column(w, self.id, x, y, z, -1)
+    }
+
+    /// The spread looks four blocks around for other vines.
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if w.chunks_exist(x - 5, y - 1, z - 5, x + 5, y + 1, z + 5) {
+            None
+        } else {
+            Some("chunk near a vine not loaded")
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if !self.recheck(w, x, y, z) {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.rand().next_int_bounded(4) != 0 {
+            return;
+        }
+        let mut left = 5;
+        let mut crowded = false;
+        'count: for bx in x - 4..=x + 4 {
+            for bz in z - 4..=z + 4 {
+                for by in y - 1..=y + 1 {
+                    if w.block(bx, by, bz) == self.id {
+                        left -= 1;
+                        if left <= 0 {
+                            crowded = true;
+                            break 'count;
+                        }
+                    }
+                }
+            }
+        }
+        let meta = i32::from(w.metadata(x, y, z));
+        let roll = w.rand().next_int_bounded(6);
+        // Direction.facingToDirection.
+        let d = [-1, -1, 2, 0, 1, 3][roll as usize];
+        if roll == 1 && y < 255 && Self::is_air(w, x, y + 1, z) {
+            if crowded {
+                return;
+            }
+            let mut up = w.rand().next_int_bounded(16) & meta;
+            if up > 0 {
+                for f in 0..4 {
+                    if !Self::holds(w, x + VINE_DX[f], y + 1, z + VINE_DZ[f]) {
+                        up &= !(1 << f);
+                    }
+                }
+                if up > 0 {
+                    Self::set(w, self.id, x, y + 1, z, up);
+                }
+            }
+        } else if (2..=5).contains(&roll) && meta & (1 << d) == 0 {
+            if crowded {
+                return;
+            }
+            self.spread_side(w, x, y, z, meta, d as usize);
+        } else if y > 1 {
+            let below = w.block(x, y - 1, z);
+            if w.blocks().fast(below).is_air {
+                let down = w.rand().next_int_bounded(16) & meta;
+                if down > 0 {
+                    Self::set(w, self.id, x, y - 1, z, down);
+                }
+            } else if below == self.id {
+                let add = w.rand().next_int_bounded(16) & meta;
+                let old = i32::from(w.metadata(x, y - 1, z));
+                if old != old | add {
+                    w.set_metadata_with_notify(x, y - 1, z, old | add, 2);
+                }
+            }
+        }
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        0
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        None
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -2088,6 +2459,19 @@ pub(crate) fn vanilla_behavior(
             })
         }
         "BlockFarmland" => Arc::new(Farmland),
+        "BlockStem" => {
+            // Blocks.pumpkin_stem grows pumpkins, melon_stem melons.
+            let pumpkin = blocks.def(id)?.info.name == "minecraft:pumpkin_stem";
+            Arc::new(Plant {
+                id,
+                kind: PlantKind::Stem {
+                    fruit: if pumpkin { "pumpkin" } else { "melon_block" },
+                    seed: if pumpkin { 361 } else { 362 },
+                },
+            })
+        }
+        "BlockMelon" => Arc::new(Melon),
+        "BlockVine" => Arc::new(Vine { id }),
         "BlockCactus" => Arc::new(Stalk { id, cactus: true }),
         "BlockReed" => Arc::new(Stalk { id, cactus: false }),
         "BlockSand" | "BlockGravel" => Arc::new(Falling {

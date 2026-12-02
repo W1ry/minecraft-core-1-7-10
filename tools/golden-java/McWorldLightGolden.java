@@ -91,7 +91,8 @@ public class McWorldLightGolden {
         static final Set<String> PORTED_RANDOM_TICKS = new HashSet<>(Arrays.asList(
             "BlockTorch", "BlockFlower", "BlockTallGrass", "BlockDeadBush", "BlockMushroom", "BlockDynamicLiquid",
             "BlockGrass", "BlockMycelium", "BlockIce", "BlockSnowBlock", "BlockSnow", "BlockOldLeaf", "BlockNewLeaf",
-            "BlockFarmland", "BlockCrops", "BlockCarrot", "BlockPotato", "BlockCactus", "BlockReed"));
+            "BlockFarmland", "BlockCrops", "BlockCarrot", "BlockPotato", "BlockCactus", "BlockReed",
+            "BlockStem", "BlockVine"));
 
         void setLcg(int lcg, int countdown) throws Exception {
             this.updateLCG = lcg;
@@ -338,6 +339,12 @@ public class McWorldLightGolden {
     /** ItemInWorldManager.removeBlock. */
     static void harvest(int x, int y, int z) {
         harvest(x, y, z, false);
+    }
+
+    /** Block.dropBlockAsItem(world, x, y, z, metadata, fortune); the block stays. */
+    static void dropBlock(int x, int y, int z, int fortune) {
+        op("drop_block", x, y, z, fortune);
+        world.getBlock(x, y, z).dropBlockAsItem(world, x, y, z, world.getBlockMetadata(x, y, z), fortune);
     }
 
     /** ItemInWorldManager.removeBlock by a player in creative or survival mode. */
@@ -969,6 +976,63 @@ public class McWorldLightGolden {
         updateTick(-8, 6, 30, 40);
         setBlock(-8, 4, 31, 1, 0);
         updateTick(-8, 5, 30, 1);
+        snapshot();
+
+        // Stems, melons and vines (chunk (-2, 1)): pumpkin and melon stems
+        // growing their fruit, a melon's drops, vines spreading over a wall
+        // and under a ceiling, and falling off when their block goes.
+        seed(7070);
+        setBlock(-24, 4, 24, 9, 0);
+        use(290, 0, -25, 4, 24, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -23, 4, 24, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -24, 4, 25, 1, 8, 16, 8, 0.0F);
+        use(361, 0, -25, 4, 24, 1, 8, 16, 8, 0.0F);
+        use(362, 0, -23, 4, 24, 1, 8, 16, 8, 0.0F);
+        use(361, 0, -22, 4, 20, 1, 8, 16, 8, 0.0F);
+        use(362, 0, -24, 4, 25, 1, 8, 16, 8, 0.0F);
+        for (int x = -25; x <= -23; x++) for (int z = 24; z <= 25; z++) updateTick(x, 4, z, 1);
+        updateTick(-25, 5, 24, 400);
+        updateTick(-23, 5, 24, 400);
+        updateTick(-24, 5, 25, 400);
+        snapshot();
+        harvest(-25, 4, 24);
+        dropBlock(-22, 5, 24, 0);
+        dropBlock(-22, 5, 24, 3);
+        dropBlock(-23, 5, 24, 0);
+        for (int x = -26; x <= -21; x++) for (int z = 22; z <= 26; z++) {
+            if (world.getBlock(x, 5, z) == net.minecraft.init.Blocks.melon_block) for (int i = 0; i < 12; i++) dropBlock(x, 5, z, i < 6 ? 3 : 10);
+        }
+        snapshot();
+        fill(-28, 5, 17, -28, 9, 23, 1, 0);
+        fill(-26, 9, 26, -24, 9, 28, 1, 0);
+        fill(-20, 5, 18, -20, 12, 18, 1, 0);
+        fill(-20, 5, 28, -20, 12, 28, 1, 0);
+        fill(-19, 5, 27, -19, 12, 27, 1, 0);
+        use(106, 0, -28, 8, 20, 5, 16, 8, 8, 0.0F);
+        use(106, 0, -28, 6, 18, 5, 16, 8, 8, 0.0F);
+        use(106, 0, -28, 9, 20, 1, 8, 16, 8, 0.0F);
+        use(106, 0, -25, 9, 27, 0, 8, 0, 8, 0.0F);
+        use(106, 0, -20, 9, 18, 5, 16, 8, 8, 0.0F);
+        use(106, 0, -20, 9, 28, 5, 16, 8, 8, 0.0F);
+        setBlock(-25, 8, 27, 106, 0);
+        setBlock(-24, 8, 27, 106, 4);
+        for (int i = 0; i < 25; i++) {
+            for (int x = -27; x <= -17; x++) for (int y = 5; y <= 13; y++) for (int z = 16; z <= 30; z++) updateTick(x, y, z, 1);
+        }
+        snapshot();
+        fill(-23, 18, 18, -23, 24, 18, 1, 0);
+        fill(-22, 18, 17, -22, 24, 17, 1, 0);
+        use(106, 0, -23, 22, 18, 5, 16, 8, 8, 0.0F);
+        updateTick(-22, 22, 18, 200);
+        updateTick(-22, 21, 18, 100);
+        fill(-27, 17, 18, -27, 20, 18, 1, 0);
+        fill(-26, 17, 17, -26, 20, 17, 1, 0);
+        setBlock(-26, 19, 18, 106, 15);
+        updateTick(-26, 19, 18, 2);
+        snapshot();
+        setBlock(-28, 8, 20, 0, 0);
+        setBlock(-28, 6, 18, 0, 0);
+        setBlock(-25, 9, 27, 0, 0);
         snapshot();
 
         // Random ticks (WorldServer.func_147456_g) around a player in

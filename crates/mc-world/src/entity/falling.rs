@@ -127,7 +127,7 @@ impl EntityFallingBlock {
             e.motion[1] *= -0.5;
             let piston = w.blocks.id_from_name("piston_extension");
             if Some(w.block_id(x, y, z)) != piston {
-                let placeable = w.can_place_on_side(self.block, x, y, z, &[])
+                let placeable = w.can_place_on_side(self.block, x, y, z, 1, &[])
                     && !can_fall_below(&*w, x, y - 1, z);
                 if placeable && w.check_set_block(x, y, z, self.block).is_err() {
                     return;

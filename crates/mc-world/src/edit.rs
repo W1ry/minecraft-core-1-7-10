@@ -357,6 +357,11 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn check_edit(&self, x: i32, y: i32, z: i32, block: u16) -> Option<&'static str> {
         self.check_set_block(x, y, z, block).err().map(|u| u.what)
     }
+    fn check_reactions(&self, x: i32, y: i32, z: i32, skip: u16) -> Option<&'static str> {
+        self.check_neighbours_except(x, y, z, Some(skip))
+            .err()
+            .map(|u| u.what)
+    }
     fn play_aux_sfx(&mut self, by_player: bool, effect_id: i32, x: i32, y: i32, z: i32, data: i32) {
         self.effects.push(AuxEffect {
             by_player,
@@ -396,6 +401,18 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// Whether `notifyBlocksOfNeighborChange(x, y, z)` would run behaviour
     /// that is not ported (or look into a chunk that is not loaded).
     fn check_neighbours(&self, x: i32, y: i32, z: i32) -> Result<(), Unsupported> {
+        self.check_neighbours_except(x, y, z, None)
+    }
+
+    /// [`Self::check_neighbours`], leaving out neighbours of block `skip`
+    /// (whose reactions the caller checks itself).
+    fn check_neighbours_except(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        skip: Option<u16>,
+    ) -> Result<(), Unsupported> {
         for (dx, dy, dz) in NEIGHBOURS {
             let (nx, ny, nz) = (x.wrapping_add(dx), y.wrapping_add(dy), z.wrapping_add(dz));
             if (0..256).contains(&ny) && self.chunks.chunk(nx >> 4, nz >> 4).is_none() {
@@ -405,6 +422,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 });
             }
             let id = self.block_at(nx, ny, nz);
+            if Some(id) == skip {
+                continue;
+            }
             if let Some(u) = missing_hook(self.blocks, id, &["onNeighborBlockChange"]) {
                 return Err(u);
             }
@@ -566,6 +586,14 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             return Err(u);
         }
         self.check_set_block(x, y, z, 0)
+    }
+
+    /// `Block.dropBlockAsItem(world, x, y, z, metadata, fortune)` of the
+    /// block at a position (it stays in place).
+    pub fn drop_block_as_item(&mut self, x: i32, y: i32, z: i32, fortune: i32) {
+        let id = self.block_at(x, y, z);
+        let meta = self.block_metadata(x, y, z);
+        crate::block::behavior::drop_block_as_item(self, id, x, y, z, meta, fortune);
     }
 
     /// `ItemInWorldManager.removeBlock`: `onBlockHarvested`, `setBlockToAir`
@@ -801,6 +829,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         x: i32,
         y: i32,
         z: i32,
+        side: i32,
         entities: &[AxisAlignedBB],
     ) -> bool {
         let old = self.block_at(x, y, z);
@@ -815,7 +844,11 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         if !self.blocks.fast(old).is_replaceable {
             return false;
         }
+        // canReplace -> canPlaceBlockOnSide -> canPlaceBlockAt.
         match self.behavior(block) {
+            Some(b) if b.ports("canPlaceBlockOnSide") => {
+                b.can_place_block_on_side(self, x, y, z, side)
+            }
             Some(b) if b.ports("canPlaceBlockAt") => b.can_place_block_at(self, x, y, z),
             _ => default_can_place(self, x, y, z),
         }
@@ -992,7 +1025,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         if let Some(u) = missing_hook(self.blocks, block, PLACE_HOOKS) {
             return PlaceOutcome::Unsupported(u);
         }
-        if !self.can_place_on_side(block, x, y, z, everyone) {
+        if !self.can_place_on_side(block, x, y, z, side, everyone) {
             return PlaceOutcome::Used(None);
         }
         if let Err(u) = self.check_set_block(x, y, z, block) {
@@ -1164,7 +1197,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         if let Some(u) = missing_hook(self.blocks, block, PLACE_HOOKS) {
             return PlaceOutcome::Unsupported(u);
         }
-        if !self.can_place_on_side(block, x, y, z, others) {
+        if !self.can_place_on_side(block, x, y, z, side, others) {
             return PlaceOutcome::Refused;
         }
         if let Err(u) = self.check_set_block(x, y, z, block) {
@@ -1366,6 +1399,40 @@ mod tests {
         assert_eq!(world.block_metadata(3, 5, 3), 4, "player-placed: no decay");
         assert_eq!(world.harvest_block(2, 5, 2, false), Ok(true));
         assert_eq!(world.block_metadata(3, 5, 3), 4 | 8);
+    }
+
+    /// Checking an edit beside a column of cactus or hanging vines walks
+    /// the column once (it used to recurse between the column's blocks).
+    #[test]
+    fn column_checks_terminate() {
+        let blocks = BlockRegistry::vanilla();
+        let mut grid = flat(&blocks);
+        let lookup = RegistryLookup(&blocks);
+        let c = grid.chunk_mut(0, 0).unwrap();
+        for y in 5..8 {
+            c.set_block_raw(&lookup, true, 3, y, 3, 81, 0);
+            c.set_block_raw(&lookup, true, 8, y, 8, 106, 1);
+        }
+        c.set_block_raw(&lookup, true, 8, 5, 9, 1, 0);
+        c.set_block_raw(&lookup, true, 8, 6, 9, 1, 0);
+        c.set_block_raw(&lookup, true, 8, 7, 9, 1, 0);
+        let mut queue = LightQueue::default();
+        let world = Lighting::new(&mut grid, &blocks, true, &mut queue);
+        assert!(world.check_set_block(4, 6, 3, 1).is_ok());
+        assert!(world.check_set_block(8, 7, 9, 0).is_ok());
+        // A rail under the hanging vines would react to their fall.
+        drop(world);
+        grid.chunk_mut(0, 0)
+            .unwrap()
+            .set_block_raw(&lookup, true, 7, 5, 8, 66, 0);
+        let world = Lighting::new(&mut grid, &blocks, true, &mut queue);
+        assert_eq!(
+            world.check_set_block(8, 7, 9, 0),
+            Err(Unsupported {
+                block: 106,
+                what: "onNeighborBlockChange"
+            })
+        );
     }
 
     #[test]

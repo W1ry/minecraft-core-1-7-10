@@ -295,7 +295,12 @@ fn lighting_matches_vanilla() {
             }
             "update_tick" => {
                 let id = light.block_id(a[0], a[1], a[2]);
-                if !blocks.fast(id).tick_randomly {
+                // Block's own updateTick does nothing (pumpkins tick randomly).
+                if !blocks.fast(id).tick_randomly
+                    || !blocks
+                        .def(id)
+                        .is_some_and(|d| d.info.overrides("updateTick"))
+                {
                     continue;
                 }
                 let b = blocks.behavior(id).cloned().expect("a ported block");
@@ -312,6 +317,7 @@ fn lighting_matches_vanilla() {
                     .is_some_and(|b| b.on_block_activated(&mut light, a[0], a[1], a[2]));
                 assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
             }
+            "drop_block" => light.drop_block_as_item(a[0], a[1], a[2], a[3]),
             "harvest" => assert_eq!(
                 light.harvest_block(a[0], a[1], a[2], a[4] == 1),
                 Ok(a[3] == 1),

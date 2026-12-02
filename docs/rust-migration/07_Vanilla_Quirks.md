@@ -79,4 +79,7 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | Crops and stems check the light one block above themselves, not at their own position. | `BlockCrops.updateTick`, `BlockStem.updateTick` | **Kept.** |
 | Farmland only sees water at its own level or one above, never below. | `BlockFarmland.func_149821_m` | **Kept.** |
 | Sugar cane on top of sugar cane never checks its water; only the bottom block drops when the water goes, and the ones above follow through their own neighbour checks. | `BlockReed.updateTick` | **Kept.** |
+| A vine keeps a face whose block is gone as long as the vine above hangs on the same face, so vines can float in the air beside nothing. | `BlockVine.func_150094_e` | **Kept.** |
+| Vines spread with flag 2 only: the new vines tell no neighbour, so nothing reacts to vines growing. | `BlockVine.updateTick` | **Kept.** |
+| A stem rolls its growth chance even when it is grown and a fruit already sits beside it (the roll just does nothing). | `BlockStem.updateTick` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |
