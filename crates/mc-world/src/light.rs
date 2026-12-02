@@ -128,6 +128,12 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub falling: Vec<crate::edit::FallingSpawn>,
     /// The `doFireTick` game rule.
     pub fire_tick: bool,
+    /// `getTotalWorldTime()`.
+    pub total_time: i64,
+    /// Recent redstone torch toggles (a private list when the caller gave
+    /// none).
+    pub(crate) torch_toggles: Option<&'a mut Vec<(i32, i32, i32, i64)>>,
+    pub(crate) own_torch_toggles: Vec<(i32, i32, i32, i64)>,
     /// `World.difficultySetting` (0 peaceful .. 3 hard).
     pub difficulty: i32,
     /// `World.rand` (a private one when the caller gave none).
@@ -170,12 +176,22 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             falling: Vec::new(),
             tool_damage: 0,
             fire_tick: true,
+            total_time: 0,
+            torch_toggles: None,
+            own_torch_toggles: Vec::new(),
             difficulty: 2,
             rand: None,
             own_rand: None,
             item_rand: None,
             own_item_rand: None,
         }
+    }
+
+    /// Uses `toggles` as the world's redstone torch toggles.
+    #[must_use]
+    pub fn with_torch_toggles(mut self, toggles: &'a mut Vec<(i32, i32, i32, i64)>) -> Self {
+        self.torch_toggles = Some(toggles);
+        self
     }
 
     /// Uses `rand` as `Item.itemRand`.

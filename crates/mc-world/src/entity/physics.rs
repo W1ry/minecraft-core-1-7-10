@@ -271,7 +271,13 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                         }
                         "BlockCactus" => damage(e, DamageSource::Cactus, 1.0),
                         "BlockCauldron" => self.cauldron_collision(e, x, y, z),
-                        _ => {}
+                        _ => {
+                            if let Some(b) = self.blocks.behavior(id).cloned()
+                                && b.ports("onEntityCollidedWithBlock")
+                            {
+                                b.on_entity_collided(self, x, y, z);
+                            }
+                        }
                     }
                 }
             }

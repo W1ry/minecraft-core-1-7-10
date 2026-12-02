@@ -131,6 +131,8 @@ fn lighting_matches_vanilla() {
     // World.difficultySetting and Item.itemRand, as the generator sets them.
     let mut difficulty = 2;
     let mut item_rand = JavaRandom::new(0);
+    // BlockRedstoneTorch's toggle list for the world.
+    let mut toggles = Vec::new();
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
         if name == "seed" {
@@ -214,9 +216,11 @@ fn lighting_matches_vanilla() {
         }
         let mut light = Lighting::new(&mut chunks, &blocks, true, &mut queue)
             .with_rand(&mut rand)
-            .with_item_rand(&mut item_rand);
+            .with_item_rand(&mut item_rand)
+            .with_torch_toggles(&mut toggles);
         light.skylight_subtracted = skylight;
         light.difficulty = difficulty;
+        light.total_time = now;
         match name {
             "fill" => {
                 for x in a[0]..=a[3] {
@@ -385,9 +389,11 @@ fn lighting_matches_vanilla() {
                     for entry in due {
                         let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
                             .with_rand(&mut rand)
-                            .with_item_rand(&mut item_rand);
+                            .with_item_rand(&mut item_rand)
+                            .with_torch_toggles(&mut toggles);
                         view.skylight_subtracted = skylight;
                         view.difficulty = difficulty;
+                        view.total_time = now;
                         match view.run_tick(&entry) {
                             TickRun::Ran | TickRun::Skipped => {}
                             TickRun::ChunkMissing => ticks.consume_probe_id(),
@@ -414,7 +420,8 @@ fn lighting_matches_vanilla() {
                     // updateEntities.
                     let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
                         .with_rand(&mut rand)
-                        .with_item_rand(&mut item_rand);
+                        .with_item_rand(&mut item_rand)
+                        .with_torch_toggles(&mut toggles);
                     entities.update(&mut view, &items);
                     let schedules = std::mem::take(&mut view.schedules);
                     sounds.append(&mut view.sounds);

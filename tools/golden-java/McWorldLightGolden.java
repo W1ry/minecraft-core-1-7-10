@@ -93,7 +93,7 @@ public class McWorldLightGolden {
             "BlockTorch", "BlockFlower", "BlockTallGrass", "BlockDeadBush", "BlockMushroom", "BlockDynamicLiquid",
             "BlockGrass", "BlockMycelium", "BlockIce", "BlockSnowBlock", "BlockSnow", "BlockOldLeaf", "BlockNewLeaf",
             "BlockFarmland", "BlockCrops", "BlockCarrot", "BlockPotato", "BlockCactus", "BlockReed",
-            "BlockStem", "BlockVine", "BlockFire", "BlockStaticLiquid"));
+            "BlockStem", "BlockVine", "BlockFire", "BlockStaticLiquid", "BlockRedstoneTorch"));
 
         void setLcg(int lcg, int countdown) throws Exception {
             this.updateLCG = lcg;
@@ -1166,6 +1166,79 @@ public class McWorldLightGolden {
         // At the edge of the reach, and a hair inside the source block's edge.
         setBlock(-20, 4, -13, 9, 0);
         bucket(325, 1, -24.5, 5.0, -12.5, -90.0F, 19.68F);
+        snapshot();
+
+        // Levers, buttons and redstone torches (chunk (-2, 2)): placing them
+        // on walls, floors and ceilings, switching them, buttons coming
+        // out, a torch on a powered block going out and burning out, iron
+        // and wooden doors on levers and a block of redstone, and switches
+        // dropping with their block.
+        seed(1111);
+        fill(-26, 5, 40, -22, 7, 40, 1, 0);
+        use(69, 0, -26, 6, 40, 3, 8, 8, 16, 0.0F);
+        use(69, 0, -26, 4, 38, 1, 8, 16, 8, 0.0F);
+        use(69, 0, -27, 4, 38, 1, 8, 16, 8, 90.0F);
+        setBlock(-24, 8, 37, 1, 0);
+        use(69, 0, -24, 8, 37, 0, 8, 0, 8, 0.0F);
+        use(69, 0, -23, 8, 37, 0, 8, 0, 8, 0.0F);
+        use(77, 0, -24, 6, 40, 3, 8, 8, 16, 0.0F);
+        use(143, 0, -22, 6, 40, 3, 8, 8, 16, 0.0F);
+        use(77, 0, -21, 4, 36, 1, 8, 16, 8, 0.0F);
+        use(77, 0, -23, 7, 40, 1, 8, 16, 8, 0.0F);
+        setBlock(-20, 5, 42, 1, 0);
+        use(69, 0, -20, 5, 42, 4, 0, 8, 8, 0.0F);
+        setBlock(-20, 7, 42, 1, 0);
+        use(76, 0, -20, 7, 42, 5, 16, 8, 8, 0.0F);
+        use(76, 0, -20, 5, 42, 1, 8, 16, 8, 0.0F);
+        use(76, 0, -26, 7, 40, 2, 8, 8, 0, 0.0F);
+        setBlock(-25, 6, 41, 0, 8);
+        use(77, 0, -25, 6, 40, 3, 8, 8, 16, 0.0F);
+        ticks(4);
+        snapshot();
+        setBlock(-20, 6, 38, 1, 0);
+        use(330, 0, -21, 4, 38, 1, 8, 16, 8, 0.0F);
+        use(69, 0, -20, 6, 38, 1, 8, 16, 8, 0.0F);
+        activate(-20, 7, 38);
+        activate(-21, 5, 42);
+        ticks(4);
+        snapshot();
+        activate(-26, 6, 41);
+        activate(-26, 6, 41);
+        activate(-24, 6, 41);
+        activate(-24, 6, 41);
+        activate(-22, 6, 41);
+        ticks(25);
+        snapshot();
+        ticks(10);
+        for (int i = 0; i < 20; i++) { activate(-21, 5, 42); ticks(2); }
+        snapshot();
+        ticks(70);
+        updateTick(-20, 6, 42, 1);
+        ticks(4);
+        snapshot();
+        use(330, 0, -28, 4, 44, 1, 8, 16, 8, 0.0F);
+        use(69, 0, -27, 4, 44, 1, 8, 16, 8, 0.0F);
+        activate(-27, 5, 44);
+        activate(-27, 5, 44);
+        activate(-27, 5, 44);
+        use(324, 0, -24, 4, 44, 1, 8, 16, 8, 0.0F);
+        activate(-24, 5, 44);
+        setBlock(-23, 5, 44, 152, 0);
+        use(330, 0, -30, 4, 37, 1, 8, 16, 8, 0.0F);
+        use(76, 0, -30, 4, 38, 1, 8, 16, 8, 0.0F);
+        setBlock(-30, 5, 41, 1, 0);
+        use(330, 0, -30, 4, 42, 1, 8, 16, 8, 0.0F);
+        use(69, 0, -30, 5, 41, 2, 8, 8, 0, 0.0F);
+        activate(-30, 5, 40);
+        snapshot();
+        harvest(-30, 5, 38);
+        harvest(-30, 5, 40);
+        harvest(-27, 5, 44);
+        activate(-26, 6, 41);
+        setBlock(-26, 6, 40, 0, 0);
+        setBlock(-24, 8, 37, 0, 0);
+        setBlock(-20, 5, 42, 0, 0);
+        ticks(10);
         snapshot();
 
         // Random ticks (WorldServer.func_147456_g) around a player in

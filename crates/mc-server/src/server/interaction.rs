@@ -666,6 +666,10 @@ impl Server {
                 .is_some_and(|d| d.info.overrides("onBlockActivated"));
             match blocks.behavior(clicked).cloned() {
                 Some(b) if b.ports("onBlockActivated") => {
+                    if let Some(what) = b.refuse_activate(&self.world.view(), x, y, z) {
+                        debug!("not activating the block at ({x}, {y}, {z}): {what}");
+                        return;
+                    }
                     // Its effects go out after the packet, without this player.
                     let used = self.world.edit(|w| b.on_block_activated(w, x, y, z));
                     if used {

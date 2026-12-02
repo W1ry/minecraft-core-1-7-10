@@ -1639,6 +1639,78 @@ async fn buckets_pour_and_take_water() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lever_is_placed_and_flipped() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-lever-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let lever = (ground.0, 4, ground.2);
+    let item = ItemStackWire {
+        item_id: 69,
+        count: 64,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(item.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(item.clone()),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let placed = block_change_at(&mut steve, lever).await;
+    assert_eq!(placed.block_id, 69);
+    assert!(matches!(placed.metadata, 5 | 6), "a lever on the floor");
+    // Right-clicking it switches it on with a click.
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: lever.0,
+            y: lever.1 as u8,
+            z: lever.2,
+            direction: 1,
+            stack: Some(item),
+            facing_x: 0.5,
+            facing_y: 0.5,
+            facing_z: 0.5,
+        })
+        .await;
+    let click = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SoundEffect(s) if s.name == "random.click" => Some(s.pitch),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        click,
+        (0.6_f32 * 63.0) as u8,
+        "the higher click switching on"
+    );
+    let on = block_change_at(&mut steve, lever).await;
+    assert_eq!((on.block_id, on.metadata), (69, placed.metadata | 8));
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_door_is_placed_and_opened() {
     use mc_protocol::types::ItemStackWire;
 

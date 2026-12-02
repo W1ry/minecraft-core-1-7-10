@@ -90,4 +90,8 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | A stair's `field_150152_N` is set by its first ray trace and never cleared, so its bounds stay at the last octant afterwards. | `BlockStairs.collisionRayTrace` | **Kept** (only the trace reads them). |
 | A bucket poured at the air just above the build limit (y = 256) is emptied although nothing is placed. | `ItemBucket.tryPlaceContainedLiquid` | **Kept.** |
 | A ray only stops at a still liquid with metadata 0, so the bucket's own metadata check never fails. | `ItemBucket.onItemRightClick` | **Kept.** |
+| The redstone torch burnout list is a static map keyed by `World`, kept in memory only and pruned only when some torch updates; only a torch going out records a toggle, so a torch burns out after eight times going out (sixteen flips) within 60 ticks. | `BlockRedstoneTorch.field_150112_b` | **Kept.** |
+| A button's placement keeps bit 8 of whatever metadata the air at the spot had, so a button can be placed already pressed (and never scheduled to come out). | `BlockButton.onBlockPlaced` | **Kept.** |
+| Any entity touching a pressed wooden button lets it out at once (only arrows hold it in). | `BlockButton.activateButton` | **Kept.** |
+| A burnt-out redstone torch only lights again on a random tick or a neighbour change, not on its own schedule. | `BlockRedstoneTorch.updateTick` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

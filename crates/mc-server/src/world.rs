@@ -179,6 +179,8 @@ pub struct World {
     pub difficulty: i32,
     /// `Item.itemRand` (unseeded, shared by every item).
     item_rand: JavaRandom,
+    /// `BlockRedstoneTorch.field_150112_b` for this world.
+    torch_toggles: Vec<(i32, i32, i32, i64)>,
     /// `playAuxSFXAtEntity` calls of edits, for the server to send.
     effects: Vec<mc_world::edit::AuxEffect>,
     /// World spawn point (`SpawnX/Y/Z`).
@@ -276,6 +278,7 @@ impl World {
             fire_tick: true,
             difficulty: 1,
             item_rand: JavaRandom::new_unseeded(),
+            torch_toggles: Vec::new(),
             effects: Vec::new(),
             spawn: (0, 4, 0),
         }
@@ -328,6 +331,7 @@ impl World {
         let tile_drops = self.tile_drops;
         let skylight = self.skylight_subtracted;
         let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
+        let total_time = self.total_time;
         let recorded = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -336,11 +340,13 @@ impl World {
                 &mut self.light_queue,
             )
             .with_rand(&mut self.rand)
-            .with_item_rand(&mut self.item_rand);
+            .with_item_rand(&mut self.item_rand)
+            .with_torch_toggles(&mut self.torch_toggles);
             view.tile_drops = tile_drops;
             view.skylight_subtracted = skylight;
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
+            view.total_time = total_time;
             self.entities.update(&mut view, &self.items);
             Recorded::take(&mut view)
         };
@@ -439,6 +445,7 @@ impl World {
         let tile_drops = self.tile_drops;
         let skylight = self.skylight_subtracted;
         let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
+        let total_time = self.total_time;
         let recorded = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -447,11 +454,13 @@ impl World {
                 &mut self.light_queue,
             )
             .with_rand(&mut self.rand)
-            .with_item_rand(&mut self.item_rand);
+            .with_item_rand(&mut self.item_rand)
+            .with_torch_toggles(&mut self.torch_toggles);
             view.tile_drops = tile_drops;
             view.skylight_subtracted = skylight;
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
+            view.total_time = total_time;
             self.random_ticks.tick(&mut view, players, radius);
             Recorded::take(&mut view)
         };
@@ -476,6 +485,7 @@ impl World {
         let tile_drops = self.tile_drops;
         let skylight = self.skylight_subtracted;
         let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
+        let total_time = self.total_time;
         let (result, recorded) = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -484,11 +494,13 @@ impl World {
                 &mut self.light_queue,
             )
             .with_rand(&mut self.rand)
-            .with_item_rand(&mut self.item_rand);
+            .with_item_rand(&mut self.item_rand)
+            .with_torch_toggles(&mut self.torch_toggles);
             view.tile_drops = tile_drops;
             view.skylight_subtracted = skylight;
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
+            view.total_time = total_time;
             let result = f(&mut view);
             (result, Recorded::take(&mut view))
         };

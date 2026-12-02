@@ -52,6 +52,14 @@ pub trait BlockWorld {
     fn rand_snapshot(&self) -> mc_core::JavaRandom;
     /// The `doFireTick` game rule.
     fn fire_tick(&self) -> bool;
+    /// `getTotalWorldTime()`.
+    fn total_time(&self) -> i64;
+    /// `BlockRedstoneTorch.field_150112_b` for this world: recent torch
+    /// toggles (x, y, z, total time), oldest first.
+    fn torch_toggles(&mut self) -> &mut Vec<(i32, i32, i32, i64)>;
+    /// Why `notifyBlocksOfNeighborChange(x, y, z)` would need behaviour
+    /// that is not ported (`None`: it would not).
+    fn check_notify(&self, x: i32, y: i32, z: i32) -> Option<&'static str>;
     /// `difficultySetting.getDifficultyId()`.
     fn difficulty(&self) -> i32;
     /// `isBlockHighHumidity(x, y, z)`: the biome's rainfall is above 0.85
@@ -353,6 +361,36 @@ pub trait BlockBehavior: Send + Sync + Debug {
     fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
         let _ = (w, x, y, z);
         None
+    }
+
+    /// Why this block's `breakBlock` (it is being replaced) cannot run
+    /// here yet (`None` = it can).
+    fn refuse_break(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let _ = (w, x, y, z);
+        None
+    }
+
+    /// Why this block's `onBlockActivated` cannot run here yet.
+    fn refuse_activate(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let _ = (w, x, y, z);
+        None
+    }
+
+    /// `onEntityCollidedWithBlock` for an entity that is not an arrow.
+    fn on_entity_collided(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let _ = (w, x, y, z);
+    }
+
+    /// `isProvidingWeakPower(x, y, z, side)`.
+    fn weak_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        let _ = (w, x, y, z, side);
+        0
+    }
+
+    /// `isProvidingStrongPower(x, y, z, side)`.
+    fn strong_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        let _ = (w, x, y, z, side);
+        0
     }
 
     /// `onBlockAdded`, after the block was set.
@@ -924,9 +962,15 @@ impl BlockBehavior for Torch {
         z: i32,
         _neighbor: u16,
     ) {
-        // func_150108_b.
+        self.neighbour_check(w, x, y, z);
+    }
+}
+
+impl Torch {
+    /// `func_150108_b`: drops the torch whose block went; whether it did.
+    fn neighbour_check(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
         if !self.drop_if_cant_stay(w, x, y, z) {
-            return;
+            return true;
         }
         let meta = w.metadata(x, y, z);
         let lost = (meta == 1 && !normal_cube_default(w, x - 1, y, z, true))
@@ -938,6 +982,7 @@ impl BlockBehavior for Torch {
             drop_block_as_item(w, self.id, x, y, z, meta, 0);
             set_block_to_air(w, x, y, z);
         }
+        lost
     }
 }
 
@@ -1085,23 +1130,15 @@ impl BlockBehavior for Door {
         2
     }
 
+    /// The door reads the power around both halves.
     fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
         let lower = if w.metadata(x, y, z) & 8 != 0 {
             y - 1
         } else {
             y
         };
-        for dx in -3..=3 {
-            for dy in -3..=4 {
-                for dz in -3..=3 {
-                    let id = w.block(x + dx, lower + dy, z + dz);
-                    if w.blocks().def(id).is_some_and(|d| d.info.can_provide_power) {
-                        return Some("redstone power near a door");
-                    }
-                }
-            }
-        }
-        None
+        unported_power_near(w, x, lower, z, 2)
+            .or_else(|| unported_power_near(w, x, lower + 1, z, 2))
     }
 
     fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
@@ -1151,9 +1188,7 @@ impl BlockBehavior for Door {
             if broken {
                 drop_block_as_item(w, self.id, x, y, z, meta, 0);
             } else {
-                // isBlockIndirectlyGettingPowered at either half: no power
-                // source is near (refuse_reaction), so it is false.
-                let powered = false;
+                let powered = indirectly_powered(w, x, y, z) || indirectly_powered(w, x, y + 1, z);
                 let neighbor_powers = w
                     .blocks()
                     .def(neighbor)
@@ -2790,6 +2825,737 @@ fn portal_frame(w: &dyn BlockWorld, x: i32, y: i32, z: i32, axis: i32) -> bool {
     (3..=21).contains(&height) && portals == 0
 }
 
+/// `Block.isNormalCube()` of the block at a position.
+fn normal_cube(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    w.blocks().fast(w.block(x, y, z)).is_normal_cube
+}
+
+/// `isProvidingStrongPower(x, y, z, side)` of the block there.
+pub fn strong_power(w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+    let id = w.block(x, y, z);
+    w.blocks()
+        .behavior(id)
+        .filter(|b| b.ports("isProvidingStrongPower"))
+        .map_or(0, |b| b.strong_power(w, x, y, z, side))
+}
+
+/// `isProvidingWeakPower(x, y, z, side)` of the block there.
+pub fn weak_power(w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+    let id = w.block(x, y, z);
+    w.blocks()
+        .behavior(id)
+        .filter(|b| b.ports("isProvidingWeakPower"))
+        .map_or(0, |b| b.weak_power(w, x, y, z, side))
+}
+
+/// `Facing`: the six sides in vanilla's order, as offsets.
+const FACING: [(i32, i32, i32); 6] = [
+    (0, -1, 0),
+    (0, 1, 0),
+    (0, 0, -1),
+    (0, 0, 1),
+    (-1, 0, 0),
+    (1, 0, 0),
+];
+
+/// `World.getBlockPowerInput`: the strongest strong power into a block.
+pub fn block_power_input(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> i32 {
+    let mut best = 0;
+    for (side, (dx, dy, dz)) in FACING.iter().enumerate() {
+        best = best.max(strong_power(w, x + dx, y + dy, z + dz, side as i32));
+        if best >= 15 {
+            return best;
+        }
+    }
+    best
+}
+
+/// `World.getIndirectPowerLevelTo(x, y, z, side)`: a normal cube passes on
+/// the strong power it gets, anything else gives its weak power.
+pub fn indirect_power_to(w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+    if normal_cube(w, x, y, z) {
+        block_power_input(w, x, y, z)
+    } else {
+        weak_power(w, x, y, z, side)
+    }
+}
+
+/// `World.isBlockIndirectlyGettingPowered`.
+pub fn indirectly_powered(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    FACING
+        .iter()
+        .enumerate()
+        .any(|(side, (dx, dy, dz))| indirect_power_to(w, x + dx, y + dy, z + dz, side as i32) > 0)
+}
+
+/// A block within `r` (cube) whose power output is not ported: power read
+/// there would be wrong.
+pub fn unported_power_near(
+    w: &dyn BlockWorld,
+    x: i32,
+    y: i32,
+    z: i32,
+    r: i32,
+) -> Option<&'static str> {
+    for bx in x - r..=x + r {
+        for by in y - r..=y + r {
+            for bz in z - r..=z + r {
+                let id = w.block(bx, by, bz);
+                let Some(def) = w.blocks().def(id) else {
+                    continue;
+                };
+                let behavior = w.blocks().behavior(id);
+                for hook in ["isProvidingWeakPower", "isProvidingStrongPower"] {
+                    if def.info.overrides(hook) && !behavior.is_some_and(|b| b.ports(hook)) {
+                        return Some("redstone power not ported");
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The block a lever or button (`facing` = metadata & 7) is attached to.
+fn attached_to(facing: i32, x: i32, y: i32, z: i32, button: bool) -> (i32, i32, i32) {
+    match facing {
+        1 => (x - 1, y, z),
+        2 => (x + 1, y, z),
+        3 => (x, y, z - 1),
+        4 => (x, y, z + 1),
+        5 | 6 if !button => (x, y - 1, z),
+        0 | 7 if !button => (x, y + 1, z),
+        // BlockButton.updateNeighbor: anything else notifies below.
+        _ => (x, y - 1, z),
+    }
+}
+
+/// Whether notifying around the switch and the block it is attached to
+/// stays within ported behaviour.
+fn refuse_switch_notify(
+    w: &dyn BlockWorld,
+    x: i32,
+    y: i32,
+    z: i32,
+    button: bool,
+) -> Option<&'static str> {
+    let (ax, ay, az) = attached_to(i32::from(w.metadata(x, y, z) & 7), x, y, z, button);
+    w.check_notify(x, y, z)
+        .or_else(|| w.check_notify(ax, ay, az))
+}
+
+/// `BlockLever` and `BlockButton` (stone and wood): switches on the side
+/// of a normal cube (levers also on top and underneath) that power the
+/// block they hang on.
+#[derive(Debug)]
+struct Switch {
+    id: u16,
+    /// `BlockButton` (wooden: pressed by arrows, held longer).
+    button: Option<bool>,
+}
+
+impl Switch {
+    fn can_place_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let sides = normal_cube(w, x - 1, y, z)
+            || normal_cube(w, x + 1, y, z)
+            || normal_cube(w, x, y, z - 1)
+            || normal_cube(w, x, y, z + 1);
+        if self.button.is_some() {
+            sides
+        } else {
+            sides || has_solid_top_surface(w, x, y - 1, z) || normal_cube(w, x, y + 1, z)
+        }
+    }
+
+    /// `updateNeighbor` / the lever's notifications: around the switch and
+    /// around the block it hangs on.
+    fn notify(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, facing: i32) {
+        w.notify_neighbours(x, y, z, self.id);
+        let button = self.button.is_some();
+        if !button && !(0..=7).contains(&facing) {
+            return;
+        }
+        let (ax, ay, az) = attached_to(facing, x, y, z, button);
+        w.notify_neighbours(ax, ay, az, self.id);
+    }
+
+    fn click(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, pitch: f32) {
+        w.play_sound(
+            "random.click",
+            f64::from(x) + 0.5,
+            f64::from(y) + 0.5,
+            f64::from(z) + 0.5,
+            0.3,
+            pitch,
+        );
+    }
+
+    fn tick_rate_of(&self) -> i32 {
+        if self.button == Some(true) { 30 } else { 20 }
+    }
+
+    /// `BlockButton.activateButton` with no arrow in the button (arrows
+    /// are not ported): a pressed wooden button comes out.
+    pub(crate) fn release_wooden(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let meta = i32::from(w.metadata(x, y, z));
+        if meta & 8 == 0 {
+            return;
+        }
+        let facing = meta & 7;
+        w.set_metadata_with_notify(x, y, z, facing, 3);
+        self.notify(w, x, y, z, facing);
+        self.click(w, x, y, z, 0.5);
+    }
+}
+
+impl BlockBehavior for Switch {
+    fn ports(&self, hook: &str) -> bool {
+        match hook {
+            "onNeighborBlockChange"
+            | "breakBlock"
+            | "canPlaceBlockOnSide"
+            | "canPlaceBlockAt"
+            | "onBlockActivated"
+            | "onBlockPlaced"
+            | "getCollisionBoundingBoxFromPool"
+            | "setBlockBoundsBasedOnState"
+            | "isProvidingWeakPower"
+            | "isProvidingStrongPower" => true,
+            "onBlockPlacedBy" => self.button.is_none(),
+            "updateTick" | "onBlockClicked" | "tickRate" => self.button.is_some(),
+            // Only arrows press a wooden button; other entities can only
+            // let a pressed one out, which the entity physics does.
+            "onEntityCollidedWithBlock" => self.button == Some(true),
+            _ => false,
+        }
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        self.tick_rate_of()
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        self.can_place_at(w, x, y, z)
+    }
+
+    fn can_place_block_on_side(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+    ) -> bool {
+        match side {
+            0 if self.button.is_none() => normal_cube(w, x, y + 1, z),
+            1 if self.button.is_none() => has_solid_top_surface(w, x, y - 1, z),
+            2 => normal_cube(w, x, y, z + 1),
+            3 => normal_cube(w, x, y, z - 1),
+            4 => normal_cube(w, x + 1, y, z),
+            5 => normal_cube(w, x - 1, y, z),
+            _ => false,
+        }
+    }
+
+    fn on_block_placed_in(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        _hit: (f32, f32, f32),
+        metadata: i32,
+    ) -> i32 {
+        if self.button.is_some() {
+            // BlockButton.onBlockPlaced reads the metadata already there.
+            let here = i32::from(w.metadata(x, y, z));
+            let facing = if side == 2 && normal_cube(w, x, y, z + 1) {
+                4
+            } else if side == 3 && normal_cube(w, x, y, z - 1) {
+                3
+            } else if side == 4 && normal_cube(w, x + 1, y, z) {
+                2
+            } else if normal_cube(w, x - 1, y, z) {
+                // side 5 against it, or findSolidSide's first choice.
+                1
+            } else if normal_cube(w, x + 1, y, z) {
+                2
+            } else if normal_cube(w, x, y, z - 1) {
+                3
+            } else if normal_cube(w, x, y, z + 1) {
+                4
+            } else {
+                1
+            };
+            return facing + (here & 8);
+        }
+        let mut facing = -1;
+        if side == 0 && normal_cube(w, x, y + 1, z) {
+            facing = 0;
+        }
+        if side == 1 && has_solid_top_surface(w, x, y - 1, z) {
+            facing = 5;
+        }
+        if side == 2 && normal_cube(w, x, y, z + 1) {
+            facing = 4;
+        }
+        if side == 3 && normal_cube(w, x, y, z - 1) {
+            facing = 3;
+        }
+        if side == 4 && normal_cube(w, x + 1, y, z) {
+            facing = 2;
+        }
+        if side == 5 && normal_cube(w, x - 1, y, z) {
+            facing = 1;
+        }
+        facing + (metadata & 8)
+    }
+
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        if self.button.is_some() {
+            return;
+        }
+        let meta = i32::from(w.metadata(x, y, z));
+        let (facing, powered) = (meta & 7, meta & 8);
+        let turned =
+            mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 1 == 0;
+        // invertMetadata(1) = 5 (floor), invertMetadata(0) = 0 (ceiling).
+        if facing == 5 {
+            w.set_metadata_with_notify(x, y, z, if turned { 5 } else { 6 } | powered, 2);
+        } else if facing == 0 {
+            w.set_metadata_with_notify(x, y, z, if turned { 7 } else { 0 } | powered, 2);
+        }
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        // Losing its block it drops: its own and (powered) its block's
+        // neighbours are told.
+        let (ax, ay, az) = attached_to(
+            i32::from(w.metadata(x, y, z) & 7),
+            x,
+            y,
+            z,
+            self.button.is_some(),
+        );
+        w.check_reactions(x, y, z, self.id)
+            .or_else(|| w.check_reactions(ax, ay, az, self.id))
+    }
+
+    fn refuse_break(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if w.metadata(x, y, z) & 8 == 0 {
+            return None;
+        }
+        refuse_switch_notify(w, x, y, z, self.button.is_some())
+    }
+
+    fn refuse_activate(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if self.button.is_some() && w.metadata(x, y, z) & 8 != 0 {
+            return None;
+        }
+        refuse_switch_notify(w, x, y, z, self.button.is_some())
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if w.metadata(x, y, z) & 8 == 0 {
+            return None;
+        }
+        refuse_switch_notify(w, x, y, z, true)
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if !self.can_place_at(w, x, y, z) {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+            return;
+        }
+        let facing = i32::from(w.metadata(x, y, z) & 7);
+        let top = has_solid_top_surface(w, x, y - 1, z);
+        let lost = match facing {
+            1 => !normal_cube(w, x - 1, y, z),
+            2 => !normal_cube(w, x + 1, y, z),
+            3 => !normal_cube(w, x, y, z - 1),
+            4 => !normal_cube(w, x, y, z + 1),
+            5 | 6 if self.button.is_none() => !top,
+            0 | 7 if self.button.is_none() => !normal_cube(w, x, y + 1, z),
+            _ => false,
+        };
+        if lost {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let meta = i32::from(w.metadata(x, y, z));
+        let facing = meta & 7;
+        let on = 8 - (meta & 8);
+        if self.button.is_some() {
+            if on == 0 {
+                return true;
+            }
+            w.set_metadata_with_notify(x, y, z, facing + on, 3);
+            self.click(w, x, y, z, 0.6);
+            self.notify(w, x, y, z, facing);
+            w.schedule_update(x, y, z, self.id, self.tick_rate_of());
+            return true;
+        }
+        w.set_metadata_with_notify(x, y, z, facing + on, 3);
+        self.click(w, x, y, z, if on > 0 { 0.6 } else { 0.5 });
+        self.notify(w, x, y, z, facing);
+        true
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, metadata: u8) {
+        if metadata & 8 != 0 {
+            self.notify(w, x, y, z, i32::from(metadata & 7));
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let meta = i32::from(w.metadata(x, y, z));
+        if meta & 8 == 0 {
+            return;
+        }
+        if self.button == Some(true) {
+            // activateButton: no arrow holds it in.
+            self.release_wooden(w, x, y, z);
+        } else {
+            let facing = meta & 7;
+            w.set_metadata_with_notify(x, y, z, facing, 3);
+            self.notify(w, x, y, z, facing);
+            self.click(w, x, y, z, 0.5);
+        }
+    }
+
+    fn on_entity_collided(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // activateButton without an arrow inside: a pressed wooden button
+        // comes out (when that is ported here; otherwise it stays in).
+        if self.button == Some(true)
+            && w.metadata(x, y, z) & 8 != 0
+            && refuse_switch_notify(w, x, y, z, true).is_none()
+        {
+            self.release_wooden(w, x, y, z);
+        }
+    }
+
+    fn weak_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, _side: i32) -> i32 {
+        if w.metadata(x, y, z) & 8 != 0 { 15 } else { 0 }
+    }
+
+    fn strong_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        let meta = i32::from(w.metadata(x, y, z));
+        if meta & 8 == 0 {
+            return 0;
+        }
+        let toward = match meta & 7 {
+            0 | 7 if self.button.is_none() => 0,
+            5 => 1,
+            6 if self.button.is_none() => 1,
+            4 => 2,
+            3 => 3,
+            2 => 4,
+            1 => 5,
+            _ => return 0,
+        };
+        if side == toward { 15 } else { 0 }
+    }
+}
+
+/// `BlockCompressedPowered` (the block of redstone): always gives weak
+/// power 15.
+#[derive(Debug)]
+struct RedstoneBlock;
+
+impl BlockBehavior for RedstoneBlock {
+    fn ports(&self, hook: &str) -> bool {
+        hook == "isProvidingWeakPower"
+    }
+
+    fn weak_power(&self, _w: &dyn BlockWorld, _x: i32, _y: i32, _z: i32, _side: i32) -> i32 {
+        15
+    }
+}
+
+/// `BlockRedstoneTorch`: a torch that is lit unless the block it stands
+/// on or hangs from is powered; it powers the block above it. Toggled
+/// eight times within 60 ticks, it burns out for a while.
+#[derive(Debug)]
+struct RedstoneTorch {
+    torch: Torch,
+    lit: bool,
+}
+
+impl RedstoneTorch {
+    fn other(&self, w: &dyn BlockWorld) -> Option<u16> {
+        w.blocks().id_from_name(if self.lit {
+            "unlit_redstone_torch"
+        } else {
+            "redstone_torch"
+        })
+    }
+
+    /// `func_150110_m`: the block it is on is powered (from any side but
+    /// the torch's).
+    fn attached_powered(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        match w.metadata(x, y, z) {
+            5 => indirect_power_to(w, x, y - 1, z, 0) > 0,
+            3 => indirect_power_to(w, x, y, z - 1, 2) > 0,
+            4 => indirect_power_to(w, x, y, z + 1, 3) > 0,
+            1 => indirect_power_to(w, x - 1, y, z, 4) > 0,
+            2 => indirect_power_to(w, x + 1, y, z, 5) > 0,
+            _ => false,
+        }
+    }
+
+    /// `func_150111_a`: records a toggle (when `add`) and tells whether
+    /// this torch has toggled eight times in the list.
+    fn burnt_out(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, add: bool) -> bool {
+        let now = w.total_time();
+        let toggles = w.torch_toggles();
+        if add {
+            toggles.push((x, y, z, now));
+        }
+        toggles
+            .iter()
+            .filter(|t| (t.0, t.1, t.2) == (x, y, z))
+            .take(8)
+            .count()
+            >= 8
+    }
+
+    fn notify_around(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, id: u16) {
+        for (dx, dy, dz) in [
+            (0, -1, 0),
+            (0, 1, 0),
+            (-1, 0, 0),
+            (1, 0, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+        ] {
+            w.notify_neighbours(x + dx, y + dy, z + dz, id);
+        }
+    }
+
+    /// The notifications a lit torch sends when it appears or goes.
+    fn refuse_notify_around(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        [
+            (0, -1, 0),
+            (0, 1, 0),
+            (-1, 0, 0),
+            (1, 0, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+        ]
+        .iter()
+        .find_map(|&(dx, dy, dz)| w.check_notify(x + dx, y + dy, z + dz))
+    }
+}
+
+impl BlockBehavior for RedstoneTorch {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "getItemDropped"
+                | "canPlaceBlockAt"
+                | "onBlockPlaced"
+                | "getCollisionBoundingBoxFromPool"
+                | "isProvidingWeakPower"
+                | "isProvidingStrongPower"
+                | "tickRate"
+                | "collisionRayTrace"
+                | "getItem"
+        )
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        2
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        self.torch.can_place_block_at(w, x, y, z)
+    }
+
+    fn on_block_placed_in(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        hit: (f32, f32, f32),
+        metadata: i32,
+    ) -> i32 {
+        self.torch
+            .on_block_placed_in(w, x, y, z, side, hit, metadata)
+    }
+
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if self.lit {
+            Self::refuse_notify_around(w, x, y, z)
+        } else {
+            None
+        }
+    }
+
+    fn refuse_break(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        self.refuse_add(w, x, y, z)
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        // It may drop (a lit one tells the blocks around), and it reads
+        // the power of the block it is on.
+        unported_power_near(w, x, y, z, 2).or_else(|| {
+            if self.lit {
+                [
+                    (0, -1, 0),
+                    (0, 1, 0),
+                    (-1, 0, 0),
+                    (1, 0, 0),
+                    (0, 0, -1),
+                    (0, 0, 1),
+                ]
+                .iter()
+                .find_map(|&(dx, dy, dz)| w.check_reactions(x + dx, y + dy, z + dz, self.torch.id))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if let Some(what) = unported_power_near(w, x, y, z, 2) {
+            return Some(what);
+        }
+        let powered = Self::attached_powered(w, x, y, z);
+        if powered != self.lit {
+            return None;
+        }
+        // It turns into the other torch.
+        let other = self.other(w)?;
+        w.check_edit(x, y, z, other)
+            .or_else(|| Self::refuse_notify_around(w, x, y, z))
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.metadata(x, y, z) == 0 {
+            self.torch.on_block_added(w, x, y, z);
+        }
+        if self.lit {
+            self.notify_around(w, x, y, z, self.torch.id);
+        }
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        if self.lit {
+            self.notify_around(w, x, y, z, self.torch.id);
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if self.torch.neighbour_check(w, x, y, z) {
+            return;
+        }
+        let powered = Self::attached_powered(w, x, y, z);
+        if self.lit == powered {
+            w.schedule_update(x, y, z, self.torch.id, 2);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let powered = Self::attached_powered(w, x, y, z);
+        let now = w.total_time();
+        let toggles = w.torch_toggles();
+        while toggles.first().is_some_and(|t| now - t.3 > 60) {
+            toggles.remove(0);
+        }
+        let Some(other) = self.other(w) else {
+            return;
+        };
+        if self.lit {
+            if powered {
+                let meta = i32::from(w.metadata(x, y, z));
+                w.set_block_with_flags(x, y, z, other, meta, 3);
+                if Self::burnt_out(w, x, y, z, true) {
+                    let pitch = 2.6 + (w.rand().next_float() - w.rand().next_float()) * 0.8;
+                    w.play_sound(
+                        "random.fizz",
+                        f64::from(x as f32 + 0.5),
+                        f64::from(y as f32 + 0.5),
+                        f64::from(z as f32 + 0.5),
+                        0.5,
+                        pitch,
+                    );
+                    // Five smoke particles, each from three doubles.
+                    for _ in 0..15 {
+                        w.rand().next_double();
+                    }
+                }
+            }
+        } else if !powered && !Self::burnt_out(w, x, y, z, false) {
+            let meta = i32::from(w.metadata(x, y, z));
+            w.set_block_with_flags(x, y, z, other, meta, 3);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        item_from_block(w.blocks(), w.blocks().id_from_name("redstone_torch")?)
+    }
+
+    fn weak_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        if !self.lit {
+            return 0;
+        }
+        let toward = match w.metadata(x, y, z) {
+            5 => 1,
+            3 => 3,
+            4 => 2,
+            1 => 5,
+            2 => 4,
+            _ => -1,
+        };
+        if side == toward { 0 } else { 15 }
+    }
+
+    fn strong_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        if side == 0 {
+            self.weak_power(w, x, y, z, side)
+        } else {
+            0
+        }
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -2866,6 +3632,20 @@ pub(crate) fn vanilla_behavior(
             })
         }
         "BlockMelon" => Arc::new(Melon),
+        "BlockLever" => Arc::new(Switch { id, button: None }),
+        "BlockButtonStone" => Arc::new(Switch {
+            id,
+            button: Some(false),
+        }),
+        "BlockButtonWood" => Arc::new(Switch {
+            id,
+            button: Some(true),
+        }),
+        "BlockCompressedPowered" => Arc::new(RedstoneBlock),
+        "BlockRedstoneTorch" => Arc::new(RedstoneTorch {
+            torch: Torch { id },
+            lit: blocks.def(id)?.info.name == "minecraft:redstone_torch",
+        }),
         "BlockFire" => Arc::new(Fire {
             id,
             table: std::sync::OnceLock::new(),

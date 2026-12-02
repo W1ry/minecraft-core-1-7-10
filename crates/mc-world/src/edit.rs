@@ -326,6 +326,18 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn fire_tick(&self) -> bool {
         self.fire_tick
     }
+    fn total_time(&self) -> i64 {
+        self.total_time
+    }
+    fn torch_toggles(&mut self) -> &mut Vec<(i32, i32, i32, i64)> {
+        match self.torch_toggles {
+            Some(ref mut t) => t,
+            None => &mut self.own_torch_toggles,
+        }
+    }
+    fn check_notify(&self, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        self.check_neighbours(x, y, z).err().map(|u| u.what)
+    }
     fn difficulty(&self) -> i32 {
         self.difficulty
     }
@@ -611,8 +623,15 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 what: "hasComparatorInputOverride",
             });
         }
-        if let Some(u) = missing_hook(self.blocks, self.block_at(x, y, z), REPLACE_HOOKS) {
+        let old = self.block_at(x, y, z);
+        if let Some(u) = missing_hook(self.blocks, old, REPLACE_HOOKS) {
             return Err(u);
+        }
+        if let Some(what) = self
+            .behavior(old)
+            .and_then(|b| b.refuse_break(self, x, y, z))
+        {
+            return Err(Unsupported { block: old, what });
         }
         self.check_neighbours(x, y, z)
     }
@@ -1681,7 +1700,7 @@ mod tests {
     }
 
     #[test]
-    fn doors_refuse_to_react_near_redstone_power() {
+    fn doors_refuse_to_react_near_unported_power() {
         let blocks = BlockRegistry::vanilla();
         let items = ItemRegistry::vanilla();
         let mut grid = flat(&blocks);
@@ -1704,17 +1723,19 @@ mod tests {
         assert_eq!(placed, PlaceOutcome::Used(None));
         assert_eq!(world.block_id(3, 5, 3), 64);
         assert_eq!(world.block_id(3, 6, 3), 64);
-        // Without power around, the block beside it can go.
         assert!(world.set_block(4, 5, 3, 1, 0));
-        assert!(world.check_set_block(4, 5, 3, 0).is_ok());
-        // A lever three blocks away could power it: refused.
+        // A lever's power is ported: the door may react.
         let lever = blocks.id_from_name("lever").unwrap();
-        world.set_block_with_flags(6, 5, 3, lever, 0, 2);
+        world.set_block_with_flags(5, 5, 3, lever, 5, 2);
+        assert!(world.check_set_block(4, 5, 3, 0).is_ok());
+        // Redstone dust two blocks away would be read: refused.
+        let dust = blocks.id_from_name("redstone_wire").unwrap();
+        world.set_block_with_flags(3, 5, 5, dust, 0, 2);
         assert_eq!(
             world.check_set_block(4, 5, 3, 0),
             Err(Unsupported {
                 block: 64,
-                what: "redstone power near a door",
+                what: "redstone power not ported",
             })
         );
     }
