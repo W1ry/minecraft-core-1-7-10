@@ -130,6 +130,9 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub fire_tick: bool,
     /// `getTotalWorldTime()`.
     pub total_time: i64,
+    /// `pendingTickListEntriesThisTick`: the scheduled updates of this tick
+    /// not run yet, as (x, y, z, tick class of the block).
+    pub pending_this_tick: Vec<(i32, i32, i32, u16)>,
     /// Recent redstone torch toggles (a private list when the caller gave
     /// none).
     pub(crate) torch_toggles: Option<&'a mut Vec<(i32, i32, i32, i64)>>,
@@ -177,6 +180,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             tool_damage: 0,
             fire_tick: true,
             total_time: 0,
+            pending_this_tick: Vec::new(),
             torch_toggles: None,
             own_torch_toggles: Vec::new(),
             difficulty: 2,

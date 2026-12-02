@@ -83,6 +83,10 @@ pub struct Scheduled {
     pub block: u16,
     /// Delay in ticks.
     pub delay: i32,
+    /// `priority`.
+    pub priority: i32,
+    /// Only the id an `isBlockTickScheduledThisTick` probe takes.
+    pub probe: bool,
 }
 
 /// A `playSoundEffect` call recorded by an edit.
@@ -307,12 +311,52 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     ) -> bool {
         Lighting::set_block_with_flags(self, x, y, z, block, metadata, flags)
     }
-    fn schedule_update(&mut self, x: i32, y: i32, z: i32, block: u16, delay: i32) {
+    fn schedule_update_with_priority(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        block: u16,
+        delay: i32,
+        priority: i32,
+    ) {
         self.schedules.push(Scheduled {
             pos: (x, y, z),
             block,
             delay,
+            priority,
+            probe: false,
         });
+    }
+    fn tick_scheduled_this_tick(&mut self, x: i32, y: i32, z: i32, block: u16) -> bool {
+        self.schedules.push(Scheduled {
+            pos: (x, y, z),
+            block,
+            delay: 0,
+            priority: 0,
+            probe: true,
+        });
+        let class = tick_class(self.blocks, block);
+        self.pending_this_tick.contains(&(x, y, z, class))
+    }
+    fn notify_block(&mut self, x: i32, y: i32, z: i32, block: u16) {
+        let id = self.block_at(x, y, z);
+        if let Some(b) = self.behavior(id)
+            && b.ports("onNeighborBlockChange")
+        {
+            b.on_neighbor_block_change(self, x, y, z, block);
+        }
+    }
+    fn notify_neighbours_except(&mut self, x: i32, y: i32, z: i32, block: u16, side: i32) {
+        // NEIGHBOURS is -x, +x, -y, +y, -z, +z: sides 4, 5, 0, 1, 2, 3.
+        for ((dx, dy, dz), s) in NEIGHBOURS.into_iter().zip([4, 5, 0, 1, 2, 3]) {
+            if s != side {
+                self.notify_block(x + dx, y + dy, z + dz, block);
+            }
+        }
+    }
+    fn check_block_reaction(&self, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        self.check_neighbour(x, y, z, None).err().map(|u| u.what)
     }
     fn notify_neighbours(&mut self, x: i32, y: i32, z: i32, block: u16) {
         Lighting::notify_neighbours(self, x, y, z, block);
@@ -468,6 +512,20 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     ) -> Result<(), Unsupported> {
         for (dx, dy, dz) in NEIGHBOURS {
             let (nx, ny, nz) = (x.wrapping_add(dx), y.wrapping_add(dy), z.wrapping_add(dz));
+            self.check_neighbour(nx, ny, nz, skip)?;
+        }
+        Ok(())
+    }
+
+    /// One block's part of [`Self::check_neighbours_except`].
+    fn check_neighbour(
+        &self,
+        nx: i32,
+        ny: i32,
+        nz: i32,
+        skip: Option<u16>,
+    ) -> Result<(), Unsupported> {
+        {
             if (0..256).contains(&ny) && self.chunks.chunk(nx >> 4, nz >> 4).is_none() {
                 return Err(Unsupported {
                     block: 0,
@@ -476,13 +534,13 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             }
             let id = self.block_at(nx, ny, nz);
             if Some(id) == skip {
-                continue;
+                return Ok(());
             }
             if let Some(u) = missing_hook(self.blocks, id, &["onNeighborBlockChange"]) {
                 return Err(u);
             }
             if skip.is_some() {
-                continue;
+                return Ok(());
             }
             if let Some(b) = self.blocks.behavior(id)
                 && b.ports("onNeighborBlockChange")
@@ -686,10 +744,18 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         self.check_harvest(x, y, z)?;
         let id = self.block_at(x, y, z);
         let meta = self.block_metadata(x, y, z);
-        if let Some(b) = self.behavior(id) {
+        let behavior = self.behavior(id);
+        if let Some(b) = &behavior {
             b.on_block_harvested(self, x, y, z, meta, creative);
         }
-        Ok(self.set_block(x, y, z, 0, 0))
+        let removed = self.set_block(x, y, z, 0, 0);
+        if removed
+            && let Some(b) = &behavior
+            && b.ports("onBlockDestroyedByPlayer")
+        {
+            b.on_block_destroyed_by_player(self, x, y, z, meta);
+        }
+        Ok(removed)
     }
 
     /// `World.setBlock(x, y, z, block, metadata, 3)`: the chunk edit (with
@@ -991,7 +1057,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             "ItemReed" => {
                 let mut everyone = others.to_vec();
                 everyone.push(user.bounding_box);
-                return self.use_reed(item, stack, (x, y, z), side, hit, &everyone);
+                return self.use_reed(item, stack, (x, y, z), side, hit, &everyone, user.placer);
             }
             _ => {}
         }
@@ -1151,6 +1217,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// `ItemReed.onItemUse`: like `ItemBlock` for the block it stands for,
     /// but without the height check, with every entity in the way (the
     /// user too), and `true` even when nothing was placed.
+    #[allow(clippy::too_many_arguments)]
     fn use_reed(
         &mut self,
         item: &VanillaItem,
@@ -1159,6 +1226,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         side: i32,
         hit: (f32, f32, f32),
         everyone: &[AxisAlignedBB],
+        placer: Placer,
     ) -> PlaceOutcome {
         let Some(block) = REED_ITEMS
             .iter()
@@ -1199,6 +1267,11 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             .as_ref()
             .map_or(0, |b| b.on_block_placed_in(self, x, y, z, side, hit, 0));
         if self.set_block(x, y, z, block, metadata) {
+            if self.block_at(x, y, z) == block
+                && let Some(b) = &behavior
+            {
+                b.on_block_placed_by(self, x, y, z, placer);
+            }
             self.play_place_sound(block, x, y, z);
             stack.size -= 1;
         }
@@ -1788,9 +1861,9 @@ mod tests {
         let lever = blocks.id_from_name("lever").unwrap();
         world.set_block_with_flags(5, 5, 3, lever, 5, 2);
         assert!(world.check_set_block(4, 5, 3, 0).is_ok());
-        // A repeater two blocks away would be read: refused.
-        let repeater = blocks.id_from_name("unpowered_repeater").unwrap();
-        world.set_block_with_flags(3, 5, 5, repeater, 0, 2);
+        // A comparator two blocks away would be read: refused.
+        let comparator = blocks.id_from_name("unpowered_comparator").unwrap();
+        world.set_block_with_flags(3, 5, 5, comparator, 0, 2);
         assert_eq!(
             world.check_set_block(4, 5, 3, 0),
             Err(Unsupported {

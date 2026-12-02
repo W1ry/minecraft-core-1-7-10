@@ -386,7 +386,8 @@ fn lighting_matches_vanilla() {
                 for _ in 0..a[0] {
                     now += 1;
                     let due = ticks.take_due(&blocks, now);
-                    for entry in due {
+                    for (i, entry) in due.iter().copied().enumerate() {
+                        let rest = TickList::this_tick_keys(&blocks, &due[i + 1..]);
                         let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
                             .with_rand(&mut rand)
                             .with_item_rand(&mut item_rand)
@@ -394,6 +395,7 @@ fn lighting_matches_vanilla() {
                         view.skylight_subtracted = skylight;
                         view.difficulty = difficulty;
                         view.total_time = now;
+                        view.pending_this_tick = rest;
                         match view.run_tick(&entry) {
                             TickRun::Ran | TickRun::Skipped => {}
                             TickRun::ChunkMissing => ticks.consume_probe_id(),
@@ -517,7 +519,11 @@ fn apply(
     for s in schedules {
         let (x, y, z) = s.pos;
         let loaded = (0..256).contains(&y) && chunks.0.contains_key(&(x >> 4, z >> 4));
-        ticks.schedule(blocks, s.pos, s.block, s.delay, 0, now, loaded);
+        if s.probe {
+            ticks.consume_probe_id();
+            continue;
+        }
+        ticks.schedule(blocks, s.pos, s.block, s.delay, s.priority, now, loaded);
     }
 }
 

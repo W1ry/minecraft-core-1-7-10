@@ -1314,6 +1314,89 @@ public class McWorldLightGolden {
         }
         snapshot();
 
+        // Repeaters (chunks (0, -1)): placed facing away from the player,
+        // delays set by right clicks, a line from a lever through dust and
+        // two repeaters to an iron door, repeaters locked from either side,
+        // a lock and its repeater switching in the same tick, two levers
+        // flipped in one tick (update priorities), a pulse shorter than the
+        // delay, one placed onto a powered input, one on glass (not placed),
+        // one losing its ground, and a powered one broken. A snapshot after
+        // every tick.
+        seed(3333);
+        use(69, 0, 0, 4, -12, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 1, 4, -12, 1, 8, 16, 8, 0.0F);
+        use(356, 0, 2, 4, -12, 1, 8, 16, 8, -90.0F);
+        use(331, 0, 3, 4, -12, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 4, 4, -12, 1, 8, 16, 8, 0.0F);
+        use(356, 0, 5, 4, -12, 1, 8, 16, 8, -90.0F);
+        activate(5, 5, -12);
+        activate(5, 5, -12);
+        activate(5, 5, -12);
+        use(330, 0, 6, 4, -12, 1, 8, 16, 8, -90.0F);
+        use(69, 0, 0, 4, -9, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 1, 4, -9, 1, 8, 16, 8, 0.0F);
+        use(356, 0, 2, 4, -9, 1, 8, 16, 8, -90.0F);
+        use(331, 0, 3, 4, -9, 1, 8, 16, 8, 0.0F);
+        use(356, 0, 2, 4, -8, 1, 8, 16, 8, 180.0F);
+        use(331, 0, 2, 4, -7, 1, 8, 16, 8, 0.0F);
+        use(69, 0, 2, 4, -6, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 1, 4, -8, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 1, 4, -7, 1, 8, 16, 8, 0.0F);
+        use(69, 0, 0, 4, -7, 1, 8, 16, 8, 0.0F);
+        use(356, 0, 6, 4, -8, 1, 8, 16, 8, 180.0F);
+        use(331, 0, 6, 4, -7, 1, 8, 16, 8, 0.0F);
+        use(69, 0, 6, 4, -6, 1, 8, 16, 8, 0.0F);
+        use(356, 0, 7, 4, -8, 1, 8, 16, 8, 90.0F);
+        use(331, 0, 8, 4, -8, 1, 8, 16, 8, 0.0F);
+        use(69, 0, 9, 4, -8, 1, 8, 16, 8, 0.0F);
+        use(69, 0, 10, 4, -14, 1, 8, 16, 8, 0.0F);
+        use(356, 0, 11, 4, -14, 1, 8, 16, 8, -90.0F);
+        use(330, 0, 12, 4, -14, 1, 8, 16, 8, -90.0F);
+        use(69, 0, 10, 4, -11, 1, 8, 16, 8, 0.0F);
+        use(356, 0, 11, 4, -11, 1, 8, 16, 8, -90.0F);
+        use(330, 0, 12, 4, -11, 1, 8, 16, 8, -90.0F);
+        setBlock(8, 4, -14, 20, 0);
+        use(356, 0, 8, 4, -14, 1, 8, 16, 8, 0.0F);
+        snapshot();
+        activate(0, 5, -12);
+        for (int i = 0; i < 16; i++) { ticks(1); snapshot(); }
+        activate(0, 5, -12);
+        for (int i = 0; i < 16; i++) { ticks(1); snapshot(); }
+        activate(0, 5, -12);
+        activate(0, 5, -12);
+        for (int i = 0; i < 12; i++) { ticks(1); snapshot(); }
+        activate(2, 5, -6);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        activate(0, 5, -9);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        activate(2, 5, -6);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        activate(0, 5, -9);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        activate(0, 5, -7);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        activate(9, 5, -8);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        activate(6, 5, -6);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        activate(10, 5, -14);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        activate(10, 5, -11);
+        activate(10, 5, -14);
+        for (int i = 0; i < 6; i++) { ticks(1); snapshot(); }
+        activate(10, 5, -16);
+        use(69, 0, 0, 4, -15, 1, 8, 16, 8, 0.0F);
+        activate(0, 5, -15);
+        use(356, 0, 1, 4, -15, 1, 8, 16, 8, -90.0F);
+        for (int i = 0; i < 4; i++) { ticks(1); snapshot(); }
+        activate(0, 5, -12);
+        ticks(16);
+        harvest(5, 5, -12);
+        ticks(6);
+        setBlock(2, 4, -12, 0, 0);
+        ticks(6);
+        snapshot();
+
         // Random ticks (WorldServer.func_147456_g) around a player in
         // chunk (0, 0): the active chunks in HashSet order, the light check,
         // cave ambience, water freezing in a cold biome, and the random

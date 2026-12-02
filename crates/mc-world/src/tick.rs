@@ -158,6 +158,19 @@ impl TickList {
         self.insert(blocks, entry);
     }
 
+    /// The keys `isBlockTickScheduledThisTick` compares for these entries
+    /// (position and the block's tick class).
+    #[must_use]
+    pub fn this_tick_keys(
+        blocks: &BlockRegistry,
+        entries: &[TickEntry],
+    ) -> Vec<(i32, i32, i32, u16)> {
+        entries
+            .iter()
+            .map(|e| (e.x, e.y, e.z, tick_class(blocks, e.block)))
+            .collect()
+    }
+
     /// The `isBlockTickScheduledThisTick` probe consumes an entry id.
     pub fn consume_probe_id(&mut self) {
         self.next_id += 1;

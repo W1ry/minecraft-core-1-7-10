@@ -542,6 +542,10 @@ impl World {
             self.mark_block_for_update(x, y, z);
         }
         for s in schedules {
+            if s.probe {
+                self.ticks.consume_probe_id();
+                continue;
+            }
             let (x, y, z) = s.pos;
             let loaded = (0..256).contains(&y) && self.columns.contains_key(&(x >> 4, z >> 4));
             self.ticks.schedule(
@@ -549,7 +553,7 @@ impl World {
                 s.pos,
                 s.block,
                 s.delay,
-                0,
+                s.priority,
                 self.total_time,
                 loaded,
             );
@@ -562,9 +566,12 @@ impl World {
     /// after the block's tick rate instead of running.
     pub fn tick_updates(&mut self) {
         let now = self.total_time;
-        for entry in self.ticks.take_due(&self.blocks, now) {
+        let due = self.ticks.take_due(&self.blocks, now);
+        for (i, entry) in due.iter().enumerate() {
+            let rest = TickList::this_tick_keys(&self.blocks, &due[i + 1..]);
             let (run, rate) = self.edit(|w| {
-                let run = w.run_tick(&entry);
+                w.pending_this_tick = rest;
+                let run = w.run_tick(entry);
                 let rate = w
                     .blocks
                     .behavior(entry.block)
