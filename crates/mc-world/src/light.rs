@@ -130,6 +130,8 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub fire_tick: bool,
     /// `getTotalWorldTime()`.
     pub total_time: i64,
+    /// The entities' boxes as `getEntitiesWithinAABB` sees them now.
+    pub entity_boxes: Vec<crate::entity::EntityBox>,
     /// `pendingTickListEntriesThisTick`: the scheduled updates of this tick
     /// not run yet, as (x, y, z, tick class of the block).
     pub pending_this_tick: Vec<(i32, i32, i32, u16)>,
@@ -180,6 +182,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             tool_damage: 0,
             fire_tick: true,
             total_time: 0,
+            entity_boxes: Vec::new(),
             pending_this_tick: Vec::new(),
             torch_toggles: None,
             own_torch_toggles: Vec::new(),

@@ -21,7 +21,7 @@ use tracing::{info, warn};
 
 use crate::lists::ServerLists;
 
-mod interaction;
+pub(crate) mod interaction;
 use crate::persistence::SaveWorker;
 use crate::player::Player;
 use crate::properties::ServerProperties;
@@ -306,6 +306,19 @@ impl Server {
         self.broadcast(clientbound::Chat { message });
     }
 
+    /// The players' boxes for the world's entity queries.
+    fn refresh_player_boxes(&mut self) {
+        self.world.player_boxes = self
+            .players
+            .iter()
+            .map(|p| mc_world::entity::EntityBox {
+                id: p.entity_id,
+                bb: p.bounding_box(),
+                living: true,
+            })
+            .collect();
+    }
+
     /// `MinecraftServer.tick`.
     pub fn tick(&mut self) {
         self.tick_counter += 1;
@@ -319,6 +332,7 @@ impl Server {
             self.broadcast(time);
         }
         self.world.tick_time();
+        self.refresh_player_boxes();
         // tickUpdates(false): scheduled block updates.
         self.world.tick_updates();
         let mut positions = std::mem::take(&mut self.positions);
@@ -485,6 +499,13 @@ impl Server {
             _ => {}
         }
         let radius = self.view_radius;
+        let moving = matches!(
+            packet,
+            PlayServerbound::Player(_)
+                | PlayServerbound::PlayerPosition(_)
+                | PlayServerbound::PlayerLook(_)
+                | PlayServerbound::PlayerPosLook(_)
+        );
         let player = &mut self.players[index];
         let mut picked_at = None;
         let mut creative_drop = None;
@@ -542,6 +563,12 @@ impl Server {
             // window clicks, settings, plugin channels, ...) are later
             // items; they are accepted and dropped.
             _ => {}
+        }
+        if moving {
+            // moveEntity's doBlockCollisions: plates and wooden buttons.
+            self.refresh_player_boxes();
+            let bb = self.players[index].bounding_box();
+            self.world.edit(|w| w.player_block_collisions(&bb));
         }
         if let Some(pos) = picked_at {
             self.pickup_items(index, pos);

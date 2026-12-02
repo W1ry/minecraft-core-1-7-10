@@ -39,6 +39,20 @@ fn list_index(y: f64) -> i32 {
 }
 
 impl EntityList {
+    /// The loaded entities' boxes, in tick order.
+    #[must_use]
+    pub fn boxes(&self) -> Vec<super::EntityBox> {
+        self.loaded
+            .iter()
+            .filter_map(|id| self.items.get(id))
+            .map(|e| super::EntityBox {
+                id: e.base().id,
+                bb: e.base().bb,
+                living: false,
+            })
+            .collect()
+    }
+
     /// An empty list.
     #[must_use]
     pub fn new() -> Self {
@@ -217,6 +231,11 @@ impl EntityList {
     /// `World.updateEntities` (the regular entities): ticks each loaded
     /// entity in order, moves it between chunk lists, and drops the dead.
     pub fn update<M: ChunkMap + ?Sized>(&mut self, w: &mut Lighting<'_, M>, items: &ItemRegistry) {
+        // getEntitiesWithinAABB sees every loaded entity (players come from
+        // the caller), each as far as it has moved this tick.
+        w.entity_boxes.retain(|b| b.living);
+        let own: Vec<_> = self.boxes();
+        w.entity_boxes.extend(own);
         let mut i = 0;
         while i < self.loaded.len() {
             let id = self.loaded[i];
@@ -227,7 +246,11 @@ impl EntityList {
             if !e.base().dead {
                 self.update_entity(w, items, &mut e);
             }
+            if let Some(b) = w.entity_boxes.iter_mut().find(|b| b.id == id) {
+                b.bb = e.base().bb;
+            }
             if e.base().dead {
+                w.entity_boxes.retain(|b| b.id != id);
                 let (cx, cy, cz) = e.base().chunk_coord;
                 if e.base().added_to_chunk && w.chunks.chunk(cx, cz).is_some() {
                     self.remove_from_chunk(cx, cz, cy, id);

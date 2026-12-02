@@ -55,7 +55,7 @@ fn offset(x: i32, y: i32, z: i32, side: i32) -> (i32, i32, i32) {
 }
 
 /// `Entity.setPosition` bounding box of a player (`yOffset` 0 on the server).
-fn player_box(pos: (f64, f64, f64)) -> AxisAlignedBB {
+pub(crate) fn player_box(pos: (f64, f64, f64)) -> AxisAlignedBB {
     let half = f64::from(PLAYER_WIDTH / 2.0);
     let height = f64::from(PLAYER_HEIGHT);
     AxisAlignedBB::new(

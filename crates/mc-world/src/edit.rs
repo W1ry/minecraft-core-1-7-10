@@ -374,6 +374,12 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn total_time(&self) -> i64 {
         self.total_time
     }
+    fn entities_touching(&self, bb: &AxisAlignedBB, living: bool) -> usize {
+        self.entity_boxes
+            .iter()
+            .filter(|e| (!living || e.living) && e.bb.intersects_with(bb))
+            .count()
+    }
     fn torch_toggles(&mut self) -> &mut Vec<(i32, i32, i32, i64)> {
         match self.torch_toggles {
             Some(ref mut t) => t,
@@ -1461,6 +1467,44 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             }))
         } else {
             PlaceOutcome::Used(None)
+        }
+    }
+}
+
+impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
+    /// `Entity.doBlockCollisions` for a player's box: the blocks it touches
+    /// that react to any entity (pressure plates, wooden buttons). A
+    /// player's own fire, cactus and web effects need health and are not
+    /// ported.
+    pub fn player_block_collisions(&mut self, bb: &AxisAlignedBB) {
+        use mc_core::math::floor_double;
+        let x0 = floor_double(bb.min_x + 0.001);
+        let y0 = floor_double(bb.min_y + 0.001);
+        let z0 = floor_double(bb.min_z + 0.001);
+        let x1 = floor_double(bb.max_x - 0.001);
+        let y1 = floor_double(bb.max_y - 0.001);
+        let z1 = floor_double(bb.max_z - 0.001);
+        if !self.check_chunks_exist(x0, y0, z0, x1, y1, z1) {
+            return;
+        }
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                for z in z0..=z1 {
+                    let id = self.block_at(x, y, z);
+                    let Some(def) = self.blocks.def(id) else {
+                        continue;
+                    };
+                    if !matches!(
+                        def.info.class,
+                        "BlockPressurePlate" | "BlockPressurePlateWeighted" | "BlockButtonWood"
+                    ) {
+                        continue;
+                    }
+                    if let Some(b) = self.behavior(id) {
+                        b.on_entity_collided(self, x, y, z);
+                    }
+                }
+            }
         }
     }
 }

@@ -218,6 +218,7 @@ public class McWorldLightGolden {
                     Block.getIdFromBlock(f.getBlock()), f.metadata);
                 return super.spawnEntityInWorld(e);
             }
+            if (realItems) return super.spawnEntityInWorld(e);
             if (e instanceof net.minecraft.entity.item.EntityItem) {
                 net.minecraft.entity.item.EntityItem item = (net.minecraft.entity.item.EntityItem) e;
                 ItemStack s = item.getEntityItem();
@@ -232,6 +233,9 @@ public class McWorldLightGolden {
     }
 
     static TestWorld world;
+    /** spawnItem's own items join the world (block drops are only recorded). */
+    static boolean realItems = false;
+    static int spawnedItems = 0;
     static Method relightBlock, propagate;
     static Field gapUpdated, queuedChecks;
 
@@ -355,6 +359,27 @@ public class McWorldLightGolden {
         player.yOffset = yOffset;
         op("bucket", item, size, (int) Math.round(x * 16), (int) Math.round(y * 16), (int) Math.round(z * 16),
             Float.floatToRawIntBits(yaw), Float.floatToRawIntBits(pitch), Item.getIdFromItem(r.getItem()), r.stackSize);
+    }
+
+    /** A real item entity at rest at (x, y, z) in sixteenths, with the
+     *  given age and its rand seeded 7000 + n. */
+    static void spawnItem(int x16, int y16, int z16, int item, int count, int age) throws Exception {
+        int n = spawnedItems++;
+        op("spawn_item", x16, y16, z16, item, count, age, n);
+        net.minecraft.entity.item.EntityItem e = new net.minecraft.entity.item.EntityItem(world,
+            x16 / 16.0, y16 / 16.0, z16 / 16.0, new ItemStack(Item.getItemById(item), count, 0));
+        e.motionX = 0.0;
+        e.motionY = 0.0;
+        e.motionZ = 0.0;
+        e.rotationYaw = 0.0F;
+        e.age = age;
+        e.delayBeforeCanPickup = 0;
+        Field rf = net.minecraft.entity.Entity.class.getDeclaredField("rand");
+        rf.setAccessible(true);
+        ((java.util.Random) rf.get(e)).setSeed(7000L + n);
+        realItems = true;
+        world.spawnEntityInWorld(e);
+        realItems = false;
     }
 
     /** World.difficultySetting. */
@@ -1451,6 +1476,40 @@ public class McWorldLightGolden {
         activate(-8, 5, 2);
         activate(-8, 5, 2);
         snapshot();
+
+        // Pressure plates (on a platform at y 40 over chunk (0, 0), the only
+        // place entities are updated in this 5x5 world): wooden, stone,
+        // gold and iron plates under resting items (the stone one ignores
+        // them), a door beside the wooden plate, items merging on a gold
+        // plate, items despawning (the plates come back up), a plate on a
+        // fence and one on glass (not placed), a plate losing its fence.
+        seed(5555);
+        fill(1, 40, 1, 12, 40, 12, 1, 0);
+        use(72, 0, 2, 40, 2, 1, 8, 16, 8, 0.0F);
+        use(330, 0, 3, 40, 2, 1, 8, 16, 8, 0.0F);
+        use(70, 0, 5, 40, 2, 1, 8, 16, 8, 0.0F);
+        use(330, 0, 6, 40, 2, 1, 8, 16, 8, 0.0F);
+        use(147, 0, 8, 40, 2, 1, 8, 16, 8, 0.0F);
+        use(148, 0, 10, 40, 2, 1, 8, 16, 8, 0.0F);
+        setBlock(11, 41, 5, 85, 0);
+        use(72, 0, 11, 41, 5, 1, 8, 16, 8, 0.0F);
+        setBlock(11, 41, 8, 20, 0);
+        use(72, 0, 11, 41, 8, 1, 8, 16, 8, 0.0F);
+        use(147, 0, 3, 40, 7, 1, 8, 16, 8, 0.0F);
+        spawnItem(2 * 16 + 8, 41 * 16 + 4, 2 * 16 + 8, 1, 1, 5960);
+        spawnItem(5 * 16 + 8, 41 * 16 + 4, 2 * 16 + 8, 1, 1, 0);
+        spawnItem(8 * 16 + 5, 41 * 16 + 4, 2 * 16 + 5, 4, 1, 0);
+        spawnItem(8 * 16 + 11, 41 * 16 + 4, 2 * 16 + 11, 4, 1, 0);
+        spawnItem(8 * 16 + 8, 41 * 16 + 4, 2 * 16 + 8, 3, 1, 5980);
+        spawnItem(10 * 16 + 8, 41 * 16 + 4, 2 * 16 + 8, 1, 2, 0);
+        spawnItem(11 * 16 + 8, 42 * 16 + 4, 5 * 16 + 8, 12, 1, 0);
+        spawnItem(3 * 16 + 4, 41 * 16 + 4, 7 * 16 + 4, 2, 1, 0);
+        spawnItem(3 * 16 + 12, 41 * 16 + 4, 7 * 16 + 12, 2, 1, 0);
+        for (int i = 0; i < 80; i++) { ticks(1); snapshot(); }
+        setBlock(11, 41, 5, 0, 0);
+        for (int i = 0; i < 4; i++) { ticks(1); snapshot(); }
+        fill(1, 40, 1, 12, 42, 12, 0, 0);
+        ticks(2);
 
         // Random ticks (WorldServer.func_147456_g) around a player in
         // chunk (0, 0): the active chunks in HashSet order, the light check,

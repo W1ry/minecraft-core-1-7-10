@@ -78,6 +78,9 @@ pub trait BlockWorld {
     fn fire_tick(&self) -> bool;
     /// `getTotalWorldTime()`.
     fn total_time(&self) -> i64;
+    /// How many entities' boxes intersect `bb` (`getEntitiesWithinAABB`;
+    /// `living`: only `EntityLivingBase`).
+    fn entities_touching(&self, bb: &mc_core::math::AxisAlignedBB, living: bool) -> usize;
     /// `BlockRedstoneTorch.field_150112_b` for this world: recent torch
     /// toggles (x, y, z, total time), oldest first.
     fn torch_toggles(&mut self) -> &mut Vec<(i32, i32, i32, i64)>;
@@ -4527,6 +4530,248 @@ impl BlockBehavior for FenceGate {
     }
 }
 
+/// Which entities a pressure plate feels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlateKind {
+    /// `Sensitivity.everything` (wooden): any entity.
+    Everything,
+    /// `Sensitivity.mobs` (stone): living entities (players; mobs are not
+    /// ported).
+    Mobs,
+    /// `BlockPressurePlateWeighted` with its maximum count (gold 15, iron
+    /// 150).
+    Weighted(i32),
+}
+
+/// `BlockBasePressurePlate` and its subclasses: pressed while entities
+/// stand on it, checked again every second (half a second when weighted).
+#[derive(Debug)]
+struct Plate {
+    id: u16,
+    kind: PlateKind,
+}
+
+impl Plate {
+    fn power_from_meta(&self, meta: i32) -> i32 {
+        match self.kind {
+            PlateKind::Weighted(_) => meta,
+            _ => {
+                if meta == 1 {
+                    15
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    fn meta_from_power(&self, power: i32) -> i32 {
+        match self.kind {
+            PlateKind::Weighted(_) => power,
+            _ => i32::from(power > 0),
+        }
+    }
+
+    fn tick_rate_of(&self) -> i32 {
+        match self.kind {
+            PlateKind::Weighted(_) => 10,
+            _ => 20,
+        }
+    }
+
+    /// `getSensitiveAABB`.
+    fn sensitive_box(x: i32, y: i32, z: i32) -> mc_core::math::AxisAlignedBB {
+        let e = 0.125_f32;
+        mc_core::math::AxisAlignedBB::new(
+            f64::from(x as f32 + e),
+            f64::from(y),
+            f64::from(z as f32 + e),
+            f64::from((x + 1) as f32 - e),
+            f64::from(y) + 0.25,
+            f64::from((z + 1) as f32 - e),
+        )
+    }
+
+    /// `getPlateState`.
+    fn state(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> i32 {
+        let bb = Self::sensitive_box(x, y, z);
+        match self.kind {
+            PlateKind::Everything => {
+                if w.entities_touching(&bb, false) > 0 {
+                    15
+                } else {
+                    0
+                }
+            }
+            PlateKind::Mobs => {
+                if w.entities_touching(&bb, true) > 0 {
+                    15
+                } else {
+                    0
+                }
+            }
+            PlateKind::Weighted(max) => {
+                let count = i32::try_from(w.entities_touching(&bb, false))
+                    .unwrap_or(i32::MAX)
+                    .min(max);
+                if count <= 0 {
+                    0
+                } else {
+                    let share = count.min(max) as f32 / max as f32;
+                    mc_core::math::ceiling_float_int(share * 15.0)
+                }
+            }
+        }
+    }
+
+    /// `updateNeighbors`: around the plate and the block it is on.
+    fn notify(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        w.notify_neighbours(x, y, z, self.id);
+        w.notify_neighbours(x, y - 1, z, self.id);
+    }
+
+    fn refuse_notify(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        w.check_notify(x, y, z)
+            .or_else(|| w.check_notify(x, y - 1, z))
+    }
+
+    /// `setStateIfMobInteractsWithPlate(power)`.
+    fn update_state(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, power: i32) {
+        let now = self.state(w, x, y, z);
+        let (was_on, is_on) = (power > 0, now > 0);
+        if power != now {
+            w.set_metadata_with_notify(x, y, z, self.meta_from_power(now), 2);
+            self.notify(w, x, y, z);
+        }
+        let pitch = if !is_on && was_on {
+            Some(0.5)
+        } else if is_on && !was_on {
+            Some(0.6)
+        } else {
+            None
+        };
+        if let Some(pitch) = pitch {
+            w.play_sound(
+                "random.click",
+                f64::from(x) + 0.5,
+                f64::from(y) + 0.1,
+                f64::from(z) + 0.5,
+                0.3,
+                pitch,
+            );
+        }
+        if is_on {
+            w.schedule_update(x, y, z, self.id, self.tick_rate_of());
+        }
+    }
+
+    fn can_stay(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let below = w.block(x, y - 1, z);
+        // BlockFence.isFence: fences and nether brick fences.
+        has_solid_top_surface(w, x, y - 1, z)
+            || ["fence", "nether_brick_fence"]
+                .iter()
+                .any(|n| w.blocks().id_from_name(n) == Some(below))
+    }
+}
+
+impl BlockBehavior for Plate {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "breakBlock"
+                | "canPlaceBlockAt"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+                | "onEntityCollidedWithBlock"
+                | "isProvidingWeakPower"
+                | "isProvidingStrongPower"
+                // Pistons are not ported.
+                | "getMobilityFlag"
+                | "tickRate"
+        )
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        self.tick_rate_of()
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        Self::can_stay(w, x, y, z) && default_can_place(w, x, y, z)
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if Self::can_stay(w, x, y, z) {
+            None
+        } else {
+            // It drops (and, when on, tells its block's neighbours).
+            w.check_reactions(x, y, z, self.id)
+                .or_else(|| w.check_reactions(x, y - 1, z, self.id))
+        }
+    }
+
+    fn refuse_break(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if self.power_from_meta(i32::from(w.metadata(x, y, z))) > 0 {
+            Self::refuse_notify(w, x, y, z)
+        } else {
+            None
+        }
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        Self::refuse_notify(w, x, y, z)
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if !Self::can_stay(w, x, y, z) {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let power = self.power_from_meta(i32::from(w.metadata(x, y, z)));
+        if power > 0 {
+            self.update_state(w, x, y, z, power);
+        }
+    }
+
+    fn on_entity_collided(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let power = self.power_from_meta(i32::from(w.metadata(x, y, z)));
+        if power == 0 && Self::refuse_notify(w, x, y, z).is_none() {
+            self.update_state(w, x, y, z, power);
+        }
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, metadata: u8) {
+        if self.power_from_meta(i32::from(metadata)) > 0 {
+            self.notify(w, x, y, z);
+        }
+    }
+
+    fn weak_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, _side: i32) -> i32 {
+        self.power_from_meta(i32::from(w.metadata(x, y, z)))
+    }
+
+    fn strong_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        if side == 1 {
+            self.power_from_meta(i32::from(w.metadata(x, y, z)))
+        } else {
+            0
+        }
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -4619,6 +4864,24 @@ pub(crate) fn vanilla_behavior(
             iron: blocks.def(id)?.material.name == "iron",
         }),
         "BlockFenceGate" => Arc::new(FenceGate),
+        "BlockPressurePlate" => Arc::new(Plate {
+            id,
+            kind: if blocks.def(id)?.material.name == "wood" {
+                PlateKind::Everything
+            } else {
+                PlateKind::Mobs
+            },
+        }),
+        "BlockPressurePlateWeighted" => Arc::new(Plate {
+            id,
+            kind: PlateKind::Weighted(
+                if blocks.def(id)?.info.name == "minecraft:light_weighted_pressure_plate" {
+                    15
+                } else {
+                    150
+                },
+            ),
+        }),
         "BlockRedstoneRepeater" => Arc::new(Repeater {
             id,
             powered: blocks.def(id)?.info.name == "minecraft:powered_repeater",

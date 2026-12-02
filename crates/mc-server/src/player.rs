@@ -158,6 +158,12 @@ pub fn nano_millis() -> i64 {
 }
 
 impl Player {
+    /// `boundingBox`: the player's box at its position.
+    #[must_use]
+    pub fn bounding_box(&self) -> mc_core::math::AxisAlignedBB {
+        crate::server::interaction::player_box(self.pos)
+    }
+
     /// A freshly logged-in player at `pos`.
     pub fn new(
         profile: GameProfile,

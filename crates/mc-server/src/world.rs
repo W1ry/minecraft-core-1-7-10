@@ -179,6 +179,8 @@ pub struct World {
     pub difficulty: i32,
     /// `Item.itemRand` (unseeded, shared by every item).
     item_rand: JavaRandom,
+    /// The players' boxes (`getEntitiesWithinAABB` sees players too).
+    pub player_boxes: Vec<mc_world::entity::EntityBox>,
     /// `BlockRedstoneTorch.field_150112_b` for this world.
     torch_toggles: Vec<(i32, i32, i32, i64)>,
     /// `playAuxSFXAtEntity` calls of edits, for the server to send.
@@ -279,6 +281,7 @@ impl World {
             difficulty: 1,
             item_rand: JavaRandom::new_unseeded(),
             torch_toggles: Vec::new(),
+            player_boxes: Vec::new(),
             effects: Vec::new(),
             spawn: (0, 4, 0),
         }
@@ -332,6 +335,7 @@ impl World {
         let skylight = self.skylight_subtracted;
         let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
         let total_time = self.total_time;
+        let boxes = self.entity_boxes();
         let recorded = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -347,10 +351,19 @@ impl World {
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
             view.total_time = total_time;
+            view.entity_boxes = boxes;
             self.entities.update(&mut view, &self.items);
             Recorded::take(&mut view)
         };
         self.finish_edit(recorded);
+    }
+
+    /// Every entity's box for block queries: the players, then the other
+    /// entities in tick order.
+    fn entity_boxes(&self) -> Vec<mc_world::entity::EntityBox> {
+        let mut boxes = self.player_boxes.clone();
+        boxes.extend(self.entities.boxes());
+        boxes
     }
 
     /// `World.rand`.
@@ -446,6 +459,7 @@ impl World {
         let skylight = self.skylight_subtracted;
         let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
         let total_time = self.total_time;
+        let boxes = self.entity_boxes();
         let recorded = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -461,6 +475,7 @@ impl World {
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
             view.total_time = total_time;
+            view.entity_boxes = boxes;
             self.random_ticks.tick(&mut view, players, radius);
             Recorded::take(&mut view)
         };
@@ -486,6 +501,7 @@ impl World {
         let skylight = self.skylight_subtracted;
         let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
         let total_time = self.total_time;
+        let boxes = self.entity_boxes();
         let (result, recorded) = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -501,6 +517,7 @@ impl World {
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
             view.total_time = total_time;
+            view.entity_boxes = boxes;
             let result = f(&mut view);
             (result, Recorded::take(&mut view))
         };

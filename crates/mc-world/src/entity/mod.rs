@@ -15,6 +15,17 @@ use mc_core::data_watcher::{DataWatcher, WatchedValue};
 use mc_core::math::{AxisAlignedBB, EntitySize};
 use mc_core::nbt::{NbtCompound, NbtList, Tag, tag_id};
 
+/// An entity's box for block queries (pressure plates).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityBox {
+    /// Entity id.
+    pub id: i32,
+    /// `boundingBox`.
+    pub bb: AxisAlignedBB,
+    /// An `EntityLivingBase` (players; mobs are not ported).
+    pub living: bool,
+}
+
 /// A non-player entity of a ported kind.
 #[derive(Debug, Clone)]
 pub enum WorldEntity {

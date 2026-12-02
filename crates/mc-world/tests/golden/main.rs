@@ -346,6 +346,27 @@ fn lighting_matches_vanilla() {
                 assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
             }
             "drop_block" => light.drop_block_as_item(a[0], a[1], a[2], a[3]),
+            "spawn_item" => {
+                // A resting item entity: rand seeded 7000 + n, yaw 0.
+                let seed = 7000 + i64::from(a[6]);
+                let base = Entity::new(next_id, JavaRandom::new(seed), (seed, -seed), 0);
+                next_id += 1;
+                let mut e = mc_world::entity::item::EntityItem::empty(base);
+                e.base.set_position(
+                    f64::from(a[0]) / 16.0,
+                    f64::from(a[1]) / 16.0,
+                    f64::from(a[2]) / 16.0,
+                );
+                e.base.yaw = 0.0;
+                e.base.motion = [0.0; 3];
+                e.age = a[5];
+                e.pickup_delay = 0;
+                e.set_stack(Some(ItemStack::new(a[3] as u16, a[4], 0)), &items);
+                assert!(
+                    entities.spawn(&light, WorldEntity::Item(e)),
+                    "step {step}: {name}"
+                );
+            }
             "bucket" => {
                 // ItemBucket.onItemRightClick, and the stack it gives back.
                 let item = items.get(a[0]).expect("a bucket");
@@ -406,6 +427,7 @@ fn lighting_matches_vanilla() {
                         view.difficulty = difficulty;
                         view.total_time = now;
                         view.pending_this_tick = rest;
+                        view.entity_boxes = entities.boxes();
                         match view.run_tick(&entry) {
                             TickRun::Ran | TickRun::Skipped => {}
                             TickRun::ChunkMissing => ticks.consume_probe_id(),

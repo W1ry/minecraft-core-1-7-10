@@ -1747,6 +1747,72 @@ async fn a_lever_is_placed_and_flipped() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_player_presses_a_plate() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-plate-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let plate = (ground.0, 4, ground.2);
+    let item = ItemStackWire {
+        item_id: 72,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(item.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(item),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let placed = block_change_at(&mut steve, plate).await;
+    assert_eq!((placed.block_id, placed.metadata), (72, 0));
+    // Stepping onto it presses it with a click.
+    steve
+        .play(serverbound::PlayerPosition {
+            x: f64::from(plate.0) + 0.5,
+            y: feet.1,
+            stance: feet.1 + 1.62,
+            z: f64::from(plate.2) + 0.5,
+            on_ground: true,
+        })
+        .await;
+    let pressed = next_matching(&mut steve, |p| match p {
+        PlayClientbound::BlockChange(c)
+            if (c.x, i32::from(c.y), c.z) == plate && c.metadata == 1 =>
+        {
+            Some(c.block_id)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(pressed, 72, "the plate pressed");
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_door_is_placed_and_opened() {
     use mc_protocol::types::ItemStackWire;
 

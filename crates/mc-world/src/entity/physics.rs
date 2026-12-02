@@ -249,6 +249,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// `Entity.doBlockCollisions`: `onEntityCollidedWithBlock` of every
     /// block the box touches.
     pub fn do_block_collisions(&mut self, e: &mut Entity, damage: Damage<'_>) {
+        if let Some(b) = self.entity_boxes.iter_mut().find(|b| b.id == e.id) {
+            b.bb = e.bb;
+        }
         let x0 = floor_double(e.bb.min_x + 0.001);
         let y0 = floor_double(e.bb.min_y + 0.001);
         let z0 = floor_double(e.bb.min_z + 0.001);
