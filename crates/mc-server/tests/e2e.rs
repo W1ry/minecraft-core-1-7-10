@@ -1733,6 +1733,85 @@ async fn a_lily_pad_goes_on_poured_water() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sunflower_is_placed_and_broken_by_its_top() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-sunflower-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let lower = (ground.0, 4, ground.2);
+    let upper = (ground.0, 5, ground.2);
+    let sunflower = ItemStackWire {
+        item_id: 175,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(sunflower.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(sunflower),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let placed = block_change_at(&mut steve, lower).await;
+    assert_eq!((placed.block_id, placed.metadata), (175, 0));
+    // walk_east faced the player east (yaw 90): the upper half's facing 3.
+    let top = block_change_at(&mut steve, upper).await;
+    assert_eq!((top.block_id, top.metadata), (175, 11));
+    // Breaking the upper half in creative takes the lower half too.
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 0,
+            x: upper.0,
+            y: upper.1 as u8,
+            z: upper.2,
+            face: 1,
+        })
+        .await;
+    let gone = next_matching(&mut steve, |p| match p {
+        PlayClientbound::BlockChange(b)
+            if (b.x, i32::from(b.y), b.z) == lower && b.block_id == 0 =>
+        {
+            Some(b.block_id)
+        }
+        PlayClientbound::MultiBlockChange(m) => m.records.iter().find_map(|&(pos, state)| {
+            let (x, z, y) = (
+                i32::from(pos >> 12),
+                i32::from((pos >> 8) & 15),
+                i32::from(pos & 255),
+            );
+            ((m.chunk_x * 16 + x, y, m.chunk_z * 16 + z) == lower && state >> 4 == 0)
+                .then_some(0)
+        }),
+        _ => None,
+    })
+    .await;
+    assert_eq!(gone, 0);
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;
 

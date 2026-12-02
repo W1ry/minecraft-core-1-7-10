@@ -124,7 +124,7 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [x] Implement `S2FSetSlot` and `S30WindowItems` (byte-exact golden cases in `McProtocolGolden`, including a negative stack size)
 - [x] Implement `S04`, `S0B`, `S0C`, `S13`..`S19`, `S1C`, `S20` (byte-exact golden cases, including `S0C` with profile properties and metadata in `HashMap` order)
 - [x] Play `S0D` (collect item), `S0E` (spawn object, with the clamped 1/8000 velocity when the data is positive) and `S12` (entity velocity), golden-tested against the Java packets
-- [ ] Implement remaining Play `S0A`, `S0F..S10`, `S1A..S1B`, `S1D..S1E`, `S27`, `S2A..S2C`, `S31`, `S33..S37`, `S3A..S3E` packets (all 99 wire packets complete)
+- [ ] Implement remaining Play `S0A`, `S0F..S10`, `S1A..S1B`, `S1D..S1E`, `S27`, `S2A..S2C`, `S31`, `S34`, `S37`, `S3A..S3E` packets (all 99 wire packets complete)
 - [ ] Pass all `mc-protocol` golden tests from [[05_Testing_and_Verification]]
 
 ### Stage B3: `mc-storage` (`[[04_Modules/Storage_and_Anvil]]`)
@@ -413,6 +413,9 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
   - *Notes:*
     - **Golden:** the `McWorldLightGolden` `bucket` op replays `onItemRightClick` with a lily pad on still water, on the pad itself, on flowing water with metadata 0 and 2, at fire above water, and turns the water under a pad into flowing water. Mutations of the air check and the stay check's metadata are caught. Not observable: the item's own metadata check (the liquid ray trace only stops at liquids with metadata 0, `BlockLiquid.canCollideCheck`). An e2e test pours water and puts a lily pad on it.
     - **Not ported:** boats breaking lily pads (no boats yet).
+- [x] Double plants: `BlockDoublePlant` (sunflower, lilac, tall grass, large fern, rose bush, peony: placement on grass, dirt or farmland with air above and the upper half carrying the placer's facing, `canBlockStay` and `checkAndDropBlock` for each half, `onBlockHarvested` for either half in creative and survival, `harvestBlock` with shears giving two tall grass or ferns, drops only from the lower half and never from tall grass or large ferns) and `ItemDoublePlant` (`getMetadata` = damage); bone meal is not ported
+  - *Notes:*
+    - **Golden:** a `McWorldLightGolden` scene places all six types with different yaws (refused under a block and on stone), breaks each half in creative and survival, harvests every type by hand and with shears from either half, removes the ground or the upper half under each type and ticks a lone half. Mutations of the grassy types, the shears' drop and its damage, the facing, the air check, the soil check, both creative branches, the survival upper-half break, the shears check in `onBlockHarvested` and `harvestBlock`, the upper half's `canBlockStay`, the lower half's check for its upper half and the removal of the upper half in `checkAndDropBlock` are caught. Not observable: `damageDropped` of an upper half (it drops nothing); `harvestBlock` on an upper half (in survival `onBlockHarvested` removes the lower half first, whose neighbour update already removes the upper half, so `setBlockToAir` returns false and `harvestBlock` never runs); the creative lower-half branch of `onBlockHarvested` (removing the lower half with flag 3 makes the upper half remove itself with flag 2 anyway). An e2e test places a sunflower and breaks it by its top.
 - [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), the remaining random-tick behaviours ( fire, still lava's fire, saplings' trees), `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
 - [ ] Pass `GenLayer` and `Bootstrap` golden tests
 

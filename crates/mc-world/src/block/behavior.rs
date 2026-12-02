@@ -5904,6 +5904,202 @@ impl BlockBehavior for PistonMoving {
     }
 }
 
+/// `BlockDoublePlant`: a two-block plant (metadata `& 7` the type in the
+/// lower half, `8` the upper half) on grass, dirt or farmland. Types 2
+/// (tall grass) and 3 (large fern) drop only to shears, as two of their
+/// small plant.
+#[derive(Debug)]
+struct DoublePlant {
+    id: u16,
+}
+
+impl DoublePlant {
+    /// `func_149887_c`: the upper half.
+    fn is_top(meta: u8) -> bool {
+        meta & 8 != 0
+    }
+
+    /// Tall grass and large ferns.
+    fn grassy(meta: u8) -> bool {
+        matches!(meta & 7, 2 | 3)
+    }
+
+    /// `BlockBush.canPlaceBlockOn`.
+    fn soil(w: &dyn BlockWorld, ground: u16) -> bool {
+        ["grass", "dirt", "farmland"]
+            .iter()
+            .any(|n| w.blocks().id_from_name(n) == Some(ground))
+    }
+
+    /// `canBlockStay`: the upper half over its lower half; the lower half
+    /// under its upper half and on soil.
+    fn can_stay(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if Self::is_top(w.metadata(x, y, z)) {
+            w.block(x, y - 1, z) == self.id
+        } else {
+            w.block(x, y + 1, z) == self.id && Self::soil(w, w.block(x, y - 1, z))
+        }
+    }
+
+    /// `checkAndDropBlock`: a lower half drops and takes its upper half;
+    /// an upper half just goes (flag 2 for both).
+    fn check_and_drop(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if self.can_stay(w, x, y, z) {
+            return;
+        }
+        let meta = w.metadata(x, y, z);
+        if !Self::is_top(meta) {
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            if w.block(x, y + 1, z) == self.id {
+                w.set_block_with_flags(x, y + 1, z, 0, 0, 2);
+            }
+        }
+        w.set_block_with_flags(x, y, z, 0, 0, 2);
+    }
+
+    /// `func_149886_b`: shears on tall grass or a large fern drop two of
+    /// the small plant (tall grass 1 or fern 2). Whether it dropped.
+    fn shear_drop(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, meta: u8) -> bool {
+        if !Self::grassy(meta) {
+            return false;
+        }
+        let damage = if meta & 7 == 3 { 2 } else { 1 };
+        if let Some(item) = w
+            .blocks()
+            .id_from_name("tallgrass")
+            .and_then(|g| item_from_block(w.blocks(), g))
+        {
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(item, 2, damage));
+        }
+        true
+    }
+}
+
+impl BlockBehavior for DoublePlant {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "canPlaceBlockAt"
+                | "canBlockStay"
+                | "getItemDropped"
+                | "damageDropped"
+                | "onBlockPlacedBy"
+                | "harvestBlock"
+                | "onBlockHarvested"
+                | "getDamageValue"
+                | "setBlockBoundsBasedOnState"
+                | "getCollisionBoundingBoxFromPool"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        default_can_place(w, x, y, z)
+            && Self::soil(w, w.block(x, y - 1, z))
+            && w.blocks().fast(w.block(x, y + 1, z)).is_air
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        self.check_and_drop(w, x, y, z);
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        self.check_and_drop(w, x, y, z);
+    }
+
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        if Self::is_top(metadata) || Self::grassy(metadata) {
+            None
+        } else {
+            item_from_block(w.blocks(), own)
+        }
+    }
+
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        if Self::is_top(metadata) {
+            0
+        } else {
+            i32::from(metadata & 7)
+        }
+    }
+
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        // The upper half carries the placer's facing (unused by vanilla).
+        let facing =
+            ((mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 3) + 2) % 4;
+        w.set_block_with_flags(x, y + 1, z, self.id, 8 | facing, 2);
+    }
+
+    fn harvest_block(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        h: &mut crate::dig::Harvest<'_>,
+    ) {
+        // Shears on a lower grassy half: two small plants and nothing else
+        // (no exhaustion); otherwise Block.harvestBlock.
+        if !(h.holding("shears") && !Self::is_top(metadata) && Self::shear_drop(w, x, y, z, metadata))
+        {
+            crate::dig::default_harvest(w, own, x, y, z, metadata, h);
+        }
+    }
+
+    fn on_block_harvested_with_shears(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        creative: bool,
+        shears: bool,
+    ) {
+        if Self::is_top(metadata) {
+            if w.block(x, y - 1, z) != self.id {
+                return;
+            }
+            if creative {
+                set_block_to_air(w, x, y - 1, z);
+                return;
+            }
+            let lower = w.metadata(x, y - 1, z);
+            if Self::grassy(lower) {
+                // The shears' drop lands at the upper half.
+                if shears {
+                    Self::shear_drop(w, x, y, z, lower);
+                }
+                set_block_to_air(w, x, y - 1, z);
+            } else {
+                break_block_with_drops(w, x, y - 1, z);
+            }
+        } else if creative && w.block(x, y + 1, z) == self.id {
+            w.set_block_with_flags(x, y + 1, z, 0, 0, 2);
+        }
+    }
+}
+
 /// `BlockCocoa`: hangs on the side of a jungle log, grows on random ticks
 /// (stage `(meta & 12) >> 2`, up to 2) and drops one bean, three when
 /// grown.
@@ -8030,6 +8226,7 @@ pub(crate) fn vanilla_behavior(
         }),
         "BlockCarpet" => Arc::new(Carpet { id }),
         "BlockCocoa" => Arc::new(Cocoa { id }),
+        "BlockDoublePlant" => Arc::new(DoublePlant { id }),
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),
         }),

@@ -2813,6 +2813,60 @@ public class McWorldLightGolden {
         snapshot();
         fill(1, 70, 1, 14, 76, 14, 0, 0);
 
+        // Double plants: all six types placed with different yaws (refused
+        // under a block and on stone), each half broken in survival and
+        // creative, harvested by hand and with shears, and dropping when
+        // the ground or the other half goes.
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        fill(1, 70, 1, 14, 70, 14, 2, 0);
+        for (int t = 0; t < 6; t++) use(175, t, 2 + t, 70, 3, 1, 8, 16, 8, t * 67.0F - 100.0F);
+        fill(9, 72, 3, 9, 72, 3, 1, 0);
+        use(175, 0, 9, 70, 3, 1, 8, 16, 8, 0.0F);
+        fill(11, 70, 3, 11, 70, 3, 1, 0);
+        use(175, 0, 11, 70, 3, 1, 8, 16, 8, 0.0F);
+        // Placed by clicking the side of the ground block below the spot.
+        use(175, 4, 12, 70, 4, 1, 8, 16, 8, 0.0F);
+        snapshot();
+        harvest(2, 71, 3, false);
+        harvest(3, 72, 3, false);
+        harvest(4, 72, 3, false);
+        harvest(5, 71, 3, true);
+        harvest(6, 72, 3, true);
+        harvest(7, 71, 3, false);
+        ticks(2);
+        snapshot();
+        for (int t = 0; t < 6; t++) {
+            use(175, t, 2 + t, 70, 6, 1, 8, 16, 8, 0.0F);
+            use(175, t, 2 + t, 70, 8, 1, 8, 16, 8, 0.0F);
+            use(175, t, 2 + t, 70, 10, 1, 8, 16, 8, 0.0F);
+        }
+        minerAt(8 * 16, 71 * 16, 12 * 16, true);
+        hold(359, 0, 0, 0, 0, 0, 0, 5);
+        for (int t = 0; t < 6; t++) playerHarvest(2 + t, 71, 6);
+        for (int t = 0; t < 6; t++) playerHarvest(2 + t, 72, 8);
+        hold(0, 0, 0, 0, 0, 0, 0, 6);
+        for (int t = 0; t < 3; t++) playerHarvest(2 + t, 71, 10);
+        for (int t = 3; t < 6; t++) playerHarvest(2 + t, 72, 10);
+        ticks(2);
+        snapshot();
+        // The ground or the other half removed.
+        for (int t = 0; t < 6; t++) {
+            use(175, t, 2 + t, 70, 12, 1, 8, 16, 8, 0.0F);
+            use(175, t, 2 + t, 70, 13, 1, 8, 16, 8, 0.0F);
+        }
+        for (int t = 0; t < 6; t++) setBlock(2 + t, 70, 12, 1, 0);
+        snapshot();
+        for (int t = 0; t < 6; t++) setBlock(2 + t, 72, 13, 0, 0);
+        // A lone upper half and a lower half without its top, ticked.
+        setBlock(10, 71, 12, 175, 8);
+        setBlock(10, 71, 13, 175, 1);
+        seed(31);
+        updateTick(10, 71, 12, 1);
+        updateTick(10, 71, 13, 1);
+        ticks(2);
+        snapshot();
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;

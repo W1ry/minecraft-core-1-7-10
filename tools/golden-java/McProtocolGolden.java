@@ -27,6 +27,7 @@ import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.*;
 import net.minecraft.network.*;
@@ -366,6 +367,9 @@ public class McProtocolGolden {
         set(s23, "field_148884_e", 14);
         packet("s23_block_change", P, true, s23);
         packet("s24_block_action", P, true, new S24PacketBlockAction(-1234567, 200, 89, Blocks.sticky_piston, 1, 5));
+        packet("s33_update_sign", P, true, new S33PacketUpdateSign(-1234567, 200, 89, new String[] {"Hello", "", "§cRed", "fifteen chars!!"}));
+        packet("s35_update_tile_entity_empty", P, true, new S35PacketUpdateTileEntity(-1234567, 200, 89, 5, null));
+        packet("s36_sign_editor_open", P, true, new S36PacketSignEditorOpen(-1234567, 200, 89));
         packet("s25_block_break_anim", P, true, new S25PacketBlockBreakAnim(1234567, -30000000, 255, 89, -1));
         packet("s28_effect", P, true, new S28PacketEffect(2001, -5, 300, 7, 1 + (3 << 12), false));
         packet("s29_sound", P, true, new S29PacketSoundEffect("dig.stone", (double) (-10.0F + 0.5F), (double) (64.0F + 0.5F), 3.5, 1.0F, 0.8F * 0.8F));
@@ -541,6 +545,15 @@ public class McProtocolGolden {
         new C10PacketCreativeInventoryAction(36, sword).writePacketData(pb);
         line("/// C10 with a diamond sword (276, damage 5) carrying ench [{id:16,lvl:5}].");
         line("pub const C10_SWORD_BODY: &str = \"" + hex(bytes(pb)) + "\";");
+        // S35 with a flower pot's NBT (decode only, as above).
+        NBTTagCompound pot = new NBTTagCompound();
+        net.minecraft.tileentity.TileEntityFlowerPot potTile = new net.minecraft.tileentity.TileEntityFlowerPot(Item.getItemFromBlock(Blocks.sapling), 3);
+        potTile.xCoord = 12; potTile.yCoord = 64; potTile.zCoord = -7;
+        potTile.writeToNBT(pot);
+        pb = new PacketBuffer(Unpooled.buffer());
+        new S35PacketUpdateTileEntity(12, 64, -7, 5, pot).writePacketData(pb);
+        line("/// S35 for a flower pot at (12, 64, -7) holding a jungle sapling (6, data 3).");
+        line("pub const S35_FLOWER_POT_BODY: &str = \"" + hex(bytes(pb)) + "\";");
     }
 
     // ---------- decoder outcomes ----------

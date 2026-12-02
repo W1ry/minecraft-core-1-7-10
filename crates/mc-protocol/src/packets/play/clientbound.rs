@@ -403,6 +403,108 @@ impl PacketBody for BlockAction {
     }
 }
 
+/// `S33PacketUpdateSign`: a sign's four lines (`String(15)` each).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateSign {
+    /// Sign x.
+    pub x: i32,
+    /// Sign y (`writeShort`).
+    pub y: i16,
+    /// Sign z.
+    pub z: i32,
+    /// The four lines.
+    pub lines: [String; 4],
+}
+
+impl PacketBody for UpdateSign {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let x = r.read_i32()?;
+        let y = r.read_i16()?;
+        let z = r.read_i32()?;
+        let lines = [
+            r.read_string(15)?,
+            r.read_string(15)?,
+            r.read_string(15)?,
+            r.read_string(15)?,
+        ];
+        Ok(Self { x, y, z, lines })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.x);
+        w.put_i16(self.y);
+        w.put_i32(self.z);
+        for line in &self.lines {
+            w.put_string(line)?;
+        }
+        Ok(())
+    }
+}
+
+/// `S35PacketUpdateTileEntity`: a tile entity's description NBT (action 1
+/// mob spawner, 2 command block, 3 beacon, 4 skull, 5 flower pot).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateTileEntity {
+    /// Block x.
+    pub x: i32,
+    /// Block y (`writeShort`).
+    pub y: i16,
+    /// Block z.
+    pub z: i32,
+    /// The action (`writeByte`, read unsigned).
+    pub action: u8,
+    /// The tile entity's NBT (GZIP network NBT, `-1` length when absent).
+    pub nbt: Option<mc_core::nbt::NbtCompound>,
+}
+
+impl PacketBody for UpdateTileEntity {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            x: r.read_i32()?,
+            y: r.read_i16()?,
+            z: r.read_i32()?,
+            action: r.read_u8()?,
+            nbt: r.read_nbt()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.x);
+        w.put_i16(self.y);
+        w.put_i32(self.z);
+        w.put_u8(self.action);
+        w.put_nbt(self.nbt.as_ref())
+    }
+}
+
+/// `S36PacketSignEditorOpen`: opens the sign editor (three `int`s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignEditorOpen {
+    /// Sign x.
+    pub x: i32,
+    /// Sign y (`writeInt`).
+    pub y: i32,
+    /// Sign z.
+    pub z: i32,
+}
+
+impl PacketBody for SignEditorOpen {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            x: r.read_i32()?,
+            y: r.read_i32()?,
+            z: r.read_i32()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.x);
+        w.put_i32(self.y);
+        w.put_i32(self.z);
+        Ok(())
+    }
+}
+
 /// `S11PacketSpawnExperienceOrb`: an experience orb comes into view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpawnExperienceOrb {

@@ -214,7 +214,9 @@ pub fn item_block_metadata(item: &VanillaItem, damage: i32) -> Option<i32> {
     item.block?;
     match item.class {
         "ItemBlock" => Some(0),
-        "ItemCloth" | "ItemMultiTexture" | "ItemColored" | "ItemSlab" => Some(damage),
+        "ItemCloth" | "ItemMultiTexture" | "ItemDoublePlant" | "ItemColored" | "ItemSlab" => {
+            Some(damage)
+        }
         "ItemLeaves" => Some(damage | 4),
         // ItemPiston.getMetadata: 7 (no facing yet; onBlockPlacedBy sets it).
         "ItemPiston" => Some(7),

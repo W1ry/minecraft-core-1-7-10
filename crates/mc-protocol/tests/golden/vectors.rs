@@ -161,6 +161,9 @@ pub const PACKETS: &[PacketCase] = &[
     PacketCase { name: "s22_multi_block", state: 0, clientbound: true, id: 34, body: "fffffffd0000000700030000000c1342023ef04f001055c80000" },
     PacketCase { name: "s23_block_change", state: 0, clientbound: true, id: 35, body: "ffed2979c800000059230e" },
     PacketCase { name: "s24_block_action", state: 0, clientbound: true, id: 36, body: "ffed297900c80000005901051d" },
+    PacketCase { name: "s33_update_sign", state: 0, clientbound: true, id: 51, body: "ffed297900c8000000590548656c6c6f0006c2a7635265640f6669667465656e2063686172732121" },
+    PacketCase { name: "s35_update_tile_entity_empty", state: 0, clientbound: true, id: 53, body: "ffed297900c80000005905ffff" },
+    PacketCase { name: "s36_sign_editor_open", state: 0, clientbound: true, id: 54, body: "ffed2979000000c800000059" },
     PacketCase { name: "s25_block_break_anim", state: 0, clientbound: true, id: 37, body: "87ad4bfe363c80000000ff00000059ff" },
     PacketCase { name: "s28_effect", state: 0, clientbound: true, id: 40, body: "000007d1fffffffb2c000000070000300100" },
     PacketCase { name: "s29_sound", state: 0, clientbound: true, id: 41, body: "096469672e73746f6e65ffffffb4000002040000001c3f80000028" },
@@ -206,6 +209,8 @@ pub const S26_CHUNKS: &[(usize, u64)] = &[
 ];
 /// C10 with a diamond sword (276, damage 5) carrying ench [{id:16,lvl:5}].
 pub const C10_SWORD_BODY: &str = "0024011401000500341f8b08000000000000ffe36260e0646049cd4bcee062606060646260ce29cb6160656260ca4c61106060000026ccd80f20000000";
+/// S35 for a flower pot at (12, 64, -7) holding a jungle sapling (6, data 3).
+pub const S35_FLOWER_POT_BODY: &str = "0000000c0040fffffff905004f1f8b08000000000000ffe36260606660f12c49cd65606060636660ac00d23c40ba12483b00e9aaffffffff042a71492c49040a3173303065a63070bae5e497a71605e497300000941c0ab542000000";
 pub enum Outcome { Io(&'static str), Runtime(&'static str) }
 use Outcome::{Io, Runtime};
 /// (state id, serverbound frame hex, outcome of MessageDeserializer)

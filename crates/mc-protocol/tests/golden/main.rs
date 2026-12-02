@@ -482,6 +482,38 @@ fn expected_clientbound(name: &str) -> Clientbound {
             }
             .into(),
         ),
+        "s33_update_sign" => play(
+            s::UpdateSign {
+                x: -1_234_567,
+                y: 200,
+                z: 89,
+                lines: [
+                    "Hello".into(),
+                    String::new(),
+                    "\u{a7}cRed".into(),
+                    "fifteen chars!!".into(),
+                ],
+            }
+            .into(),
+        ),
+        "s35_update_tile_entity_empty" => play(
+            s::UpdateTileEntity {
+                x: -1_234_567,
+                y: 200,
+                z: 89,
+                action: 5,
+                nbt: None,
+            }
+            .into(),
+        ),
+        "s36_sign_editor_open" => play(
+            s::SignEditorOpen {
+                x: -1_234_567,
+                y: 200,
+                z: 89,
+            }
+            .into(),
+        ),
         "s25_block_break_anim" => play(
             s::BlockBreakAnim {
                 entity_id: 1_234_567,
@@ -923,6 +955,25 @@ fn creative_action_with_tagged_item() {
     assert_eq!(ench.len(), 1);
     assert_eq!(ench.get_compound_at(0).get_short("id"), 16);
     assert_eq!(ench.get_compound_at(0).get_short("lvl"), 5);
+}
+
+#[test]
+fn update_tile_entity_with_flower_pot_nbt() {
+    use mc_protocol::packets::PacketBody;
+    let decode = |frame: Bytes| match decode_packet(ConnectionState::Play, frame).unwrap() {
+        Some(Clientbound::Play(play::PlayClientbound::UpdateTileEntity(p))) => p,
+        other => panic!("not S35: {other:?}"),
+    };
+    let p = decode(frame_with_id(0x35, S35_FLOWER_POT_BODY));
+    assert_eq!((p.x, p.y, p.z, p.action), (12, 64, -7, 5));
+    let nbt = p.nbt.clone().unwrap();
+    assert_eq!(nbt.get_string("id"), "FlowerPot");
+    assert_eq!((nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z")), (12, 64, -7));
+    assert_eq!((nbt.get_int("Item"), nbt.get_int("Data")), (6, 3));
+    // Re-encoded with Rust's own GZIP, it decodes to the same packet.
+    let mut body = BytesMut::new();
+    p.encode(&mut body).unwrap();
+    assert_eq!(decode(frame_with_id(0x35, &hex(&body))), p);
 }
 
 #[test]
