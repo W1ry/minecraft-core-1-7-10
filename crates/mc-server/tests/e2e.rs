@@ -1673,6 +1673,66 @@ async fn buckets_pour_and_take_water() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lily_pad_goes_on_poured_water() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-lily-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let cell = (
+        feet.0.floor() as i32,
+        feet.1.floor() as i32,
+        feet.2.floor() as i32,
+    );
+    steve
+        .play(serverbound::PlayerLook {
+            yaw: 0.0,
+            pitch: 90.0,
+            on_ground: true,
+        })
+        .await;
+    // Water poured under the feet, then a lily pad on it (both are used
+    // without a targeted block, through the server's own ray trace).
+    for (item, at, block) in [(326, cell, 8), (111, (cell.0, cell.1 + 1, cell.2), 111)] {
+        let stack = ItemStackWire {
+            item_id: item,
+            count: 1,
+            damage: 0,
+            tag: None,
+        };
+        steve
+            .play(serverbound::CreativeInventoryAction {
+                slot: 36,
+                stack: Some(stack.clone()),
+            })
+            .await;
+        steve
+            .play(serverbound::PlayerBlockPlacement {
+                x: -1,
+                y: 255,
+                z: -1,
+                direction: 255,
+                stack: Some(stack),
+                facing_x: 0.0,
+                facing_y: 0.0,
+                facing_z: 0.0,
+            })
+            .await;
+        let change = block_change_at(&mut steve, at).await;
+        assert_eq!(change.block_id, block, "item {item} at {at:?}");
+    }
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;
 

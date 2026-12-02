@@ -42888,6 +42888,24 @@ pub const OPS: &[(&str, [i32; 12])] = &[
     ("ticks", [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
     ("snapshot", [384, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
     ("fill", [1, 70, 1, 14, 76, 14, 0, 0, 0, 0, 0, 0]),
+    ("fill", [1, 70, 1, 14, 76, 14, 0, 0, 0, 0, 0, 0]),
+    ("fill", [1, 70, 1, 14, 70, 14, 1, 0, 0, 0, 0, 0]),
+    ("fill", [3, 71, 3, 5, 71, 5, 9, 0, 0, 0, 0, 0]),
+    ("fill", [8, 71, 4, 8, 71, 4, 8, 0, 0, 0, 0, 0]),
+    ("fill", [10, 71, 4, 10, 71, 4, 8, 2, 0, 0, 0, 0]),
+    ("bucket", [111, 5, 72, 1168, 72, 0, 1119092736, 111, 4, 0, 0, 0]),
+    ("bucket", [111, 5, 72, 1168, 72, 0, 1119092736, 111, 5, 0, 0, 0]),
+    ("bucket", [111, 5, 136, 1168, 72, 0, 1119092736, 111, 4, 0, 0, 0]),
+    ("bucket", [111, 5, 168, 1168, 72, 0, 1119092736, 111, 5, 0, 0, 0]),
+    ("bucket", [111, 5, 56, 1168, 56, 0, 1119092736, 111, 4, 0, 0, 0]),
+    ("fill", [12, 71, 4, 12, 71, 4, 9, 0, 0, 0, 0, 0]),
+    ("fill", [12, 72, 4, 12, 72, 4, 51, 0, 0, 0, 0, 0]),
+    ("bucket", [111, 5, 200, 1176, 72, 0, 1119092736, 111, 5, 0, 0, 0]),
+    ("drop", [1074428620, -838860800, 1079124052, 937426944, 1074464393, -1811939328, 111, 1, 0, 10, 0, 0]),
+    ("set_block", [3, 71, 3, 8, 3, 1, 0, 0, 0, 0, 0, 0]),
+    ("ticks", [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ("snapshot", [385, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ("fill", [1, 70, 1, 14, 76, 14, 0, 0, 0, 0, 0, 0]),
 ];
 
 /// Per snapshot, the state hash of chunks (-2..=2) x (-2..=2), x-major.
@@ -43277,6 +43295,7 @@ pub const SNAPSHOTS: &[[u64; 25]] = &[
     [0xe7fc5e66cdc1f5d6_u64, 0x75e2af23d23cfccb_u64, 0x99daa2410d862ef5_u64, 0xb5c633475812104f_u64, 0xff624a94efe786a9_u64, 0x7ce994b4dafb72d_u64, 0xe86eb3e24c9653e3_u64, 0xcb0684d45291c01d_u64, 0xf39184a6b2bee77e_u64, 0xd245d580c2cb16e8_u64, 0xaa90502bb324545_u64, 0x2b66aa9fd55f324b_u64, 0xd0df972033d14b39_u64, 0x9b9f60eadc36c1c8_u64, 0x423dc548d3ee05ef_u64, 0x82d8d319810a9558_u64, 0x804a144504eaf2a8_u64, 0x1b878bc7a8a1fb67_u64, 0xa0ee2fd3b701586f_u64, 0x4620ded6cfd1abb4_u64, 0x93a7222bb5b03e77_u64, 0xb547cca61f336a73_u64, 0x34c24fcada60620_u64, 0xbd4e23161b5c1b04_u64, 0xe36e9a14b84099ee_u64],
     [0xe7fc5e66cdc1f5d6_u64, 0x75e2af23d23cfccb_u64, 0x99daa2410d862ef5_u64, 0xb5c633475812104f_u64, 0xff624a94efe786a9_u64, 0x7ce994b4dafb72d_u64, 0xe86eb3e24c9653e3_u64, 0xcb0684d45291c01d_u64, 0xf39184a6b2bee77e_u64, 0xd245d580c2cb16e8_u64, 0xaa90502bb324545_u64, 0x2b66aa9fd55f324b_u64, 0xd0df972033d14b39_u64, 0x9b9f60eadc36c1c8_u64, 0x423dc548d3ee05ef_u64, 0x82d8d319810a9558_u64, 0x804a144504eaf2a8_u64, 0x1b878bc7a8a1fb67_u64, 0xa0ee2fd3b701586f_u64, 0x4620ded6cfd1abb4_u64, 0x93a7222bb5b03e77_u64, 0xb547cca61f336a73_u64, 0x34c24fcada60620_u64, 0xbd4e23161b5c1b04_u64, 0xe36e9a14b84099ee_u64],
     [0xe7fc5e66cdc1f5d6_u64, 0x75e2af23d23cfccb_u64, 0x99daa2410d862ef5_u64, 0xb5c633475812104f_u64, 0xff624a94efe786a9_u64, 0x7ce994b4dafb72d_u64, 0xe86eb3e24c9653e3_u64, 0xcb0684d45291c01d_u64, 0xf39184a6b2bee77e_u64, 0xd245d580c2cb16e8_u64, 0xaa90502bb324545_u64, 0x2b66aa9fd55f324b_u64, 0xf3001b62cee94859_u64, 0x9b9f60eadc36c1c8_u64, 0x423dc548d3ee05ef_u64, 0x82d8d319810a9558_u64, 0x804a144504eaf2a8_u64, 0x1b878bc7a8a1fb67_u64, 0xa0ee2fd3b701586f_u64, 0x4620ded6cfd1abb4_u64, 0x93a7222bb5b03e77_u64, 0xb547cca61f336a73_u64, 0x34c24fcada60620_u64, 0xbd4e23161b5c1b04_u64, 0xe36e9a14b84099ee_u64],
+    [0xe7fc5e66cdc1f5d6_u64, 0x75e2af23d23cfccb_u64, 0x99daa2410d862ef5_u64, 0xb5c633475812104f_u64, 0xff624a94efe786a9_u64, 0x7ce994b4dafb72d_u64, 0xe86eb3e24c9653e3_u64, 0xcb0684d45291c01d_u64, 0xf39184a6b2bee77e_u64, 0xd245d580c2cb16e8_u64, 0xaa90502bb324545_u64, 0x2b66aa9fd55f324b_u64, 0x8b8dc4dc187199a0_u64, 0x9b9f60eadc36c1c8_u64, 0x423dc548d3ee05ef_u64, 0x82d8d319810a9558_u64, 0x804a144504eaf2a8_u64, 0x1b878bc7a8a1fb67_u64, 0xa0ee2fd3b701586f_u64, 0x4620ded6cfd1abb4_u64, 0x93a7222bb5b03e77_u64, 0xb547cca61f336a73_u64, 0x34c24fcada60620_u64, 0xbd4e23161b5c1b04_u64, 0xe36e9a14b84099ee_u64],
 ];
 
 /// Vanilla-written `TileEntityChest` NBT (uncompressed).

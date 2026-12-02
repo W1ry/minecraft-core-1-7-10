@@ -1943,6 +1943,26 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// empty bucket takes a still source of water or lava, a full one
     /// pours its liquid onto the face it looks at, washing away a block
     /// that is neither solid nor a liquid.
+    /// `ItemLilyPad.onItemRightClick` at the block the player looks at
+    /// (liquids included): a lily pad on still water (water material,
+    /// metadata 0) with air above. Returns whether one was placed.
+    pub fn use_lily_pad(&mut self, hit: crate::raytrace::RayHit) -> Result<bool, Unsupported> {
+        let (x, y, z) = (hit.x, hit.y, hit.z);
+        let water = self
+            .blocks
+            .def(self.block_at(x, y, z))
+            .is_some_and(|d| d.material.name == "water");
+        if !water || self.block_metadata(x, y, z) != 0 || !self.blocks.fast(self.block_at(x, y + 1, z)).is_air {
+            return Ok(false);
+        }
+        let Some(lily) = self.blocks.id_from_name("waterlily") else {
+            return Ok(false);
+        };
+        self.check_set_block(x, y + 1, z, lily)?;
+        self.set_block(x, y + 1, z, lily, 0);
+        Ok(true)
+    }
+
     pub fn use_bucket(
         &mut self,
         item: &VanillaItem,

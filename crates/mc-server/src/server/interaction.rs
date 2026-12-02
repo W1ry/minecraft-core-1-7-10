@@ -720,6 +720,10 @@ impl Server {
         let Some(item) = self.items.get(i32::from(stack.item)) else {
             return;
         };
+        if item.class == "ItemLilyPad" {
+            self.use_lily_pad(index, stack);
+            return;
+        }
         if item.class != "ItemBucket" {
             if item.overrides.contains(&"onItemRightClick") {
                 debug!("onItemRightClick of {} is not ported", item.name);
@@ -789,6 +793,48 @@ impl Server {
             player.inventory.set(slot, stack);
         }
         // sendContainerToPlayer(inventoryContainer).
+        player.send_inventory_window(&self.items);
+    }
+
+    /// `ItemLilyPad.onItemRightClick` through `tryUseItem`: a pad on the
+    /// still water the player looks at; a survival player's stack shrinks
+    /// and the inventory is sent again.
+    fn use_lily_pad(&mut self, index: usize, mut stack: ItemStack) {
+        let player = &self.players[index];
+        let game_type = player.game_type;
+        let hit = match self
+            .world
+            .view()
+            .player_look_hit(player.pos, player.rotation, true)
+        {
+            Ok(Some(hit)) if !hit.miss => hit,
+            Ok(_) => return,
+            Err(u) => {
+                debug!("not using a lily pad: {u:?}");
+                return;
+            }
+        };
+        // World.canMineBlock (spawn protection), canPlayerEdit (not in
+        // adventure mode).
+        if self.is_block_protected(index, hit.x, hit.z) || game_type == GameType::Adventure {
+            return;
+        }
+        let placed = match self.world.edit(|w| w.use_lily_pad(hit)) {
+            Ok(placed) => placed,
+            Err(u) => {
+                debug!("not placing a lily pad at {hit:?}: {u:?}");
+                return;
+            }
+        };
+        // Creative: the same stack back, so tryUseItem changes nothing.
+        if !placed || game_type == GameType::Creative {
+            return;
+        }
+        stack.size -= 1;
+        let player = &mut self.players[index];
+        if let Ok(slot) = usize::try_from(player.inventory.current_item) {
+            player.inventory.set(slot, (stack.size != 0).then_some(stack));
+        }
         player.send_inventory_window(&self.items);
     }
 

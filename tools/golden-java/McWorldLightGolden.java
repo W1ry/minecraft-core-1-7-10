@@ -2790,6 +2790,29 @@ public class McWorldLightGolden {
         snapshot();
         fill(1, 70, 1, 14, 76, 14, 0, 0);
 
+        // Lily pads from ItemLilyPad.onItemRightClick looking down: on
+        // still water, not on the pad itself, on flowing water with
+        // metadata 0 but not 2; a pad whose water starts flowing drops.
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        fill(1, 70, 1, 14, 70, 14, 1, 0);
+        fill(3, 71, 3, 5, 71, 5, 9, 0);
+        fill(8, 71, 4, 8, 71, 4, 8, 0);
+        fill(10, 71, 4, 10, 71, 4, 8, 2);
+        bucket(111, 5, 4.5, 73.0, 4.5, 0.0F, 90.0F);
+        bucket(111, 5, 4.5, 73.0, 4.5, 0.0F, 90.0F);
+        bucket(111, 5, 8.5, 73.0, 4.5, 0.0F, 90.0F);
+        bucket(111, 5, 10.5, 73.0, 4.5, 0.0F, 90.0F);
+        bucket(111, 5, 3.5, 73.0, 3.5, 0.0F, 90.0F);
+        // Fire over still water: the look passes through it, the water is
+        // hit, and the pad needs air above.
+        fill(12, 71, 4, 12, 71, 4, 9, 0);
+        fill(12, 72, 4, 12, 72, 4, 51, 0);
+        bucket(111, 5, 12.5, 73.5, 4.5, 0.0F, 90.0F);
+        setBlock(3, 71, 3, 8, 3);
+        ticks(2);
+        snapshot();
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;

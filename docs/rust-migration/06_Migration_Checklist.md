@@ -409,6 +409,10 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [x] Cocoa: `BlockCocoa` (facing from the clicked side, the jungle-log check, growth on random ticks 1 in 5 up to stage 2, one bean or three without a chance roll, dropping with flag 2 when its log goes) and `ItemDye.onItemUse` for cocoa beans (sides of `Blocks.log` with `meta & 3 == 3`, air only, flag 2); bone meal is not ported
   - *Notes:*
     - **Golden:** a `McWorldLightGolden` scene places pods on all four sides (refused on top and on oak), grows them with seeded random ticks (tick by tick for two of them), harvests one grown and one young pod, removes one log and turns the other into oak. Mutations of the facing, the growth chance and limit, the drop count, the jungle check and the item's side and wood checks are caught.
+- [x] Lily pads: `BlockLilyPad` (placed on still water, stays on any water with metadata 0 and pops off otherwise) and `ItemLilyPad.onItemRightClick` (the player's ray trace through liquids, water with metadata 0 and air above, one used up outside creative), routed through the server's use-item packet
+  - *Notes:*
+    - **Golden:** the `McWorldLightGolden` `bucket` op replays `onItemRightClick` with a lily pad on still water, on the pad itself, on flowing water with metadata 0 and 2, at fire above water, and turns the water under a pad into flowing water. Mutations of the air check and the stay check's metadata are caught. Not observable: the item's own metadata check (the liquid ray trace only stops at liquids with metadata 0, `BlockLiquid.canCollideCheck`). An e2e test pours water and puts a lily pad on it.
+    - **Not ported:** boats breaking lily pads (no boats yet).
 - [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), the remaining random-tick behaviours ( fire, still lava's fire, saplings' trees), `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
 - [ ] Pass `GenLayer` and `Bootstrap` golden tests
 

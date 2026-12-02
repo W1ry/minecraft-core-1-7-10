@@ -1767,6 +1767,9 @@ enum PlantKind {
         /// `BlockPotato`: sometimes a poisonous potato too.
         potato: bool,
     },
+    /// `BlockLilyPad`: placed on still water, stays on any water block
+    /// with metadata 0.
+    LilyPad,
     /// `BlockNetherWart`: on soul sand, growing at random in any light;
     /// drops two to four warts when grown.
     NetherWart,
@@ -1803,6 +1806,8 @@ impl Plant {
             PlantKind::Mushroom => w.blocks().def(ground).is_some_and(|d| d.info.full_block),
             PlantKind::Crop { .. } | PlantKind::Stem { .. } => Self::named(w, ground, "farmland"),
             PlantKind::NetherWart => Self::named(w, ground, "soul_sand"),
+            // canPlaceBlockOn: Blocks.water itself (still water).
+            PlantKind::LilyPad => Self::named(w, ground, "water"),
             _ => ["grass", "dirt", "farmland"]
                 .iter()
                 .any(|n| Self::named(w, ground, n)),
@@ -1812,6 +1817,12 @@ impl Plant {
     /// `canBlockStay`.
     fn can_stay(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
         let ground = w.block(x, y - 1, z);
+        if self.kind == PlantKind::LilyPad {
+            // canBlockStay: water material with metadata 0, in the world.
+            return (0..256).contains(&y)
+                && w.blocks().def(ground).is_some_and(|d| d.material.name == "water")
+                && w.metadata(x, y - 1, z) == 0;
+        }
         if self.kind == PlantKind::Mushroom {
             if !(0..256).contains(&y) {
                 return false;
@@ -8009,6 +8020,10 @@ pub(crate) fn vanilla_behavior(
                 lapis: name == "minecraft:lapis_ore",
             })
         }
+        "BlockLilyPad" => Arc::new(Plant {
+            id,
+            kind: PlantKind::LilyPad,
+        }),
         "BlockNetherWart" => Arc::new(Plant {
             id,
             kind: PlantKind::NetherWart,

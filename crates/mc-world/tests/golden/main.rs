@@ -1085,6 +1085,17 @@ fn lighting_matches_vanilla() {
                     pitch: look.1,
                     pos: feet,
                 };
+                if item.class == "ItemLilyPad" {
+                    // ItemLilyPad.onItemRightClick (liquids included).
+                    let hit = light.player_look_hit(feet, look, true).expect("ported");
+                    let placed = match hit {
+                        Some(hit) if !hit.miss => light.use_lily_pad(hit).expect("ported"),
+                        _ => false,
+                    };
+                    let back = (a[0], if placed { a[1] - 1 } else { a[1] });
+                    assert_eq!(back, (a[7], a[8]), "step {step}: {name} {a:?} hit {hit:?}");
+                    continue;
+                }
                 let liquids = item.name == "minecraft:bucket";
                 let hit = light.player_look_hit(feet, look, liquids).expect("ported");
                 let used = match hit {
