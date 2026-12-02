@@ -819,6 +819,15 @@ impl Server {
                     let used = self
                         .world
                         .edit(|w| b.on_block_activated_by(w, x, y, z, player));
+                    if let Some((wx, wy, wz)) = self.world.take_open_workbench() {
+                        self.players[index].display_gui_workbench(
+                            wx,
+                            wy,
+                            wz,
+                            clicked,
+                            &self.items,
+                        );
+                    }
                     if used {
                         return;
                     }
@@ -830,6 +839,7 @@ impl Server {
                 _ => {}
             }
         }
+        let player = &self.players[index];
         let Some(mut stack) = held else { return };
         let Some(item) = self.items.get(i32::from(stack.item)) else {
             return;

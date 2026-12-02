@@ -203,6 +203,8 @@ pub struct World {
     torch_toggles: Vec<(i32, i32, i32, i64)>,
     /// `playAuxSFXAtEntity` calls of edits, for the server to send.
     effects: Vec<mc_world::edit::AuxEffect>,
+    /// Workbench GUI requested by `BlockWorkbench.onBlockActivated`.
+    open_workbench: Option<(i32, i32, i32)>,
     /// World spawn point (`SpawnX/Y/Z`).
     pub spawn: (i32, i32, i32),
 }
@@ -250,6 +252,7 @@ struct Recorded {
     falling: Vec<mc_world::edit::FallingSpawn>,
     block_events: Vec<mc_world::tile::BlockEvent>,
     tiles_added: mc_world::tile::TileList,
+    open_workbench: Option<(i32, i32, i32)>,
 }
 
 impl Recorded {
@@ -264,6 +267,7 @@ impl Recorded {
             falling: std::mem::take(&mut view.falling),
             block_events: std::mem::take(&mut view.block_events),
             tiles_added: std::mem::take(&mut view.tiles_added),
+            open_workbench: view.open_workbench.take(),
         }
     }
 }
@@ -315,6 +319,7 @@ impl World {
             sent_block_events: Vec::new(),
             tile_list: Vec::new(),
             effects: Vec::new(),
+            open_workbench: None,
             spawn: (0, 4, 0),
         }
     }
@@ -323,6 +328,11 @@ impl World {
     #[must_use]
     pub fn blocks(&self) -> &BlockRegistry {
         &self.blocks
+    }
+
+    /// Consumes a workbench open request recorded by `BlockWorkbench.onBlockActivated`.
+    pub fn take_open_workbench(&mut self) -> Option<(i32, i32, i32)> {
+        self.open_workbench.take()
     }
 
     /// `Entity.nextEntityID++`.
@@ -601,7 +611,11 @@ impl World {
             falling,
             block_events,
             tiles_added,
+            open_workbench,
         } = recorded;
+        if open_workbench.is_some() {
+            self.open_workbench = open_workbench;
+        }
         for e in block_events {
             self.block_events.add(e);
         }

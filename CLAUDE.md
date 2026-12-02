@@ -80,6 +80,7 @@ Done:
 - Survival digging: dig progress and `S25` cracks, tool speeds and harvest rules, tool wear, silk touch, fortune, shears; drops of stone, dirt, planks, wool, glass, obsidian, clay, bookshelves, glowstone, cobwebs and huge mushrooms; ores with experience orbs, picked up into the experience bar.
 - Health, food, damage, death and respawn: `FoodStats` (hunger, saturation, natural regeneration, starvation), armour and protection enchantments, absorption and hurt resistance, fall damage (and farmland trampling), void damage below `y = -64`, death messages, inventory/XP drops on death, and `C16` -> `S07` respawn (with `keepInventory`).
 - Crafting and player inventory window (window 0): `CraftingManager` (all 317 vanilla recipes, 2-item repair, and the five special `IRecipe` classes), `ContainerPlayer` 2x2 crafting grid/result (`SlotCrafting` container-item return, armour slot validation, `slotClick` modes 0..=6, `onContainerClosed` dropping grid + cursor), and `C0E`/`C0D`/`C0F` (`S32` confirm/reject + `S30`/`S2F` resync).
+- Workbench and opened container windows: `ContainerWorkbench` (3x3 crafting grid + result, `transferStackInSlot`, `canInteractWith`, `onContainerClosed`), `BlockWorkbench.onBlockActivated`, `S2D OpenWindow` / `S2E CloseWindow`, `currentWindowId` (1..100), and generalized `openContainer` routing for `C0E`/`C0D`/`C0F`, `detectAndSendChanges`, and `closeScreen` when the table is broken or out of range.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
@@ -207,6 +208,7 @@ Expected to work:
 26. Ores drop coal, diamonds, lapis, emeralds and quartz (more with fortune; iron and gold ore themselves) and experience orbs that fly to a player close by and fill the experience bar with the orb sound, with the level-up sound every fifth level.
 27. In survival, falling more than three blocks deals fall damage (reduced by armour/feather falling; farmland is trampled on landing), falling into the void (`y < -64`) kills the player, hunger drains and starves on empty (or heals when full), death broadcasts the death message and drops the inventory and experience (unless `keepInventory` is on), and clicking Respawn (`C16`) respawns the player at spawn with full health and food.
 28. In survival, the 2x2 inventory crafting grid crafts planks, sticks, torches, workbenches, repaired tools, dyed leather armour, and shapeless recipes (single-click, shift-click until ingredients run out, number-key swap, Q/ctrl-Q drop, drag-paint, double-click collect), armour slots accept only matching armour/pumpkins/skulls, and closing the inventory drops anything left in the 2x2 grid or on the cursor.
+29. Right-clicking a crafting table opens the 3x3 crafting GUI (`S2D`), crafts 3x3 shaped/mirrored/shapeless recipes, drops left-over grid/cursor items on close, and closes automatically (`S2E`) if the table is broken or you walk more than 8 blocks away.
 
 Expected limitations (not bugs at the current stage):
 - Chests and cocoa beans pop back after placing.
@@ -215,6 +217,6 @@ Expected limitations (not bugs at the current stage):
 - Saplings do not grow (tree generation) and cocoa does not grow: their random ticks are not ported yet. Fire that would light TNT or a nether portal waits (neither is ported). Bone meal does nothing.
 - Fire, lava, drowning, suffocation and cactus damage, and PvP damage/knockback between players are not ported yet.
 - In survival, redstone ore and other blocks whose drops are not ported yet cannot be broken: they come back.
-- Right-clicking workbenches, chests and furnaces does nothing.
+- Right-clicking chests and furnaces does nothing.
 
 When the user reports a problem, ask for what they did, what they saw, and the server window output (`ERROR`/`WARN` lines, or everything after a crash).

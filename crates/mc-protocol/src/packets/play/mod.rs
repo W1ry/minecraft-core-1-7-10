@@ -132,6 +132,8 @@ packet_group! {
         0x26 => MapChunkBulk(clientbound::MapChunkBulk),
         0x28 => Effect(clientbound::Effect),
         0x29 => SoundEffect(clientbound::SoundEffect),
+        0x2D => OpenWindow(clientbound::OpenWindow),
+        0x2E => CloseWindow(clientbound::CloseWindow),
         0x2F => SetSlot(clientbound::SetSlot),
         0x30 => WindowItems(clientbound::WindowItems),
         0x32 => ConfirmTransaction(clientbound::ConfirmTransaction),

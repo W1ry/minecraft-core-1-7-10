@@ -20,6 +20,8 @@ pub const STACK_LIMIT: i32 = 64;
 pub const INVENTORY_SIZE: usize = MAIN_SIZE + ARMOR_SIZE;
 /// Slots of `ContainerPlayer`.
 pub const PLAYER_WINDOW_SLOTS: usize = 45;
+/// Slots of `ContainerWorkbench`.
+pub const WORKBENCH_WINDOW_SLOTS: usize = 46;
 
 /// `InventoryPlayer`.
 #[derive(Debug, Clone, PartialEq)]
@@ -274,6 +276,19 @@ pub fn player_window_slot(slot: usize) -> Option<PlayerSlot> {
     })
 }
 
+/// `ContainerWorkbench` slot layout: 0 result, 1..=9 3x3 grid,
+/// 10..=36 main 9..=35, 37..=45 hotbar 0..=8.
+#[must_use]
+pub fn workbench_window_slot(slot: usize) -> Option<PlayerSlot> {
+    Some(match slot {
+        0 => PlayerSlot::CraftResult,
+        1..=9 => PlayerSlot::CraftMatrix(slot - 1),
+        10..=36 => PlayerSlot::Inventory(slot - 1),
+        37..=45 => PlayerSlot::Inventory(slot - 37),
+        _ => return None,
+    })
+}
+
 /// Result of `ContainerPlayer.slotClick`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotClickResult {
@@ -281,6 +296,60 @@ pub struct SlotClickResult {
     pub clicked_item: Option<ItemStack>,
     /// Items dropped into the world: `(stack, drop_around)`.
     pub dropped: Vec<(ItemStack, bool)>,
+}
+
+/// Drag state shared across `Container` implementations (`mode == 5`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DragState {
+    mode: i32,
+    event: i32,
+    slots: Vec<usize>,
+}
+
+impl Default for DragState {
+    fn default() -> Self {
+        Self {
+            mode: -1,
+            event: 0,
+            slots: Vec::new(),
+        }
+    }
+}
+
+impl DragState {
+    fn reset(&mut self) {
+        self.event = 0;
+        self.slots.clear();
+    }
+}
+
+/// Server-side container window (`ContainerPlayer`, `ContainerWorkbench`, ...).
+pub trait Container {
+    /// `getInventory()`: every slot, in window order.
+    fn contents(&self, inv: &PlayerInventory) -> Vec<Option<ItemStack>>;
+    /// `detectAndSendChanges`: changed slots (skipping `SlotCrafting` slot 0).
+    fn detect_changes(&mut self, inv: &PlayerInventory) -> Vec<(i16, Option<ItemStack>)>;
+    /// Updates `sent` without emitting `S2F` packets.
+    fn sync_sent(&mut self, inv: &PlayerInventory);
+    /// `Container.getCanCraft(player)`.
+    fn can_craft(&self) -> bool;
+    /// `Container.setCanCraft(player, canCraft)`.
+    fn set_can_craft(&mut self, can_craft: bool);
+    /// `Container.slotClick(slotId, clickedButton, mode, player)`.
+    #[allow(clippy::too_many_arguments)]
+    fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) -> SlotClickResult;
+    /// `Container.onContainerClosed(player)`.
+    fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack>;
 }
 
 /// `ContainerPlayer` (window 0): 2x2 crafting grid, result slot,
@@ -293,12 +362,8 @@ pub struct PlayerWindow {
     pub craft_result: Option<ItemStack>,
     /// Last stacks sent to the player (`inventoryItemStacks`).
     sent: Vec<Option<ItemStack>>,
-    /// `dragMode`: 0 = even split, 1 = single per slot, -1 = unset.
-    drag_mode: i32,
-    /// `dragEvent`: 0 = idle, 1 = collecting, 2 = finish.
-    drag_event: i32,
-    /// `dragSlots`.
-    drag_slots: Vec<usize>,
+    /// Drag state for mode 5.
+    drag: DragState,
     /// `Container.getCanCraft(player)` (`!playerList.contains(player)`).
     pub can_craft: bool,
 }
@@ -309,11 +374,125 @@ impl Default for PlayerWindow {
             craft_matrix: CraftingGrid::new(2, 2),
             craft_result: None,
             sent: vec![None; PLAYER_WINDOW_SLOTS],
-            drag_mode: -1,
-            drag_event: 0,
-            drag_slots: Vec::new(),
+            drag: DragState::default(),
             can_craft: true,
         }
+    }
+}
+
+/// `ContainerWorkbench`: 3x3 crafting grid, result slot, block position,
+/// `slotClick` (modes 0..=6), and `canInteractWith`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkbenchWindow {
+    /// `craftMatrix` (3x3).
+    pub craft_matrix: CraftingGrid,
+    /// `craftResult` (slot 0).
+    pub craft_result: Option<ItemStack>,
+    /// Block coordinates of the crafting table.
+    pub pos: (i32, i32, i32),
+    /// Registered block id of `minecraft:crafting_table`.
+    crafting_table_id: u16,
+    /// Last stacks sent to the player (`inventoryItemStacks`).
+    sent: Vec<Option<ItemStack>>,
+    /// Drag state for mode 5.
+    drag: DragState,
+    /// `Container.getCanCraft(player)`.
+    pub can_craft: bool,
+}
+
+impl WorkbenchWindow {
+    /// Creates a new `ContainerWorkbench` at `(x, y, z)`.
+    #[must_use]
+    pub fn new(x: i32, y: i32, z: i32, crafting_table_id: u16) -> Self {
+        Self {
+            craft_matrix: CraftingGrid::new(3, 3),
+            craft_result: None,
+            pos: (x, y, z),
+            crafting_table_id,
+            sent: vec![None; WORKBENCH_WINDOW_SLOTS],
+            drag: DragState::default(),
+            can_craft: true,
+        }
+    }
+
+    /// `ContainerWorkbench.canInteractWith`: block is still a crafting table
+    /// and player is within 8 blocks of its centre (`distSq <= 64.0`).
+    #[must_use]
+    pub fn can_interact_with(&self, block_at_pos: u16, player_pos: (f64, f64, f64)) -> bool {
+        if block_at_pos != self.crafting_table_id {
+            return false;
+        }
+        let dx = player_pos.0 - (f64::from(self.pos.0) + 0.5);
+        let dy = player_pos.1 - (f64::from(self.pos.1) + 0.5);
+        let dz = player_pos.2 - (f64::from(self.pos.2) + 0.5);
+        dx * dx + dy * dy + dz * dz <= 64.0
+    }
+
+    /// `getSlot(slot).getStack()`.
+    #[must_use]
+    pub fn stack<'a>(&'a self, inv: &'a PlayerInventory, slot: usize) -> Option<&'a ItemStack> {
+        CraftingWindowOps::stack(self, inv, slot)
+    }
+
+    /// `putStackInSlot(slot, stack)`.
+    pub fn put(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot: usize,
+        stack: Option<ItemStack>,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) -> bool {
+        CraftingWindowOps::put(self, inv, slot, stack, items, recipes, ctx)
+    }
+
+    /// `Container.slotClick(slotId, clickedButton, mode, player)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) -> SlotClickResult {
+        CraftingWindowOps::slot_click(
+            self,
+            inv,
+            slot_id,
+            clicked_button,
+            mode,
+            creative,
+            items,
+            recipes,
+            ctx,
+        )
+    }
+
+    /// `ContainerWorkbench.onContainerClosed`: drops the cursor stack then
+    /// the 3x3 crafting grid, clearing `craftResult`.
+    pub fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        CraftingWindowOps::on_container_closed(self, inv)
+    }
+
+    /// `getInventory()`: every slot, in window order.
+    #[must_use]
+    pub fn contents(&self, inv: &PlayerInventory) -> Vec<Option<ItemStack>> {
+        CraftingWindowOps::contents(self, inv)
+    }
+
+    /// `detectAndSendChanges`.
+    pub fn detect_changes(&mut self, inv: &PlayerInventory) -> Vec<(i16, Option<ItemStack>)> {
+        CraftingWindowOps::detect_changes(self, inv)
+    }
+
+    /// Updates `sent` without emitting `S2F` packets.
+    pub fn sync_sent(&mut self, inv: &PlayerInventory) {
+        CraftingWindowOps::sync_sent(self, inv);
     }
 }
 
@@ -321,11 +500,7 @@ impl PlayerWindow {
     /// `getSlot(slot).getStack()`.
     #[must_use]
     pub fn stack<'a>(&'a self, inv: &'a PlayerInventory, slot: usize) -> Option<&'a ItemStack> {
-        match player_window_slot(slot)? {
-            PlayerSlot::CraftResult => self.craft_result.as_ref(),
-            PlayerSlot::CraftMatrix(i) => self.craft_matrix.get(i),
-            PlayerSlot::Inventory(i) => inv.get(i),
-        }
+        CraftingWindowOps::stack(self, inv, slot)
     }
 
     /// `putStackInSlot(slot, stack)`: places `stack` in `slot` and updates
@@ -339,22 +514,7 @@ impl PlayerWindow {
         recipes: &CraftingManager,
         ctx: &CraftingContext<'_>,
     ) -> bool {
-        match player_window_slot(slot) {
-            Some(PlayerSlot::CraftResult) => {
-                self.craft_result = stack;
-                true
-            }
-            Some(PlayerSlot::CraftMatrix(i)) => {
-                self.craft_matrix.set(i, stack);
-                self.on_craft_matrix_changed(items, recipes, ctx);
-                true
-            }
-            Some(PlayerSlot::Inventory(i)) => {
-                inv.set(i, stack);
-                true
-            }
-            None => false,
-        }
+        CraftingWindowOps::put(self, inv, slot, stack, items, recipes, ctx)
     }
 
     /// `ContainerPlayer.onCraftMatrixChanged`.
@@ -370,34 +530,20 @@ impl PlayerWindow {
     /// `getInventory()`: every slot, in window order.
     #[must_use]
     pub fn contents(&self, inv: &PlayerInventory) -> Vec<Option<ItemStack>> {
-        (0..PLAYER_WINDOW_SLOTS)
-            .map(|s| self.stack(inv, s).cloned())
-            .collect()
+        CraftingWindowOps::contents(self, inv)
     }
 
     /// `detectAndSendChanges` for the player listener: remembers every
     /// changed slot and returns those `EntityPlayerMP.sendSlotContents`
     /// sends (all but the crafting result).
     pub fn detect_changes(&mut self, inv: &PlayerInventory) -> Vec<(i16, Option<ItemStack>)> {
-        let mut changed = Vec::new();
-        for slot in 0..self.sent.len() {
-            let current = self.stack(inv, slot).cloned();
-            if self.sent[slot] != current {
-                self.sent[slot] = current.clone();
-                if slot != 0 {
-                    changed.push((slot as i16, current));
-                }
-            }
-        }
-        changed
+        CraftingWindowOps::detect_changes(self, inv)
     }
 
     /// Updates `sent` without emitting `S2F` packets (used when
     /// `EntityPlayerMP.isChangingQuantityOnly` is true after an accepted `C0E`).
     pub fn sync_sent(&mut self, inv: &PlayerInventory) {
-        for slot in 0..self.sent.len() {
-            self.sent[slot] = self.stack(inv, slot).cloned();
-        }
+        CraftingWindowOps::sync_sent(self, inv);
     }
 
     /// `Slot.getSlotStackLimit()` for `ContainerPlayer`.
@@ -431,27 +577,214 @@ impl PlayerWindow {
     /// `ContainerPlayer.onContainerClosed`: drops the 2x2 crafting grid and
     /// the cursor stack (`drop_around = false`), clearing `craftResult`.
     pub fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        CraftingWindowOps::on_container_closed(self, inv)
+    }
+
+    /// `Container.slotClick(slotId, clickedButton, mode, player)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) -> SlotClickResult {
+        CraftingWindowOps::slot_click(
+            self,
+            inv,
+            slot_id,
+            clicked_button,
+            mode,
+            creative,
+            items,
+            recipes,
+            ctx,
+        )
+    }
+}
+
+impl Container for PlayerWindow {
+    fn contents(&self, inv: &PlayerInventory) -> Vec<Option<ItemStack>> {
+        self.contents(inv)
+    }
+    fn detect_changes(&mut self, inv: &PlayerInventory) -> Vec<(i16, Option<ItemStack>)> {
+        self.detect_changes(inv)
+    }
+    fn sync_sent(&mut self, inv: &PlayerInventory) {
+        self.sync_sent(inv);
+    }
+    fn can_craft(&self) -> bool {
+        self.can_craft
+    }
+    fn set_can_craft(&mut self, can_craft: bool) {
+        self.can_craft = can_craft;
+    }
+    fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) -> SlotClickResult {
+        self.slot_click(inv, slot_id, clicked_button, mode, creative, items, recipes, ctx)
+    }
+    fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        self.on_container_closed(inv)
+    }
+}
+
+impl Container for WorkbenchWindow {
+    fn contents(&self, inv: &PlayerInventory) -> Vec<Option<ItemStack>> {
+        self.contents(inv)
+    }
+    fn detect_changes(&mut self, inv: &PlayerInventory) -> Vec<(i16, Option<ItemStack>)> {
+        self.detect_changes(inv)
+    }
+    fn sync_sent(&mut self, inv: &PlayerInventory) {
+        self.sync_sent(inv);
+    }
+    fn can_craft(&self) -> bool {
+        self.can_craft
+    }
+    fn set_can_craft(&mut self, can_craft: bool) {
+        self.can_craft = can_craft;
+    }
+    fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) -> SlotClickResult {
+        self.slot_click(inv, slot_id, clicked_button, mode, creative, items, recipes, ctx)
+    }
+    fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        self.on_container_closed(inv)
+    }
+}
+
+trait CraftingWindowOps {
+    fn slot_count(&self) -> usize;
+    fn map_slot(&self, slot: usize) -> Option<PlayerSlot>;
+    fn is_item_valid(&self, slot: usize, stack: &ItemStack, items: &ItemRegistry) -> bool;
+    fn slot_stack_limit(&self, slot: usize) -> i32;
+    fn is_inventory_slot(&self, slot: usize) -> bool;
+    fn craft_matrix(&self) -> &CraftingGrid;
+    fn craft_matrix_mut(&mut self) -> &mut CraftingGrid;
+    fn craft_result(&self) -> Option<&ItemStack>;
+    fn craft_result_mut(&mut self) -> &mut Option<ItemStack>;
+    fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>>;
+    fn drag_mut(&mut self) -> &mut DragState;
+
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_stack_in_slot(
+        &mut self,
+        inv: &mut PlayerInventory,
+        index: usize,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+        dropped: &mut Vec<(ItemStack, bool)>,
+    ) -> Option<ItemStack>;
+
+    fn stack<'a>(&'a self, inv: &'a PlayerInventory, slot: usize) -> Option<&'a ItemStack> {
+        match self.map_slot(slot)? {
+            PlayerSlot::CraftResult => self.craft_result(),
+            PlayerSlot::CraftMatrix(i) => self.craft_matrix().get(i),
+            PlayerSlot::Inventory(i) => inv.get(i),
+        }
+    }
+
+    fn on_craft_matrix_changed(
+        &mut self,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) {
+        *self.craft_result_mut() = recipes.find_matching_recipe(self.craft_matrix(), items, ctx);
+    }
+
+    fn put(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot: usize,
+        stack: Option<ItemStack>,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) -> bool {
+        match self.map_slot(slot) {
+            Some(PlayerSlot::CraftResult) => {
+                *self.craft_result_mut() = stack;
+                true
+            }
+            Some(PlayerSlot::CraftMatrix(i)) => {
+                self.craft_matrix_mut().set(i, stack);
+                self.on_craft_matrix_changed(items, recipes, ctx);
+                true
+            }
+            Some(PlayerSlot::Inventory(i)) => {
+                inv.set(i, stack);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn contents(&self, inv: &PlayerInventory) -> Vec<Option<ItemStack>> {
+        (0..self.slot_count())
+            .map(|s| self.stack(inv, s).cloned())
+            .collect()
+    }
+
+    fn detect_changes(&mut self, inv: &PlayerInventory) -> Vec<(i16, Option<ItemStack>)> {
+        let mut changed = Vec::new();
+        let len = self.sent_mut().len();
+        for slot in 0..len {
+            let current = self.stack(inv, slot).cloned();
+            if self.sent_mut()[slot] != current {
+                self.sent_mut()[slot] = current.clone();
+                if slot != 0 {
+                    changed.push((slot as i16, current));
+                }
+            }
+        }
+        changed
+    }
+
+    fn sync_sent(&mut self, inv: &PlayerInventory) {
+        let len = self.sent_mut().len();
+        for slot in 0..len {
+            self.sent_mut()[slot] = self.stack(inv, slot).cloned();
+        }
+    }
+
+    fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
         let mut dropped = Vec::new();
-        // Container.onContainerClosed: the cursor first, then the grid.
         if let Some(cursor) = inv.cursor.take() {
             dropped.push(cursor);
         }
-        for i in 0..4 {
-            if let Some(stack) = self.craft_matrix.take(i) {
+        let grid_len = self.craft_matrix().len();
+        for i in 0..grid_len {
+            if let Some(stack) = self.craft_matrix_mut().take(i) {
                 dropped.push(stack);
             }
         }
-        self.craft_result = None;
+        *self.craft_result_mut() = None;
         dropped
-    }
-
-    fn reset_drag(&mut self) {
-        self.drag_event = 0;
-        self.drag_slots.clear();
-    }
-
-    fn is_inventory_slot(slot: usize) -> bool {
-        (5..PLAYER_WINDOW_SLOTS).contains(&slot)
     }
 
     fn decr_slot(
@@ -463,10 +796,10 @@ impl PlayerWindow {
         recipes: &CraftingManager,
         ctx: &CraftingContext<'_>,
     ) -> Option<ItemStack> {
-        match player_window_slot(slot)? {
-            PlayerSlot::CraftResult => self.craft_result.take(),
+        match self.map_slot(slot)? {
+            PlayerSlot::CraftResult => self.craft_result_mut().take(),
             PlayerSlot::CraftMatrix(i) => {
-                let taken = self.craft_matrix.decr_stack_size(i, count);
+                let taken = self.craft_matrix_mut().decr_stack_size(i, count);
                 if taken.is_some() {
                     self.on_craft_matrix_changed(items, recipes, ctx);
                 }
@@ -476,7 +809,6 @@ impl PlayerWindow {
         }
     }
 
-    /// `SlotCrafting.onPickupFromSlot` (no-op for non-crafting slots).
     #[allow(clippy::too_many_arguments)]
     fn on_pickup_from_slot(
         &mut self,
@@ -491,11 +823,12 @@ impl PlayerWindow {
         if slot != 0 {
             return;
         }
-        for i in 0..self.craft_matrix.len() {
-            let Some(ingredient) = self.craft_matrix.get(i).cloned() else {
+        let grid_len = self.craft_matrix().len();
+        for i in 0..grid_len {
+            let Some(ingredient) = self.craft_matrix().get(i).cloned() else {
                 continue;
             };
-            let _ = self.craft_matrix.decr_stack_size(i, 1);
+            let _ = self.craft_matrix_mut().decr_stack_size(i, 1);
             self.on_craft_matrix_changed(items, recipes, ctx);
             if let Some(container_id) = items
                 .get(i32::from(ingredient.item))
@@ -503,8 +836,8 @@ impl PlayerWindow {
             {
                 let mut container_stack = ItemStack::new(container_id, 1, 0);
                 if !inv.add_item_stack(&mut container_stack, items, creative) {
-                    if self.craft_matrix.get(i).is_none() {
-                        self.craft_matrix.set(i, Some(container_stack));
+                    if self.craft_matrix().get(i).is_none() {
+                        self.craft_matrix_mut().set(i, Some(container_stack));
                         self.on_craft_matrix_changed(items, recipes, ctx);
                     } else {
                         dropped.push((container_stack, false));
@@ -514,7 +847,6 @@ impl PlayerWindow {
         }
     }
 
-    /// `Container.mergeItemStack(stack, start, end, reverse)`.
     #[allow(clippy::too_many_arguments)]
     fn merge_item_stack(
         &mut self,
@@ -573,8 +905,400 @@ impl PlayerWindow {
         changed
     }
 
-    /// `ContainerPlayer.transferStackInSlot(player, index)`.
     #[allow(clippy::too_many_arguments)]
+    fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) -> SlotClickResult {
+        let mut dropped = Vec::new();
+        let clicked_item = self.slot_click_inner(
+            inv,
+            slot_id,
+            clicked_button,
+            mode,
+            creative,
+            items,
+            recipes,
+            ctx,
+            &mut dropped,
+        );
+        SlotClickResult {
+            clicked_item,
+            dropped,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn slot_click_inner(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+        dropped: &mut Vec<(ItemStack, bool)>,
+    ) -> Option<ItemStack> {
+        let mut clicked_item = None;
+        let slot_count = self.slot_count();
+
+        if mode == 5 {
+            let prev_event = self.drag_mut().event;
+            self.drag_mut().event = clicked_button & 3;
+            let event = self.drag_mut().event;
+            if ((prev_event != 1 || event != 2) && prev_event != event) || inv.cursor.is_none() {
+                self.drag_mut().reset();
+            } else if event == 0 {
+                let drag_mode = (clicked_button >> 2) & 3;
+                self.drag_mut().mode = drag_mode;
+                if drag_mode == 0 || drag_mode == 1 {
+                    self.drag_mut().event = 1;
+                    self.drag_mut().slots.clear();
+                } else {
+                    self.drag_mut().reset();
+                }
+            } else if event == 1 {
+                if let Ok(slot) = usize::try_from(slot_id)
+                    && slot < slot_count
+                    && let Some(cursor) = &inv.cursor
+                    && can_add_item_to_slot(self.stack(inv, slot), cursor)
+                    && self.is_item_valid(slot, cursor, items)
+                    && cursor.size > self.drag_mut().slots.len() as i32
+                    && !self.drag_mut().slots.contains(&slot)
+                {
+                    self.drag_mut().slots.push(slot);
+                }
+            } else if event == 2 {
+                if !self.drag_mut().slots.is_empty()
+                    && let Some(cursor) = inv.cursor.clone()
+                {
+                    let mut remaining = cursor.size;
+                    let n_slots = self.drag_mut().slots.len() as i32;
+                    let drag_mode = self.drag_mut().mode;
+                    let drag_slots = self.drag_mut().slots.clone();
+                    for slot in drag_slots {
+                        if can_add_item_to_slot(self.stack(inv, slot), &cursor)
+                            && self.is_item_valid(slot, &cursor, items)
+                            && cursor.size >= n_slots
+                        {
+                            let mut placed = cursor.clone();
+                            let existing = self.stack(inv, slot).map_or(0, |s| s.size);
+                            match drag_mode {
+                                0 => {
+                                    placed.size =
+                                        (placed.size as f32 / n_slots as f32).floor() as i32;
+                                }
+                                1 => placed.size = 1,
+                                _ => {}
+                            }
+                            placed.size += existing;
+                            let max_item = placed.max_stack_size(items);
+                            if placed.size > max_item {
+                                placed.size = max_item;
+                            }
+                            let max_slot = self.slot_stack_limit(slot);
+                            if placed.size > max_slot {
+                                placed.size = max_slot;
+                            }
+                            remaining -= placed.size - existing;
+                            self.put(inv, slot, Some(placed), items, recipes, ctx);
+                        }
+                    }
+                    let mut updated = cursor;
+                    updated.size = remaining;
+                    inv.cursor = if updated.size <= 0 {
+                        None
+                    } else {
+                        Some(updated)
+                    };
+                }
+                self.drag_mut().reset();
+            } else {
+                self.drag_mut().reset();
+            }
+            return None;
+        }
+
+        if self.drag_mut().event != 0 {
+            self.drag_mut().reset();
+            return None;
+        }
+
+        if (mode == 0 || mode == 1) && (clicked_button == 0 || clicked_button == 1) {
+            if slot_id == -999 {
+                if let Some(cursor) = &mut inv.cursor {
+                    if clicked_button == 0 {
+                        if let Some(c) = inv.cursor.take() {
+                            dropped.push((c, true));
+                        }
+                    } else {
+                        let part = cursor.split(1);
+                        dropped.push((part, true));
+                        if cursor.size == 0 {
+                            inv.cursor = None;
+                        }
+                    }
+                }
+                return None;
+            }
+            let Ok(slot) = usize::try_from(slot_id) else {
+                return None;
+            };
+            if slot >= slot_count {
+                return None;
+            }
+            if mode == 1 {
+                if let Some(transferred) =
+                    self.transfer_stack_in_slot(inv, slot, creative, items, recipes, ctx, dropped)
+                {
+                    let item_id = transferred.item;
+                    clicked_item = Some(transferred);
+                    if self.stack(inv, slot).is_some_and(|s| s.item == item_id) {
+                        let _ = self.slot_click_inner(
+                            inv,
+                            slot_id,
+                            clicked_button,
+                            1,
+                            creative,
+                            items,
+                            recipes,
+                            ctx,
+                            dropped,
+                        );
+                    }
+                }
+            } else {
+                let slot_stack = self.stack(inv, slot).cloned();
+                let cursor_stack = inv.cursor.clone();
+                if let Some(s) = &slot_stack {
+                    clicked_item = Some(s.clone());
+                }
+                match (slot_stack, cursor_stack) {
+                    (None, Some(mut cursor)) => {
+                        if self.is_item_valid(slot, &cursor, items) {
+                            let amount = if clicked_button == 0 { cursor.size } else { 1 }
+                                .min(self.slot_stack_limit(slot));
+                            if cursor.size >= amount {
+                                let taken = cursor.split(amount);
+                                self.put(inv, slot, Some(taken), items, recipes, ctx);
+                            }
+                            inv.cursor = if cursor.size == 0 { None } else { Some(cursor) };
+                        }
+                    }
+                    (Some(slot_s), None) => {
+                        let amount = if clicked_button == 0 {
+                            slot_s.size
+                        } else {
+                            (slot_s.size + 1) / 2
+                        };
+                        let taken = self.decr_slot(inv, slot, amount, items, recipes, ctx);
+                        inv.cursor = taken;
+                        if self.stack(inv, slot).is_some_and(|s| s.size == 0) {
+                            self.put(inv, slot, None, items, recipes, ctx);
+                        }
+                        self.on_pickup_from_slot(inv, slot, creative, items, recipes, ctx, dropped);
+                    }
+                    (Some(mut slot_s), Some(mut cursor)) => {
+                        if self.is_item_valid(slot, &cursor, items) {
+                            if slot_s.item == cursor.item
+                                && slot_s.damage() == cursor.damage()
+                                && slot_s.tags_equal(&cursor)
+                            {
+                                let amount = if clicked_button == 0 { cursor.size } else { 1 }
+                                    .min(self.slot_stack_limit(slot) - slot_s.size)
+                                    .min(cursor.max_stack_size(items) - slot_s.size);
+                                let _ = cursor.split(amount);
+                                inv.cursor = if cursor.size == 0 { None } else { Some(cursor) };
+                                slot_s.size += amount;
+                                self.put(inv, slot, Some(slot_s), items, recipes, ctx);
+                            } else if cursor.size <= self.slot_stack_limit(slot) {
+                                self.put(inv, slot, Some(cursor), items, recipes, ctx);
+                                inv.cursor = Some(slot_s);
+                            }
+                        } else if slot_s.item == cursor.item
+                            && cursor.max_stack_size(items) > 1
+                            && (!slot_s.has_subtypes(items) || slot_s.damage() == cursor.damage())
+                            && slot_s.tags_equal(&cursor)
+                        {
+                            let amount = slot_s.size;
+                            if amount > 0 && amount + cursor.size <= cursor.max_stack_size(items) {
+                                cursor.size += amount;
+                                inv.cursor = Some(cursor);
+                                let taken = self.decr_slot(inv, slot, amount, items, recipes, ctx);
+                                if taken.is_some_and(|t| t.size == 0)
+                                    || self.stack(inv, slot).is_some_and(|s| s.size == 0)
+                                {
+                                    self.put(inv, slot, None, items, recipes, ctx);
+                                }
+                                self.on_pickup_from_slot(
+                                    inv, slot, creative, items, recipes, ctx, dropped,
+                                );
+                            }
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+        } else if mode == 2
+            && (0..HOTBAR_SIZE as i32).contains(&clicked_button)
+            && let Ok(slot) = usize::try_from(slot_id)
+            && slot < slot_count
+        {
+            let hotbar_idx = clicked_button as usize;
+            let hotbar_stack = inv.get(hotbar_idx).cloned();
+            let valid_direct = hotbar_stack.as_ref().is_none_or(|hs| {
+                self.is_inventory_slot(slot) && self.is_item_valid(slot, hs, items)
+            });
+            let mut empty_idx = None;
+            let can_move = if valid_direct {
+                true
+            } else {
+                empty_idx = inv.first_empty_stack();
+                empty_idx.is_some()
+            };
+
+            if let Some(slot_s) = self.stack(inv, slot).cloned() {
+                if can_move {
+                    inv.set(hotbar_idx, Some(slot_s.clone()));
+                    if (!self.is_inventory_slot(slot)
+                        || !hotbar_stack
+                            .as_ref()
+                            .is_none_or(|hs| self.is_item_valid(slot, hs, items)))
+                        && let Some(mut hs) = hotbar_stack
+                    {
+                        if empty_idx.is_some() {
+                            inv.add_item_stack(&mut hs, items, creative);
+                            let _ = self.decr_slot(inv, slot, slot_s.size, items, recipes, ctx);
+                            self.put(inv, slot, None, items, recipes, ctx);
+                            self.on_pickup_from_slot(
+                                inv, slot, creative, items, recipes, ctx, dropped,
+                            );
+                        }
+                    } else {
+                        let _ = self.decr_slot(inv, slot, slot_s.size, items, recipes, ctx);
+                        self.put(inv, slot, hotbar_stack, items, recipes, ctx);
+                        self.on_pickup_from_slot(
+                            inv, slot, creative, items, recipes, ctx, dropped,
+                        );
+                    }
+                }
+            } else if let Some(hs) = hotbar_stack
+                && self.is_item_valid(slot, &hs, items)
+            {
+                inv.set(hotbar_idx, None);
+                self.put(inv, slot, Some(hs), items, recipes, ctx);
+            }
+        } else if mode == 3
+            && creative
+            && inv.cursor.is_none()
+            && let Ok(slot) = usize::try_from(slot_id)
+            && slot < slot_count
+        {
+            if let Some(s) = self.stack(inv, slot) {
+                let mut copy = s.clone();
+                copy.size = copy.max_stack_size(items);
+                inv.cursor = Some(copy);
+            }
+        } else if mode == 4
+            && inv.cursor.is_none()
+            && let Ok(slot) = usize::try_from(slot_id)
+            && slot < slot_count
+        {
+            if let Some(s) = self.stack(inv, slot) {
+                let amount = if clicked_button == 0 { 1 } else { s.size };
+                if let Some(taken) = self.decr_slot(inv, slot, amount, items, recipes, ctx) {
+                    self.on_pickup_from_slot(inv, slot, creative, items, recipes, ctx, dropped);
+                    dropped.push((taken, true));
+                }
+            }
+        } else if mode == 6
+            && let Ok(slot) = usize::try_from(slot_id)
+            && slot < slot_count
+            && let Some(mut cursor) = inv.cursor.clone()
+            && self.stack(inv, slot).is_none()
+        {
+            let reverse = clicked_button != 0;
+            let max_stack = cursor.max_stack_size(items);
+            for pass in 0..2 {
+                let mut i: isize = if reverse {
+                    slot_count as isize - 1
+                } else {
+                    0
+                };
+                while i >= 0
+                    && (i as usize) < slot_count
+                    && cursor.size < max_stack
+                {
+                    let s_idx = i as usize;
+                    if s_idx != 0
+                        && let Some(s) = self.stack(inv, s_idx).cloned()
+                        && can_add_item_to_slot(Some(&s), &cursor)
+                        && (pass != 0 || s.size != s.max_stack_size(items))
+                    {
+                        let take = (max_stack - cursor.size).min(s.size);
+                        if let Some(taken) = self.decr_slot(inv, s_idx, take, items, recipes, ctx) {
+                            cursor.size += take;
+                            if taken.size <= 0 {
+                                self.put(inv, s_idx, None, items, recipes, ctx);
+                            }
+                            self.on_pickup_from_slot(
+                                inv, s_idx, creative, items, recipes, ctx, dropped,
+                            );
+                        }
+                    }
+                    i += if reverse { -1 } else { 1 };
+                }
+            }
+            inv.cursor = Some(cursor);
+        }
+
+        clicked_item
+    }
+}
+
+impl CraftingWindowOps for PlayerWindow {
+    fn slot_count(&self) -> usize {
+        PLAYER_WINDOW_SLOTS
+    }
+    fn map_slot(&self, slot: usize) -> Option<PlayerSlot> {
+        player_window_slot(slot)
+    }
+    fn is_item_valid(&self, slot: usize, stack: &ItemStack, items: &ItemRegistry) -> bool {
+        Self::is_item_valid(slot, stack, items)
+    }
+    fn slot_stack_limit(&self, slot: usize) -> i32 {
+        Self::slot_stack_limit(slot)
+    }
+    fn is_inventory_slot(&self, slot: usize) -> bool {
+        (5..PLAYER_WINDOW_SLOTS).contains(&slot)
+    }
+    fn craft_matrix(&self) -> &CraftingGrid {
+        &self.craft_matrix
+    }
+    fn craft_matrix_mut(&mut self) -> &mut CraftingGrid {
+        &mut self.craft_matrix
+    }
+    fn craft_result(&self) -> Option<&ItemStack> {
+        self.craft_result.as_ref()
+    }
+    fn craft_result_mut(&mut self) -> &mut Option<ItemStack> {
+        &mut self.craft_result
+    }
+    fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
+        &mut self.sent
+    }
+    fn drag_mut(&mut self) -> &mut DragState {
+        &mut self.drag
+    }
     fn transfer_stack_in_slot(
         &mut self,
         inv: &mut PlayerInventory,
@@ -630,363 +1354,83 @@ impl PlayerWindow {
         self.on_pickup_from_slot(inv, index, creative, items, recipes, ctx, dropped);
         Some(orig)
     }
+}
 
-    /// `Container.slotClick(slotId, clickedButton, mode, player)`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn slot_click(
-        &mut self,
-        inv: &mut PlayerInventory,
-        slot_id: i32,
-        clicked_button: i32,
-        mode: i32,
-        creative: bool,
-        items: &ItemRegistry,
-        recipes: &CraftingManager,
-        ctx: &CraftingContext<'_>,
-    ) -> SlotClickResult {
-        let mut dropped = Vec::new();
-        let clicked_item = self.slot_click_inner(
-            inv,
-            slot_id,
-            clicked_button,
-            mode,
-            creative,
-            items,
-            recipes,
-            ctx,
-            &mut dropped,
-        );
-        SlotClickResult {
-            clicked_item,
-            dropped,
-        }
+impl CraftingWindowOps for WorkbenchWindow {
+    fn slot_count(&self) -> usize {
+        WORKBENCH_WINDOW_SLOTS
     }
-
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    fn slot_click_inner(
+    fn map_slot(&self, slot: usize) -> Option<PlayerSlot> {
+        workbench_window_slot(slot)
+    }
+    fn is_item_valid(&self, slot: usize, _stack: &ItemStack, _items: &ItemRegistry) -> bool {
+        (1..WORKBENCH_WINDOW_SLOTS).contains(&slot)
+    }
+    fn slot_stack_limit(&self, _slot: usize) -> i32 {
+        STACK_LIMIT
+    }
+    fn is_inventory_slot(&self, slot: usize) -> bool {
+        (10..WORKBENCH_WINDOW_SLOTS).contains(&slot)
+    }
+    fn craft_matrix(&self) -> &CraftingGrid {
+        &self.craft_matrix
+    }
+    fn craft_matrix_mut(&mut self) -> &mut CraftingGrid {
+        &mut self.craft_matrix
+    }
+    fn craft_result(&self) -> Option<&ItemStack> {
+        self.craft_result.as_ref()
+    }
+    fn craft_result_mut(&mut self) -> &mut Option<ItemStack> {
+        &mut self.craft_result
+    }
+    fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
+        &mut self.sent
+    }
+    fn drag_mut(&mut self) -> &mut DragState {
+        &mut self.drag
+    }
+    fn transfer_stack_in_slot(
         &mut self,
         inv: &mut PlayerInventory,
-        slot_id: i32,
-        clicked_button: i32,
-        mode: i32,
+        index: usize,
         creative: bool,
         items: &ItemRegistry,
         recipes: &CraftingManager,
         ctx: &CraftingContext<'_>,
         dropped: &mut Vec<(ItemStack, bool)>,
     ) -> Option<ItemStack> {
-        let mut clicked_item = None;
+        let mut stack = self.stack(inv, index)?.clone();
+        let orig = stack.clone();
 
-        if mode == 5 {
-            let prev_event = self.drag_event;
-            self.drag_event = clicked_button & 3;
-            if ((prev_event != 1 || self.drag_event != 2) && prev_event != self.drag_event)
-                || inv.cursor.is_none()
-            {
-                self.reset_drag();
-            } else if self.drag_event == 0 {
-                self.drag_mode = (clicked_button >> 2) & 3;
-                if self.drag_mode == 0 || self.drag_mode == 1 {
-                    self.drag_event = 1;
-                    self.drag_slots.clear();
-                } else {
-                    self.reset_drag();
-                }
-            } else if self.drag_event == 1 {
-                if let Ok(slot) = usize::try_from(slot_id)
-                    && slot < PLAYER_WINDOW_SLOTS
-                    && let Some(cursor) = &inv.cursor
-                    && can_add_item_to_slot(self.stack(inv, slot), cursor)
-                    && Self::is_item_valid(slot, cursor, items)
-                    && cursor.size > self.drag_slots.len() as i32
-                    && !self.drag_slots.contains(&slot)
-                {
-                    self.drag_slots.push(slot);
-                }
-            } else if self.drag_event == 2 {
-                if !self.drag_slots.is_empty()
-                    && let Some(cursor) = inv.cursor.clone()
-                {
-                    let mut remaining = cursor.size;
-                    let n_slots = self.drag_slots.len() as i32;
-                    let drag_slots = self.drag_slots.clone();
-                    for slot in drag_slots {
-                        if can_add_item_to_slot(self.stack(inv, slot), &cursor)
-                            && Self::is_item_valid(slot, &cursor, items)
-                            && cursor.size >= n_slots
-                        {
-                            let mut placed = cursor.clone();
-                            let existing = self.stack(inv, slot).map_or(0, |s| s.size);
-                            match self.drag_mode {
-                                0 => {
-                                    placed.size =
-                                        (placed.size as f32 / n_slots as f32).floor() as i32;
-                                }
-                                1 => placed.size = 1,
-                                _ => {}
-                            }
-                            placed.size += existing;
-                            let max_item = placed.max_stack_size(items);
-                            if placed.size > max_item {
-                                placed.size = max_item;
-                            }
-                            let max_slot = Self::slot_stack_limit(slot);
-                            if placed.size > max_slot {
-                                placed.size = max_slot;
-                            }
-                            remaining -= placed.size - existing;
-                            self.put(inv, slot, Some(placed), items, recipes, ctx);
-                        }
-                    }
-                    let mut updated = cursor;
-                    updated.size = remaining;
-                    inv.cursor = if updated.size <= 0 {
-                        None
-                    } else {
-                        Some(updated)
-                    };
-                }
-                self.reset_drag();
-            } else {
-                self.reset_drag();
+        if index == 0 {
+            if !self.merge_item_stack(inv, &mut stack, 10, 46, true, items, recipes, ctx) {
+                return None;
             }
+        } else if (10..37).contains(&index) {
+            if !self.merge_item_stack(inv, &mut stack, 37, 46, false, items, recipes, ctx) {
+                return None;
+            }
+        } else if (37..46).contains(&index) {
+            if !self.merge_item_stack(inv, &mut stack, 10, 37, false, items, recipes, ctx) {
+                return None;
+            }
+        } else if !self.merge_item_stack(inv, &mut stack, 10, 46, false, items, recipes, ctx) {
             return None;
         }
 
-        if self.drag_event != 0 {
-            self.reset_drag();
+        if stack.size == 0 {
+            self.put(inv, index, None, items, recipes, ctx);
+        } else {
+            self.put(inv, index, Some(stack.clone()), items, recipes, ctx);
+        }
+
+        if stack.size == orig.size {
             return None;
         }
 
-        if (mode == 0 || mode == 1) && (clicked_button == 0 || clicked_button == 1) {
-            if slot_id == -999 {
-                if let Some(cursor) = &mut inv.cursor {
-                    if clicked_button == 0 {
-                        if let Some(c) = inv.cursor.take() {
-                            dropped.push((c, true));
-                        }
-                    } else {
-                        let part = cursor.split(1);
-                        dropped.push((part, true));
-                        if cursor.size == 0 {
-                            inv.cursor = None;
-                        }
-                    }
-                }
-                return None;
-            }
-            let Ok(slot) = usize::try_from(slot_id) else {
-                return None;
-            };
-            if slot >= PLAYER_WINDOW_SLOTS {
-                return None;
-            }
-            if mode == 1 {
-                if let Some(transferred) =
-                    self.transfer_stack_in_slot(inv, slot, creative, items, recipes, ctx, dropped)
-                {
-                    let item_id = transferred.item;
-                    clicked_item = Some(transferred);
-                    if self.stack(inv, slot).is_some_and(|s| s.item == item_id) {
-                        let _ = self.slot_click_inner(
-                            inv,
-                            slot_id,
-                            clicked_button,
-                            1,
-                            creative,
-                            items,
-                            recipes,
-                            ctx,
-                            dropped,
-                        );
-                    }
-                }
-            } else {
-                let slot_stack = self.stack(inv, slot).cloned();
-                let cursor_stack = inv.cursor.clone();
-                if let Some(s) = &slot_stack {
-                    clicked_item = Some(s.clone());
-                }
-                match (slot_stack, cursor_stack) {
-                    (None, Some(mut cursor)) => {
-                        if Self::is_item_valid(slot, &cursor, items) {
-                            let amount = if clicked_button == 0 { cursor.size } else { 1 }
-                                .min(Self::slot_stack_limit(slot));
-                            if cursor.size >= amount {
-                                let taken = cursor.split(amount);
-                                self.put(inv, slot, Some(taken), items, recipes, ctx);
-                            }
-                            inv.cursor = if cursor.size == 0 { None } else { Some(cursor) };
-                        }
-                    }
-                    (Some(slot_s), None) => {
-                        let amount = if clicked_button == 0 {
-                            slot_s.size
-                        } else {
-                            (slot_s.size + 1) / 2
-                        };
-                        let taken = self.decr_slot(inv, slot, amount, items, recipes, ctx);
-                        inv.cursor = taken;
-                        if self.stack(inv, slot).is_some_and(|s| s.size == 0) {
-                            self.put(inv, slot, None, items, recipes, ctx);
-                        }
-                        self.on_pickup_from_slot(inv, slot, creative, items, recipes, ctx, dropped);
-                    }
-                    (Some(mut slot_s), Some(mut cursor)) => {
-                        if Self::is_item_valid(slot, &cursor, items) {
-                            if slot_s.item == cursor.item
-                                && slot_s.damage() == cursor.damage()
-                                && slot_s.tags_equal(&cursor)
-                            {
-                                let amount = if clicked_button == 0 { cursor.size } else { 1 }
-                                    .min(Self::slot_stack_limit(slot) - slot_s.size)
-                                    .min(cursor.max_stack_size(items) - slot_s.size);
-                                let _ = cursor.split(amount);
-                                inv.cursor = if cursor.size == 0 { None } else { Some(cursor) };
-                                slot_s.size += amount;
-                                self.put(inv, slot, Some(slot_s), items, recipes, ctx);
-                            } else if cursor.size <= Self::slot_stack_limit(slot) {
-                                self.put(inv, slot, Some(cursor), items, recipes, ctx);
-                                inv.cursor = Some(slot_s);
-                            }
-                        } else if slot_s.item == cursor.item
-                            && cursor.max_stack_size(items) > 1
-                            && (!slot_s.has_subtypes(items) || slot_s.damage() == cursor.damage())
-                            && slot_s.tags_equal(&cursor)
-                        {
-                            let amount = slot_s.size;
-                            if amount > 0 && amount + cursor.size <= cursor.max_stack_size(items) {
-                                cursor.size += amount;
-                                inv.cursor = Some(cursor);
-                                let taken = self.decr_slot(inv, slot, amount, items, recipes, ctx);
-                                if taken.is_some_and(|t| t.size == 0)
-                                    || self.stack(inv, slot).is_some_and(|s| s.size == 0)
-                                {
-                                    self.put(inv, slot, None, items, recipes, ctx);
-                                }
-                                self.on_pickup_from_slot(
-                                    inv, slot, creative, items, recipes, ctx, dropped,
-                                );
-                            }
-                        }
-                    }
-                    (None, None) => {}
-                }
-            }
-        } else if mode == 2
-            && (0..HOTBAR_SIZE as i32).contains(&clicked_button)
-            && let Ok(slot) = usize::try_from(slot_id)
-            && slot < PLAYER_WINDOW_SLOTS
-        {
-            let hotbar_idx = clicked_button as usize;
-            let hotbar_stack = inv.get(hotbar_idx).cloned();
-            let valid_direct = hotbar_stack.as_ref().is_none_or(|hs| {
-                Self::is_inventory_slot(slot) && Self::is_item_valid(slot, hs, items)
-            });
-            let mut empty_idx = None;
-            let can_move = if valid_direct {
-                true
-            } else {
-                empty_idx = inv.first_empty_stack();
-                empty_idx.is_some()
-            };
-
-            if let Some(slot_s) = self.stack(inv, slot).cloned() {
-                if can_move {
-                    inv.set(hotbar_idx, Some(slot_s.clone()));
-                    if (!Self::is_inventory_slot(slot)
-                        || !hotbar_stack
-                            .as_ref()
-                            .is_none_or(|hs| Self::is_item_valid(slot, hs, items)))
-                        && let Some(mut hs) = hotbar_stack
-                    {
-                        if empty_idx.is_some() {
-                            inv.add_item_stack(&mut hs, items, creative);
-                            let _ = self.decr_slot(inv, slot, slot_s.size, items, recipes, ctx);
-                            self.put(inv, slot, None, items, recipes, ctx);
-                            self.on_pickup_from_slot(
-                                inv, slot, creative, items, recipes, ctx, dropped,
-                            );
-                        }
-                    } else {
-                        let _ = self.decr_slot(inv, slot, slot_s.size, items, recipes, ctx);
-                        self.put(inv, slot, hotbar_stack, items, recipes, ctx);
-                        self.on_pickup_from_slot(
-                            inv, slot, creative, items, recipes, ctx, dropped,
-                        );
-                    }
-                }
-            } else if let Some(hs) = hotbar_stack
-                && Self::is_item_valid(slot, &hs, items)
-            {
-                inv.set(hotbar_idx, None);
-                self.put(inv, slot, Some(hs), items, recipes, ctx);
-            }
-        } else if mode == 3
-            && creative
-            && inv.cursor.is_none()
-            && let Ok(slot) = usize::try_from(slot_id)
-            && slot < PLAYER_WINDOW_SLOTS
-        {
-            if let Some(s) = self.stack(inv, slot) {
-                let mut copy = s.clone();
-                copy.size = copy.max_stack_size(items);
-                inv.cursor = Some(copy);
-            }
-        } else if mode == 4
-            && inv.cursor.is_none()
-            && let Ok(slot) = usize::try_from(slot_id)
-            && slot < PLAYER_WINDOW_SLOTS
-        {
-            if let Some(s) = self.stack(inv, slot) {
-                let amount = if clicked_button == 0 { 1 } else { s.size };
-                if let Some(taken) = self.decr_slot(inv, slot, amount, items, recipes, ctx) {
-                    self.on_pickup_from_slot(inv, slot, creative, items, recipes, ctx, dropped);
-                    dropped.push((taken, true));
-                }
-            }
-        } else if mode == 6
-            && let Ok(slot) = usize::try_from(slot_id)
-            && slot < PLAYER_WINDOW_SLOTS
-            && let Some(mut cursor) = inv.cursor.clone()
-            && self.stack(inv, slot).is_none()
-        {
-            let reverse = clicked_button != 0;
-            let max_stack = cursor.max_stack_size(items);
-            for pass in 0..2 {
-                let mut i: isize = if reverse {
-                    PLAYER_WINDOW_SLOTS as isize - 1
-                } else {
-                    0
-                };
-                while i >= 0
-                    && (i as usize) < PLAYER_WINDOW_SLOTS
-                    && cursor.size < max_stack
-                {
-                    let s_idx = i as usize;
-                    if s_idx != 0
-                        && let Some(s) = self.stack(inv, s_idx).cloned()
-                        && can_add_item_to_slot(Some(&s), &cursor)
-                        && (pass != 0 || s.size != s.max_stack_size(items))
-                    {
-                        let take = (max_stack - cursor.size).min(s.size);
-                        if let Some(taken) = self.decr_slot(inv, s_idx, take, items, recipes, ctx) {
-                            cursor.size += take;
-                            if taken.size <= 0 {
-                                self.put(inv, s_idx, None, items, recipes, ctx);
-                            }
-                            self.on_pickup_from_slot(
-                                inv, s_idx, creative, items, recipes, ctx, dropped,
-                            );
-                        }
-                    }
-                    i += if reverse { -1 } else { 1 };
-                }
-            }
-            inv.cursor = Some(cursor);
-        }
-
-        clicked_item
+        self.on_pickup_from_slot(inv, index, creative, items, recipes, ctx, dropped);
+        Some(orig)
     }
 }
 

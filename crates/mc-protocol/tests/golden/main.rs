@@ -692,6 +692,29 @@ fn expected_clientbound(name: &str) -> Clientbound {
             }
             .into(),
         ),
+        "s2d_open_window_workbench" => play(
+            s::OpenWindow {
+                window_id: 1,
+                inventory_type: 1,
+                window_title: "Crafting".into(),
+                slot_count: 9,
+                use_provided_title: true,
+                entity_id: None,
+            }
+            .into(),
+        ),
+        "s2d_open_window_horse" => play(
+            s::OpenWindow {
+                window_id: 2,
+                inventory_type: 11,
+                window_title: "Horse".into(),
+                slot_count: 17,
+                use_provided_title: false,
+                entity_id: Some(42),
+            }
+            .into(),
+        ),
+        "s2e_close_window" => play(s::CloseWindow { window_id: 1 }.into()),
         "s2f_set_slot_empty" => play(
             s::SetSlot {
                 window_id: -1,

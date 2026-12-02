@@ -432,6 +432,9 @@ public class McProtocolGolden {
         set(s0c, "field_148959_h", 276);
         set(s0c, "field_148960_i", dw);
         packet("s0c_spawn_player", P, true, s0c);
+        packet("s2d_open_window_workbench", P, true, new S2DPacketOpenWindow(1, 1, "Crafting", 9, true));
+        packet("s2d_open_window_horse", P, true, new S2DPacketOpenWindow(2, 11, "Horse", 17, false, 42));
+        packet("s2e_close_window", P, true, new S2EPacketCloseWindow(1));
         packet("s2f_set_slot_empty", P, true, new S2FPacketSetSlot(-1, -1, null));
         packet("s2f_set_slot", P, true, new S2FPacketSetSlot(0, 36, new ItemStack(Blocks.stone, 64, 0)));
         packet("s30_window_items", P, true, new S30PacketWindowItems(0, Arrays.asList(

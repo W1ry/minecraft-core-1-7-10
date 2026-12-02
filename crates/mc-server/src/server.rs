@@ -381,6 +381,17 @@ impl Server {
             self.update_block_removing(i);
             let player = &mut self.players[i];
             player.sync_inventory_window(&self.items);
+            if let Some(ref open) = player.open_container {
+                let (wx, wy, wz) = open.workbench.pos;
+                let block = self.world.view().block_id(wx, wy, wz);
+                if !open.workbench.can_interact_with(block, player.pos) {
+                    let dropped = player.close_screen();
+                    for stack in dropped {
+                        self.drop_item(i, Some(stack), false);
+                    }
+                }
+            }
+            let player = &mut self.players[i];
             player.flush_destroyed();
             let sent = player.send_chunks(&mut self.world);
             if !sent.is_empty() {
@@ -795,6 +806,11 @@ impl Server {
 
     /// `NetHandlerPlayServer.onDisconnect` + `playerLoggedOut`.
     fn leave(&mut self, index: usize, reason: &ChatComponent) {
+        // removeEntity -> setDead: what the containers hold falls out.
+        let dropped = self.players[index].close_on_set_dead();
+        for stack in dropped {
+            self.drop_item(index, Some(stack), false);
+        }
         // removePlayerEntityDangerously -> untrackEntity.
         let id = self.players[index].entity_id;
         self.tracker.untrack_player(&self.players, id);

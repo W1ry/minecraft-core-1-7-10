@@ -1,6 +1,10 @@
 use mc_core::nbt::read as read_nbt;
 use mc_world::crafting::{Ingredient, RecipeOutput, ShapelessRecipe};
-use mc_world::{CraftingContext, CraftingGrid, CraftingManager, ItemRegistry, ItemStack, PlayerInventory, PlayerWindow};
+use mc_world::inventory::{Container, WorkbenchWindow};
+use mc_world::{
+    BlockRegistry, CraftingContext, CraftingGrid, CraftingManager, ItemRegistry, ItemStack,
+    PlayerInventory, PlayerWindow,
+};
 
 use crate::crafting_vectors::{self as v, RawStack};
 
@@ -48,7 +52,7 @@ fn recipe_matching_matches_vanilla() {
 fn replay_clicks(
     steps: &[v::ClickStep],
     inv: &mut PlayerInventory,
-    window: &mut PlayerWindow,
+    window: &mut dyn Container,
     creative: bool,
     items: &ItemRegistry,
     recipes: &CraftingManager,
@@ -195,4 +199,46 @@ fn more_slot_clicks_match_vanilla() {
     inv.set(10, Some(ItemStack::new(id("minecraft:stone"), 64, 0)));
     inv.set(20, Some(ItemStack::new(id("minecraft:pumpkin"), 5, 0)));
     replay_clicks(v::MORE_CLICKS, &mut inv, &mut window, false, &items, &recipes);
+}
+
+#[test]
+fn workbench_slot_clicks_and_close_match_vanilla() {
+    let items = ItemRegistry::vanilla();
+    let recipes = CraftingManager::vanilla();
+    let blocks = BlockRegistry::vanilla();
+    let id = |n: &str| items.id_of(n).unwrap();
+    let wb_id = blocks.id_from_name("minecraft:crafting_table").unwrap();
+    let mut inv = PlayerInventory::default();
+    let mut window = WorkbenchWindow::new(0, 64, 0, wb_id);
+    inv.set(0, Some(ItemStack::new(id("minecraft:planks"), 20, 0)));
+    inv.set(1, Some(ItemStack::new(id("minecraft:stick"), 6, 0)));
+    inv.set(2, Some(ItemStack::new(id("minecraft:wheat"), 6, 0)));
+    inv.set(3, Some(ItemStack::new(id("minecraft:flint"), 1, 0)));
+    inv.set(4, Some(ItemStack::new(id("minecraft:iron_ingot"), 1, 0)));
+    inv.set(9, Some(ItemStack::new(id("minecraft:stone"), 12, 0)));
+    inv.set(10, Some(ItemStack::new(id("minecraft:planks"), 5, 0)));
+    inv.set(11, Some(ItemStack::new(id("minecraft:planks"), 64, 0)));
+    replay_clicks(
+        v::WORKBENCH_CLICKS,
+        &mut inv,
+        &mut window,
+        false,
+        &items,
+        &recipes,
+    );
+    let dropped = window.on_container_closed(&mut inv);
+    let expected_drops: Vec<_> = v::WORKBENCH_CLOSE_DROPS
+        .iter()
+        .copied()
+        .filter_map(decode_stack)
+        .collect();
+    assert_eq!(dropped, expected_drops, "workbench close drops");
+    assert!(window.craft_result.is_none());
+    assert!(inv.cursor.is_none());
+
+    // canInteractWith: block must be crafting_table and distance squared <= 64.0 from (0.5, 64.5, 0.5).
+    assert!(window.can_interact_with(wb_id, (8.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(wb_id, (8.5001, 64.5, 0.5)));
+    assert!(!window.can_interact_with(0, (0.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(1, (0.5, 64.5, 0.5)));
 }

@@ -2621,3 +2621,187 @@ async fn crafting_planks_in_player_grid() {
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_crafts_a_chest_on_a_workbench() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-workbench-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let table_pos = (ground.0, 4, ground.2);
+
+    let table_item = ItemStackWire {
+        item_id: 58,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    let planks_8 = ItemStackWire {
+        item_id: 5,
+        count: 8,
+        damage: 0,
+        tag: None,
+    };
+    let chest_1 = ItemStackWire {
+        item_id: 54,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(table_item.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 37,
+            stack: Some(planks_8.clone()),
+        })
+        .await;
+
+    // Place the crafting table.
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(table_item),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let placed = block_change_at(&mut steve, table_pos).await;
+    assert_eq!(placed.block_id, 58);
+
+    // Right-click the crafting table -> S2D OpenWindow + S30 WindowItems (46 slots).
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: table_pos.0,
+            y: table_pos.1 as u8,
+            z: table_pos.2,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let open = next_matching(&mut steve, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(open.window_id, 1);
+    assert_eq!(open.inventory_type, 1);
+    assert_eq!(open.window_title, "Crafting");
+    assert_eq!(open.slot_count, 9);
+    assert!(open.use_provided_title);
+
+    let items1 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == 1 => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(items1.len(), 46);
+    assert_eq!(items1[38], Some(planks_8.clone()));
+
+    let mut action = 1i16;
+    let mut click = |slot: i16, button: i8, clicked_item: Option<ItemStackWire>| {
+        let act = action;
+        action += 1;
+        serverbound::ClickWindow {
+            window_id: 1,
+            slot,
+            button,
+            action_number: act,
+            mode: 0,
+            clicked_item,
+        }
+    };
+
+    // Pick 8 planks from hotbar slot 38, place 1 into each of 1..=4, 6..=9.
+    steve.play(click(38, 0, Some(planks_8))).await;
+    for s in [1i16, 2, 3, 4, 6, 7, 8, 9] {
+        steve.play(click(s, 1, None)).await;
+    }
+    // Take chest from result slot 0 and place into hotbar slot 39.
+    steve.play(click(0, 0, Some(chest_1.clone()))).await;
+    steve.play(click(39, 0, None)).await;
+
+    for expected_act in 1..action {
+        let ack = next_matching(&mut steve, |p| match p {
+            PlayClientbound::ConfirmTransaction(c)
+                if c.window_id == 1 && c.action_number == expected_act =>
+            {
+                Some(c.accepted)
+            }
+            _ => None,
+        })
+        .await;
+        assert!(ack, "action {expected_act} should be accepted");
+    }
+
+    // Close the workbench (C0D).
+    steve.play(serverbound::CloseWindow { window_id: 1 }).await;
+
+    // Reopen the workbench -> window_id increments to 2, chest is in slot 39, planks are gone.
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: table_pos.0,
+            y: table_pos.1 as u8,
+            z: table_pos.2,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let open2 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::OpenWindow(w) if w.window_id == 2 => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(open2.window_id, 2);
+    let items2 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == 2 => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(items2[38], None);
+    assert_eq!(items2[39], Some(chest_1));
+
+    // Breaking the workbench closes the open window via S2E CloseWindow.
+    steve
+        .play(serverbound::PlayerDigging {
+            status: 0,
+            x: table_pos.0,
+            y: table_pos.1 as u8,
+            z: table_pos.2,
+            face: 1,
+        })
+        .await;
+    let closed = next_matching(&mut steve, |p| match p {
+        PlayClientbound::CloseWindow(c) => Some(c.window_id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(closed, 2);
+
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

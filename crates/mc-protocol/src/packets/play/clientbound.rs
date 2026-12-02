@@ -586,6 +586,78 @@ impl PacketBody for SoundEffect {
     }
 }
 
+/// `S2DPacketOpenWindow`: opens a container window on the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWindow {
+    /// Window id (`writeByte`, read back unsigned).
+    pub window_id: u8,
+    /// Inventory type (`writeByte`, read back unsigned; `1` = crafting table, `11` = horse).
+    pub inventory_type: u8,
+    /// Window title (max 32 chars).
+    pub window_title: String,
+    /// Number of non-player slots (`writeByte`, read back unsigned).
+    pub slot_count: u8,
+    /// Whether the client should display `window_title` literally.
+    pub use_provided_title: bool,
+    /// Entity id when `inventory_type == 11` (horse inventory).
+    pub entity_id: Option<i32>,
+}
+
+impl PacketBody for OpenWindow {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        let window_id = r.read_u8()?;
+        let inventory_type = r.read_u8()?;
+        let window_title = r.read_string(32)?;
+        let slot_count = r.read_u8()?;
+        let use_provided_title = r.read_bool()?;
+        let entity_id = if inventory_type == 11 {
+            Some(r.read_i32()?)
+        } else {
+            None
+        };
+        Ok(Self {
+            window_id,
+            inventory_type,
+            window_title,
+            slot_count,
+            use_provided_title,
+            entity_id,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_u8(self.window_id);
+        w.put_u8(self.inventory_type);
+        w.put_string(&self.window_title)?;
+        w.put_u8(self.slot_count);
+        w.put_u8(u8::from(self.use_provided_title));
+        if self.inventory_type == 11 {
+            w.put_i32(self.entity_id.unwrap_or(0));
+        }
+        Ok(())
+    }
+}
+
+/// `S2EPacketCloseWindow`: closes an open window on the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseWindow {
+    /// Window id (`writeByte`, read back unsigned).
+    pub window_id: u8,
+}
+
+impl PacketBody for CloseWindow {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            window_id: r.read_u8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_u8(self.window_id);
+        Ok(())
+    }
+}
+
 /// `S2FPacketSetSlot`: one slot of a window (`-1`/`-1` = the stack held by
 /// the cursor).
 #[derive(Debug, Clone, PartialEq)]

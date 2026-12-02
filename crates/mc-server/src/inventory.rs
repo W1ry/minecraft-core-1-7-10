@@ -9,11 +9,20 @@ use mc_protocol::packets::play::serverbound::{
     ClickWindow, CloseWindow, ConfirmTransaction, CreativeInventoryAction,
 };
 use mc_protocol::types::{GameType, ItemStackWire};
-use mc_world::inventory::{HOTBAR_SIZE, PLAYER_WINDOW_SLOTS};
+use mc_world::inventory::{Container, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow};
 use mc_world::{CraftingContext, CraftingManager, ItemRegistry, ItemStack};
 use tracing::warn;
 
 use crate::player::Player;
+
+/// An open non-0 container window (`EntityPlayerMP.openContainer`).
+#[derive(Debug, Clone)]
+pub struct OpenContainer {
+    /// Window id (`1..=100`).
+    pub window_id: u8,
+    /// The open workbench window.
+    pub workbench: WorkbenchWindow,
+}
 
 /// `writeItemStackToBuffer` fields of `stack`.
 #[must_use]
@@ -45,6 +54,99 @@ pub enum CreativeOutcome {
 }
 
 impl Player {
+    /// `EntityPlayerMP.getNextWindowId()`: cycles `1..=100`.
+    pub fn next_window_id(&mut self) -> u8 {
+        self.current_window_id = self.current_window_id % 100 + 1;
+        self.current_window_id
+    }
+
+    /// Window id of `openContainer` (`0` for `inventoryContainer`).
+    #[must_use]
+    pub fn active_window_id(&self) -> u8 {
+        self.open_container.as_ref().map_or(0, |c| c.window_id)
+    }
+
+    fn active_container(&self) -> &dyn Container {
+        match &self.open_container {
+            Some(c) => &c.workbench,
+            None => &self.window,
+        }
+    }
+
+    fn active_container_mut(&mut self) -> &mut dyn Container {
+        match &mut self.open_container {
+            Some(c) => &mut c.workbench,
+            None => &mut self.window,
+        }
+    }
+
+    /// `EntityPlayerMP.displayGUIWorkbench(x, y, z)`: sends `S2D` (type 1,
+    /// `"Crafting"`, 9 slots, `useProvidedTitle = true`), opens `ContainerWorkbench`,
+    /// and runs `onCraftGuiOpened` (`S30` + cursor `S2F` + `detectAndSendChanges`).
+    pub fn display_gui_workbench(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        crafting_table_id: u16,
+        items: &ItemRegistry,
+    ) {
+        let window_id = self.next_window_id();
+        self.connection.send(clientbound::OpenWindow {
+            window_id,
+            inventory_type: 1,
+            window_title: "Crafting".to_owned(),
+            slot_count: 9,
+            use_provided_title: true,
+            entity_id: None,
+        });
+        let wb = WorkbenchWindow::new(x, y, z, crafting_table_id);
+        let stacks = wb
+            .contents(&self.inventory)
+            .iter()
+            .map(|s| wire_stack(s.as_ref(), items))
+            .collect();
+        self.open_container = Some(OpenContainer {
+            window_id,
+            workbench: wb,
+        });
+        self.connection.send(clientbound::WindowItems { window_id, stacks });
+        self.connection.send(clientbound::SetSlot {
+            window_id: -1,
+            slot: -1,
+            stack: wire_stack(self.inventory.cursor.as_ref(), items),
+        });
+        self.sync_inventory_window(items);
+    }
+
+    /// `EntityPlayerMP.closeScreen()`: sends `S2EPacketCloseWindow` and
+    /// closes the container, returning any dropped items.
+    pub fn close_screen(&mut self) -> Vec<ItemStack> {
+        let window_id = self.active_window_id();
+        self.connection.send(clientbound::CloseWindow { window_id });
+        self.close_container()
+    }
+
+    /// `EntityPlayerMP.closeContainer()`: closes the open container (or
+    /// window 0), drops its crafting grid and cursor, and resets `openContainer`.
+    pub fn close_container(&mut self) -> Vec<ItemStack> {
+        if let Some(mut open) = self.open_container.take() {
+            open.workbench.on_container_closed(&mut self.inventory)
+        } else {
+            self.window.on_container_closed(&mut self.inventory)
+        }
+    }
+
+    /// `EntityPlayer.setDead`: the inventory window closes (the cursor and
+    /// the 2x2 grid fall out), then the open container (its grid).
+    pub fn close_on_set_dead(&mut self) -> Vec<ItemStack> {
+        let mut dropped = self.window.on_container_closed(&mut self.inventory);
+        if let Some(mut open) = self.open_container.take() {
+            dropped.extend(open.workbench.on_container_closed(&mut self.inventory));
+        }
+        dropped
+    }
+
     /// `onCraftGuiOpened` for the inventory window: every slot (`S30`),
     /// the cursor stack, then the per-slot changes.
     pub fn send_inventory_window(&mut self, items: &ItemRegistry) {
@@ -68,9 +170,14 @@ impl Player {
 
     /// `Container.detectAndSendChanges` (from `EntityPlayerMP.onUpdate`).
     pub fn sync_inventory_window(&mut self, items: &ItemRegistry) {
-        for (slot, stack) in self.window.detect_changes(&self.inventory) {
+        let window_id = self.active_window_id();
+        let changes = match &mut self.open_container {
+            Some(c) => c.workbench.detect_changes(&self.inventory),
+            None => self.window.detect_changes(&self.inventory),
+        };
+        for (slot, stack) in changes {
             self.connection.send(clientbound::SetSlot {
-                window_id: 0,
+                window_id: window_id as i8,
                 slot,
                 stack: wire_stack(stack.as_ref(), items),
             });
@@ -86,7 +193,7 @@ impl Player {
         }
     }
 
-    /// `processClickWindow` for window 0 (`ContainerPlayer`).
+    /// `processClickWindow` for the open container (`openContainer` or window 0).
     /// Returns any items dropped into the world (`(stack, drop_around)`).
     pub fn handle_click_window(
         &mut self,
@@ -94,7 +201,8 @@ impl Player {
         items: &ItemRegistry,
         recipes: &CraftingManager,
     ) -> Vec<(ItemStack, bool)> {
-        if packet.window_id != 0 || !self.window.can_craft {
+        let window_id = self.active_window_id();
+        if packet.window_id != window_id as i8 || !self.active_container().can_craft() {
             return Vec::new();
         }
         let expected = match &packet.clicked_item {
@@ -102,16 +210,30 @@ impl Player {
             Some(w) => ItemStack::from_wire(w.item_id, w.count, w.damage, w.tag.clone(), items)
                 .map(Some),
         };
-        let result = self.window.slot_click(
-            &mut self.inventory,
-            i32::from(packet.slot),
-            i32::from(packet.button),
-            i32::from(packet.mode),
-            self.game_type == GameType::Creative,
-            items,
-            recipes,
-            &CraftingContext::default(),
-        );
+        let creative = self.game_type == GameType::Creative;
+        let ctx = CraftingContext::default();
+        let result = match &mut self.open_container {
+            Some(c) => c.workbench.slot_click(
+                &mut self.inventory,
+                i32::from(packet.slot),
+                i32::from(packet.button),
+                i32::from(packet.mode),
+                creative,
+                items,
+                recipes,
+                &ctx,
+            ),
+            None => self.window.slot_click(
+                &mut self.inventory,
+                i32::from(packet.slot),
+                i32::from(packet.button),
+                i32::from(packet.mode),
+                creative,
+                items,
+                recipes,
+                &ctx,
+            ),
+        };
         let matches = expected == Some(result.clicked_item);
         if matches {
             self.connection.send(clientbound::ConfirmTransaction {
@@ -119,25 +241,37 @@ impl Player {
                 action_number: packet.action_number,
                 accepted: true,
             });
-            self.window.sync_sent(&self.inventory);
+            match &mut self.open_container {
+                Some(c) => c.workbench.sync_sent(&self.inventory),
+                None => self.window.sync_sent(&self.inventory),
+            }
         } else {
-            self.pending_transaction = Some(packet.action_number);
+            self.pending_transaction = Some((window_id, packet.action_number));
             self.connection.send(clientbound::ConfirmTransaction {
                 window_id: packet.window_id as u8,
                 action_number: packet.action_number,
                 accepted: false,
             });
-            self.window.can_craft = false;
-            let stacks = self
-                .window
-                .contents(&self.inventory)
-                .iter()
-                .map(|s| wire_stack(s.as_ref(), items))
-                .collect();
-            self.connection.send(clientbound::WindowItems {
-                window_id: 0,
-                stacks,
-            });
+            let stacks = match &mut self.open_container {
+                Some(c) => {
+                    c.workbench.can_craft = false;
+                    c.workbench
+                        .contents(&self.inventory)
+                        .iter()
+                        .map(|s| wire_stack(s.as_ref(), items))
+                        .collect()
+                }
+                None => {
+                    self.window.can_craft = false;
+                    self.window
+                        .contents(&self.inventory)
+                        .iter()
+                        .map(|s| wire_stack(s.as_ref(), items))
+                        .collect()
+                }
+            };
+            self.connection
+                .send(clientbound::WindowItems { window_id, stacks });
             self.connection.send(clientbound::SetSlot {
                 window_id: -1,
                 slot: -1,
@@ -148,19 +282,20 @@ impl Player {
     }
 
     /// `processCloseWindow`: closes the container and returns any dropped
-    /// items (2x2 crafting grid + cursor).
+    /// items (crafting grid + cursor).
     pub fn handle_close_window(&mut self, _packet: &CloseWindow) -> Vec<ItemStack> {
-        self.window.on_container_closed(&mut self.inventory)
+        self.close_container()
     }
 
     /// `processConfirmTransaction`: re-enables crafting after a rejected
     /// `C0E` is acknowledged.
     pub fn handle_confirm_transaction(&mut self, packet: &ConfirmTransaction) {
-        if packet.window_id == 0
-            && self.pending_transaction == Some(packet.uid)
-            && !self.window.can_craft
+        let window_id = self.active_window_id();
+        if packet.window_id as u8 == window_id
+            && self.pending_transaction == Some((window_id, packet.uid))
+            && !self.active_container().can_craft()
         {
-            self.window.can_craft = true;
+            self.active_container_mut().set_can_craft(true);
         }
     }
 

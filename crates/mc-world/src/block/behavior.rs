@@ -86,6 +86,10 @@ pub trait BlockWorld {
     fn remove_piston_tile(&mut self, x: i32, y: i32, z: i32);
     /// `addBlockEvent(x, y, z, block, id, param)`.
     fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32);
+    /// `EntityPlayer.displayGUIWorkbench(x, y, z)`.
+    fn open_workbench(&mut self, x: i32, y: i32, z: i32) {
+        let _ = (x, y, z);
+    }
     /// How many entities' boxes intersect `bb` (`getEntitiesWithinAABB`;
     /// `living`: only `EntityLivingBase`).
     fn entities_touching(&self, bb: &mc_core::math::AxisAlignedBB, living: bool) -> usize;
@@ -5817,6 +5821,21 @@ impl BlockBehavior for Ore {
     }
 }
 
+/// `BlockWorkbench`: right-click opens the 3x3 crafting table GUI.
+#[derive(Debug)]
+struct Workbench;
+
+impl BlockBehavior for Workbench {
+    fn ports(&self, method: &str) -> bool {
+        method == "onBlockActivated"
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        w.open_workbench(x, y, z);
+        true
+    }
+}
+
 /// Plain items `DropRule::Item` names (they have no block).
 const ITEM_NAMES: &[(&str, u16)] = &[("clay_ball", 337), ("book", 340), ("string", 287)];
 
@@ -5846,6 +5865,7 @@ pub(crate) fn vanilla_behavior(
             full: SLABS.iter().find(|(s, _)| *s == id)?.1,
         }),
         "BlockPumpkin" => Arc::new(Pumpkin),
+        "BlockWorkbench" => Arc::new(Workbench),
         "BlockTorch" => Arc::new(Torch { id }),
         "BlockLadder" => Arc::new(Ladder { id }),
         "BlockFlower" => Arc::new(Plant {

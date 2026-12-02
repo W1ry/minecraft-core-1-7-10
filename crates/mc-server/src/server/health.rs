@@ -342,6 +342,13 @@ impl Server {
             self.world.spawn_xp(pos, xp);
             self.sync_entity_events();
         }
+        // setDead: the containers close and drop what they hold.
+        if !self.players[index].removed {
+            let dropped = self.players[index].close_on_set_dead();
+            for stack in dropped {
+                self.drop_item(index, Some(stack), false);
+            }
+        }
         let p = &mut self.players[index];
         if !p.removed {
             p.removed = true;

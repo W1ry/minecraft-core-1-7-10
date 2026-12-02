@@ -422,6 +422,9 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
             param,
         });
     }
+    fn open_workbench(&mut self, x: i32, y: i32, z: i32) {
+        self.open_workbench = Some((x, y, z));
+    }
     fn entities_touching(&self, bb: &AxisAlignedBB, living: bool) -> usize {
         self.entity_boxes
             .iter()

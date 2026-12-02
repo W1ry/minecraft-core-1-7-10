@@ -21,6 +21,7 @@ import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerPlayer;
+import net.minecraft.inventory.ContainerWorkbench;
 import net.minecraft.inventory.InventoryCrafting;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.Item;
@@ -137,11 +138,11 @@ public class McCraftingGolden {
             + ", grid: " + g + ", expected: " + fmtStack(res) + " },");
     }
 
-    static void emitClickStep(ContainerPlayer cp, TestPlayer p, int slotId, int btn, int mode) throws IOException {
+    static void emitClickStep(Container cp, TestPlayer p, int slotId, int btn, int mode) throws IOException {
         p.dropped.clear();
         ItemStack ret = cp.slotClick(slotId, btn, mode, p);
         StringBuilder slots = new StringBuilder("&[");
-        for (int i = 0; i < 45; i++) {
+        for (int i = 0; i < cp.inventorySlots.size(); i++) {
             if (i > 0) slots.append(", ");
             slots.append(fmtStack(((Slot) cp.inventorySlots.get(i)).getStack()));
         }
@@ -392,6 +393,89 @@ public class McCraftingGolden {
         emitClickStep(cp3, p3, 44, 0, 0);
         emitClickStep(cp3, p3, 30, 0, 6);
         emitClickStep(cp3, p3, 30, 0, 0);
+        line("];");
+        line("");
+
+        // Sequence 4: ContainerWorkbench (3x3 grid + result, slots 0..45)
+        TestPlayer p4 = new TestPlayer(world, "WorkbenchTest");
+        ContainerWorkbench wb = new ContainerWorkbench(p4.inventory, world, 0, 64, 0);
+        p4.inventory.setInventorySlotContents(0, st(Blocks.planks, 20, 0)); // slot 37 (hotbar 0)
+        p4.inventory.setInventorySlotContents(1, st(Items.stick, 6, 0));    // slot 38 (hotbar 1)
+        p4.inventory.setInventorySlotContents(2, st(Items.wheat, 6, 0));    // slot 39 (hotbar 2)
+        p4.inventory.setInventorySlotContents(3, st(Items.flint, 1, 0));    // slot 40 (hotbar 3)
+        p4.inventory.setInventorySlotContents(4, st(Items.iron_ingot, 1, 0)); // slot 41 (hotbar 4)
+        p4.inventory.setInventorySlotContents(9, st(Blocks.stone, 12, 0));  // slot 10 (main 9)
+        p4.inventory.setInventorySlotContents(10, st(Blocks.planks, 5, 0)); // slot 11 (main 10)
+        p4.inventory.setInventorySlotContents(11, st(Blocks.planks, 64, 0));// slot 12 (main 11)
+        line("pub const WORKBENCH_CLICKS: &[ClickStep] = &[");
+        // 1. Mirrored 3x3 shaped recipe: wooden axe (planks at 2,3,6; sticks at 5,8)
+        emitClickStep(wb, p4, 37, 0, 0); // pick 20 planks
+        emitClickStep(wb, p4, 2, 1, 0);
+        emitClickStep(wb, p4, 3, 1, 0);
+        emitClickStep(wb, p4, 6, 1, 0);
+        emitClickStep(wb, p4, 37, 0, 0); // put remaining 17 planks back in 37
+        emitClickStep(wb, p4, 38, 0, 0); // pick 6 sticks
+        emitClickStep(wb, p4, 5, 1, 0);
+        emitClickStep(wb, p4, 8, 1, 0);
+        emitClickStep(wb, p4, 38, 0, 0); // put remaining 4 sticks back
+        emitClickStep(wb, p4, 0, 0, 0);  // take wooden axe from result!
+        emitClickStep(wb, p4, 42, 0, 0); // put axe in hotbar slot 42 (inv 5)
+        // 2. Offset 1x3 recipe in bottom row (7, 8, 9): 3 wheat -> bread, shift-click craft!
+        emitClickStep(wb, p4, 39, 0, 0); // pick 6 wheat
+        emitClickStep(wb, p4, -999, 0, 5); // start even drag
+        emitClickStep(wb, p4, 7, 1, 5);
+        emitClickStep(wb, p4, 8, 1, 5);
+        emitClickStep(wb, p4, 9, 1, 5);
+        emitClickStep(wb, p4, -999, 2, 5); // finish drag -> 2 wheat in each of 7,8,9
+        emitClickStep(wb, p4, 0, 0, 1);  // shift-click craft all 2 bread!
+        // 3. Shapeless recipe in 3x3: flint (40) + iron ingot (41) -> flint and steel
+        emitClickStep(wb, p4, 40, 0, 0);
+        emitClickStep(wb, p4, 1, 0, 0);
+        emitClickStep(wb, p4, 41, 0, 0);
+        emitClickStep(wb, p4, 9, 0, 0);
+        emitClickStep(wb, p4, 0, 0, 0);  // take flint and steel
+        emitClickStep(wb, p4, 43, 0, 0); // put in hotbar 43
+        // 4. Shift-click from main inventory (slot 10 = stone) -> goes to hotbar (37..46), NOT grid
+        emitClickStep(wb, p4, 10, 0, 1);
+        // 5. Shift-click from hotbar (slot 37 = planks) -> goes to main inventory (10..37), NOT grid
+        emitClickStep(wb, p4, 37, 0, 1);
+        // 6. Drag across result slot 0 + grid slots 1, 2, 3 -> must skip slot 0!
+        emitClickStep(wb, p4, 11, 0, 0); // pick 5 planks
+        emitClickStep(wb, p4, -999, 0, 5); // start even drag
+        emitClickStep(wb, p4, 0, 1, 5);  // drag over result slot 0 (must skip)
+        emitClickStep(wb, p4, 1, 1, 5);
+        emitClickStep(wb, p4, 2, 1, 5);
+        emitClickStep(wb, p4, 3, 1, 5);
+        emitClickStep(wb, p4, -999, 2, 5); // finish drag -> 1 in each of 1,2,3; 2 left on cursor
+        emitClickStep(wb, p4, 13, 0, 0); // put remaining 2 in slot 13
+        // 7. Shift-click from grid slot 2 -> moves to inventory (10..46, forward order)
+        emitClickStep(wb, p4, 2, 0, 1);
+        // 7b. Shift-click a stick from grid slot 6 (put from hotbar 38) -> merges into 38
+        emitClickStep(wb, p4, 38, 0, 0); // pick sticks
+        emitClickStep(wb, p4, 6, 1, 0);  // put 1 stick in grid 6
+        emitClickStep(wb, p4, 38, 0, 0); // put remaining sticks back in 38
+        emitClickStep(wb, p4, 6, 0, 1);  // shift-click stick from grid 6
+        // 7c. Shift-click unique item (axe from 42) from grid 6 -> forward puts in main (10..37), not hotbar
+        emitClickStep(wb, p4, 42, 0, 0);
+        emitClickStep(wb, p4, 6, 0, 0);
+        emitClickStep(wb, p4, 6, 0, 1);
+        // 7d. Mode 2 number-key swap on occupied grid slot 3 with occupied hotbar 1 (slot 38)
+        emitClickStep(wb, p4, 3, 1, 2);
+        // 8. Double-click collect planks on empty slot 14 (collects partial before full, skips slot 0)
+        emitClickStep(wb, p4, 1, 0, 0);  // pick 1 plank from slot 1
+        emitClickStep(wb, p4, 14, 0, 6); // double-click on empty slot 14
+        // Leave cursor non-empty AND put something in grid slots 4, 5 for close test
+        emitClickStep(wb, p4, 4, 1, 0);  // right-click 1 plank into grid 4
+        emitClickStep(wb, p4, 5, 1, 0);  // right-click 1 plank into grid 5
+        line("];");
+        line("");
+
+        p4.dropped.clear();
+        wb.onContainerClosed(p4);
+        line("pub const WORKBENCH_CLOSE_DROPS: &[RawStack] = &[");
+        for (ItemStack d : p4.dropped) {
+            line("    " + fmtStack(d) + ",");
+        }
         line("];");
 
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {

@@ -133,9 +133,13 @@ pub struct Player {
     pub inventory: PlayerInventory,
     /// `inventoryContainer` as last sent to the client.
     pub(crate) window: PlayerWindow,
-    /// `NetHandlerPlayServer.field_147372_n` for window 0: last rejected
-    /// `C0E` action number awaiting `C0F`.
-    pub(crate) pending_transaction: Option<i16>,
+    /// `openContainer` when a non-0 window is open (`None` = window 0).
+    pub(crate) open_container: Option<crate::inventory::OpenContainer>,
+    /// `EntityPlayerMP.currentWindowId` (cycles 1..=100).
+    pub(crate) current_window_id: u8,
+    /// `NetHandlerPlayServer.field_147372_n`: `(window_id, action_number)`
+    /// of the last rejected `C0E` awaiting `C0F`.
+    pub(crate) pending_transaction: Option<(u8, i16)>,
     /// What other players see: watcher, attributes, swing, head, equipment.
     pub entity: PlayerEntity,
     /// `NetHandlerPlayServer.itemDropThreshold`: creative drop spam guard.
@@ -219,6 +223,8 @@ impl Player {
             flying: false,
             inventory: PlayerInventory::default(),
             window: PlayerWindow::default(),
+            open_container: None,
+            current_window_id: 0,
             pending_transaction: None,
             item_drop_threshold: 0,
             entity: PlayerEntity::new(0.0),
@@ -534,6 +540,7 @@ impl Player {
             0
         };
         self.window = PlayerWindow::default();
+        self.open_container = None;
         self.pending_transaction = None;
         // The new EntityPlayerMP: full health, the kept score.
         self.entity = PlayerEntity::new(0.0);
