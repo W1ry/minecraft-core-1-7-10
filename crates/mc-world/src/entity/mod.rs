@@ -9,6 +9,7 @@ pub mod falling;
 pub mod item;
 pub mod list;
 pub mod physics;
+pub mod xp;
 
 use mc_core::JavaRandom;
 use mc_core::data_watcher::{DataWatcher, WatchedValue};
@@ -33,6 +34,8 @@ pub enum WorldEntity {
     Item(item::EntityItem),
     /// `EntityFallingBlock`.
     FallingBlock(falling::EntityFallingBlock),
+    /// `EntityXPOrb`.
+    XpOrb(xp::EntityXpOrb),
 }
 
 impl WorldEntity {
@@ -42,6 +45,7 @@ impl WorldEntity {
         match self {
             Self::Item(e) => &e.base,
             Self::FallingBlock(e) => &e.base,
+            Self::XpOrb(e) => &e.base,
         }
     }
 
@@ -50,6 +54,7 @@ impl WorldEntity {
         match self {
             Self::Item(e) => &mut e.base,
             Self::FallingBlock(e) => &mut e.base,
+            Self::XpOrb(e) => &mut e.base,
         }
     }
 
@@ -59,6 +64,7 @@ impl WorldEntity {
         match self {
             Self::Item(e) => e.to_nbt(),
             Self::FallingBlock(e) => e.to_nbt(),
+            Self::XpOrb(e) => e.to_nbt(),
         }
     }
 }

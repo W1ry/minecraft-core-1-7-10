@@ -3,7 +3,9 @@
 // gravity and bouncing, friction (stone, ice, packed ice, soul sand),
 // merging (equal stacks, sub-types, tags, the stack limit), water currents,
 // lava, fire and a cauldron putting it out, cactus, cobweb, items stuck in
-// blocks (pushOutOfBlocks), the void and despawning. Writes Rust source to
+// blocks (pushOutOfBlocks), the void and despawning; and experience orbs
+// (gravity, bounce, ice, water, lava, flying to a player within eight
+// blocks, despawning). Writes Rust source to
 // args[0]:
 //
 //   crates/mc-world/tests/golden/entity_item_vectors.rs
@@ -47,6 +49,7 @@ public class McEntityItemGolden {
     static final StringBuilder hashes = new StringBuilder();
     static final StringBuilder sounds = new StringBuilder();
     static final StringBuilder finals = new StringBuilder();
+    static final StringBuilder orbs = new StringBuilder();
     static int tick = 0;
 
     static class Provider implements IChunkProvider {
@@ -86,7 +89,7 @@ public class McEntityItemGolden {
 
     static TestWorld world;
     static final Map<Entity, Integer> index = new IdentityHashMap<>();
-    static Field randField, fireField, uuidField, healthField;
+    static Field randField, fireField, uuidField, healthField, orbHealthField;
 
     static void raw(int x, int y, int z, int id, int meta) {
         Chunk c = world.provider().chunks.get(Provider.key(x >> 4, z >> 4));
@@ -127,7 +130,7 @@ public class McEntityItemGolden {
         e.motionX = mx;
         e.motionY = my;
         e.motionZ = mz;
-        e.rotationYaw = 10.0F * i;
+        e.rotationYaw = 10.0F * (i % 36);
         e.age = age;
         e.delayBeforeCanPickup = delay;
         long seed = 1000L + i;
@@ -141,6 +144,27 @@ public class McEntityItemGolden {
             .append(age).append(", ").append(delay).append("),\n");
     }
 
+    /** Spawns an experience orb with entity id = its index, a fixed motion,
+     *  yaw, seed and age. */
+    static void orb(double x, double y, double z, double mx, double my, double mz, int value, int age) throws Exception {
+        int i = index.size();
+        net.minecraft.entity.item.EntityXPOrb e = new net.minecraft.entity.item.EntityXPOrb(world, x, y, z, value);
+        e.setEntityId(i);
+        e.motionX = mx;
+        e.motionY = my;
+        e.motionZ = mz;
+        e.rotationYaw = 10.0F * (i % 36);
+        e.xpOrbAge = age;
+        long seed = 1000L + i;
+        ((Random) randField.get(e)).setSeed(seed);
+        uuidField.set(e, new UUID(seed, -seed));
+        index.put(e, i);
+        if (!world.spawnEntityInWorld(e)) throw new IllegalStateException("orb " + i);
+        orbs.append("    (").append(tick).append(", ").append(i).append(", [").append(hex(x)).append(", ").append(hex(y))
+            .append(", ").append(hex(z)).append("], [").append(hex(mx)).append(", ").append(hex(my)).append(", ")
+            .append(hex(mz)).append("], ").append(value).append(", ").append(age).append("),\n");
+    }
+
     static long fnv(long h, long v, int bytes) {
         for (int i = bytes - 1; i >= 0; i--) { h ^= (v >>> (i * 8)) & 0xff; h *= 0x100000001b3L; }
         return h;
@@ -149,6 +173,22 @@ public class McEntityItemGolden {
     static long state() throws Exception {
         long h = 0xcbf29ce484222325L;
         for (Object o : world.loadedEntityList) {
+            if (o instanceof net.minecraft.entity.item.EntityXPOrb) {
+                net.minecraft.entity.item.EntityXPOrb e = (net.minecraft.entity.item.EntityXPOrb) o;
+                h = fnv(h, index.get(e), 4);
+                for (double d : new double[] {e.posX, e.posY, e.posZ, e.motionX, e.motionY, e.motionZ})
+                    h = fnv(h, Double.doubleToRawLongBits(d), 8);
+                h = fnv(h, (e.onGround ? 1 : 0) | (e.isDead ? 2 : 0) | (e.noClip ? 4 : 0) | (e.isCollidedHorizontally ? 8 : 0), 1);
+                h = fnv(h, e.xpOrbAge, 4);
+                h = fnv(h, e.field_70532_c, 4);
+                h = fnv(h, e.getXpValue(), 4);
+                h = fnv(h, orbHealthField.getInt(e), 4);
+                h = fnv(h, fireField.getInt(e), 4);
+                h = fnv(h, e.ticksExisted, 4);
+                h = fnv(h, e.xpColor, 4);
+                h = fnv(h, Float.floatToRawIntBits(e.fallDistance), 4);
+                continue;
+            }
             EntityItem e = (EntityItem) o;
             h = fnv(h, index.get(e), 4);
             for (double d : new double[] {e.posX, e.posY, e.posZ, e.motionX, e.motionY, e.motionZ})
@@ -180,7 +220,8 @@ public class McEntityItemGolden {
         fireField = Entity.class.getDeclaredField("fire");
         uuidField = Entity.class.getDeclaredField("entityUniqueID");
         healthField = EntityItem.class.getDeclaredField("health");
-        for (Field f : new Field[] {randField, fireField, uuidField, healthField}) f.setAccessible(true);
+        orbHealthField = net.minecraft.entity.item.EntityXPOrb.class.getDeclaredField("xpOrbHealth");
+        for (Field f : new Field[] {randField, fireField, uuidField, healthField, orbHealthField}) f.setAccessible(true);
         world.addWorldAccess(new IWorldAccess() {
             public void markBlockForUpdate(int x, int y, int z) {}
             public void markBlockForRenderUpdate(int x, int y, int z) {}
@@ -290,10 +331,31 @@ public class McEntityItemGolden {
         // A second wave lands on the first.
         spawn(2.6, 8.0, 2.5, 0.0, 0.0, 0.0, 3, 5, 0, -1, 0, 0);
         spawn(8.5, 8.0, 8.5, 0.0, 0.0, 0.0, 4, 10, 0, -1, 0, 0);
+        // A player (not ticked) for the orbs to fly to.
+        EntityPlayer steve = new EntityPlayer(world, new com.mojang.authlib.GameProfile(new UUID(1L, 2L), "Steve")) {
+            public void addChatMessage(net.minecraft.util.IChatComponent message) {}
+            public boolean canCommandSenderUseCommand(int level, String command) { return false; }
+            public net.minecraft.util.ChunkCoordinates getCommandSenderPosition() { return new net.minecraft.util.ChunkCoordinates(0, 0, 0); }
+            public float getEyeHeight() { return 1.62F; }
+        };
+        steve.yOffset = 0.0F;
+        steve.setPosition(20.5, 5.0, 60.5);
+        world.playerEntities.add(steve);
+        // Orbs: bouncing, sliding on ice, in water and lava, near the player
+        // and out of its reach, stuck in stone, despawning.
+        orb(30.5, 7.0, 50.5, 0.0, 0.0, 0.0, 3, 0);
+        orb(12.5, 5.3, 2.5, 0.3, 0.1, 0.0, 7, 0);
+        orb(41.5, 6.0, 10.5, 0.0, 0.0, 0.0, 1, 0);
+        orb(55.5, 5.3, 10.5, 0.0, 0.0, 0.0, 17, 0);
+        orb(24.5, 6.0, 60.5, 0.0, 0.1, 0.05, 37, 0);
+        orb(27.0, 5.5, 63.0, -0.05, 0.0, 0.0, 2, 0);
+        orb(36.5, 6.0, 60.5, 0.0, 0.0, 0.0, 73, 0);
+        orb(10.4, 5.4, 20.5, 0.0, 0.0, 0.0, 1, 0);
+        orb(80.5, 6.0, 82.5, 0.0, 0.0, 0.0, 1, 5995);
         run(240);
 
         for (Object o : world.loadedEntityList) {
-            EntityItem e = (EntityItem) o;
+            Entity e = (Entity) o;
             NBTTagCompound nbt = new NBTTagCompound();
             if (!e.writeToNBTOptional(nbt)) continue;
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -316,6 +378,9 @@ public class McEntityItemGolden {
         out.append("pub const HASHES: &[u64] = &[\n").append(hashes).append("];\n\n");
         out.append("/// Sounds: (tick, name, position bits, volume bits, pitch bits).\n");
         out.append("pub const SOUNDS: &[(u32, &str, [u64; 3], u32, u32)] = &[\n").append(sounds).append("];\n\n");
+        out.append("/// Experience orbs: (tick, index = entity id, position bits, motion bits, value, age); seed `1000 + index`.\n");
+        out.append("/// A player stands at (20.5, 5, 60.5) from tick 60.\n");
+        out.append("pub const ORBS: &[(u32, usize, [u64; 3], [u64; 3], i32, i32)] = &[\n").append(orbs).append("];\n\n");
         out.append("/// writeToNBTOptional of the entities left at the end: (spawn index, NBT bytes in hex).\n");
         out.append("pub const FINAL_NBT: &[(usize, &str)] = &[\n").append(finals).append("];\n");
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));

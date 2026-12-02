@@ -115,4 +115,7 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | A snow layer's `harvestBlock` sets the spot to air again after `removeBlock` already did, and adds no exhaustion. | `BlockSnow.harvestBlock` | **Kept.** |
 | A tool that breaks on the last block still lets that block drop (the harvest check was made before the wear), but loses silk touch and fortune for it. | `ItemInWorldManager.tryHarvestBlock` | **Kept.** |
 | Glowstone with a negative fortune level (only from edited NBT) throws in `nextInt(fortune + 1)`; the port gives no bonus instead. | `BlockGlowstone.quantityDroppedWithBonus` | **Fixed** (no crash). |
+| An experience orb's bounce (`motionY *= -0.9` on the ground) never does anything: landing has already zeroed `motionY`. | `EntityXPOrb.onUpdate` | **Kept.** |
+| An orb keeps flying to a player who logged out (it holds the player object, frozen where it left). | `EntityXPOrb.closestPlayer` | **Fixed** (it looks for another player). |
+| Experience orbs are dropped by ores even with `doTileDrops` off. | `Block.dropXpOnBlockBreak` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

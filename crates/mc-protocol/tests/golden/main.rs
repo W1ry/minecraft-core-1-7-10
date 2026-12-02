@@ -559,6 +559,7 @@ fn expected_clientbound(name: &str) -> Clientbound {
             )
             .into(),
         ),
+        "s11_spawn_xp_orb" => play(s::SpawnExperienceOrb::new(42, [-12.34, 70.5, 1000.99], 1237).into()),
         "s0e_spawn_object_no_data" => play(
             s::SpawnObject::new(
                 42,

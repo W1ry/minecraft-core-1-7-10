@@ -100,6 +100,15 @@ impl PlayerEntity {
         self.watcher.update(18, WatchedValue::Int(score));
     }
 
+    /// `getScore`.
+    #[must_use]
+    pub fn score(&self) -> i32 {
+        match self.watcher.get(18) {
+            Some(WatchedValue::Int(s)) => *s,
+            _ => 0,
+        }
+    }
+
     fn flag(&self, bit: u8) -> bool {
         matches!(self.watcher.get(0), Some(WatchedValue::Byte(b)) if b & (1 << bit) != 0)
     }

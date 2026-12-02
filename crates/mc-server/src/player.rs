@@ -6,6 +6,7 @@ use mc_core::chat::ChatComponent;
 use mc_network::{InboundEvent, PlayConnection};
 use mc_protocol::packets::play::{PlayerAbilities, clientbound};
 use mc_protocol::types::GameType;
+use mc_world::edit::WorldSound;
 use mc_world::{ItemRegistry, PlayerInventory, PlayerWindow};
 use rustc_hash::FxHashSet;
 use tokio::sync::mpsc;
@@ -109,6 +110,12 @@ pub struct Player {
     pub(crate) saturation: f32,
     /// `FoodStats.foodExhaustionLevel`.
     pub(crate) exhaustion: f32,
+    /// `ticksExisted` (counted once per server tick).
+    pub(crate) ticks_existed: i32,
+    /// `xpCooldown`: ticks before the next orb may be taken.
+    pub(crate) xp_cooldown: i32,
+    /// `field_82249_h`: when the last level-up sound played.
+    pub(crate) last_levelup_tick: i32,
     /// `ItemInWorldManager`'s survival digging.
     pub(crate) dig: mc_world::dig::DigState,
     pub(crate) experience_total: i32,
@@ -191,6 +198,9 @@ impl Player {
             food: 20,
             saturation: 5.0,
             exhaustion: 0.0,
+            ticks_existed: 0,
+            xp_cooldown: 0,
+            last_levelup_tick: 0,
             dig: mc_world::dig::DigState::default(),
             experience_total: 0,
             experience_level: 0,
@@ -241,6 +251,57 @@ impl Player {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.profile.name
+    }
+
+    /// `EntityPlayer.xpBarCap`: experience from this level to the next.
+    fn xp_bar_cap(&self) -> i32 {
+        let level = self.experience_level;
+        if level >= 30 {
+            62 + (level - 30) * 7
+        } else if level >= 15 {
+            17 + (level - 15) * 3
+        } else {
+            17
+        }
+    }
+
+    /// `EntityPlayer.addExperience`: the score, the bar and the levels it
+    /// fills (with the level-up sound every fifth level).
+    pub(crate) fn add_experience(&mut self, amount: i32, world: &mut World) {
+        let score = self.entity.score().wrapping_add(amount);
+        self.entity.set_score(score);
+        let amount = amount.min(i32::MAX - self.experience_total);
+        self.experience_bar += amount as f32 / self.xp_bar_cap() as f32;
+        self.experience_total = self.experience_total.wrapping_add(amount);
+        while self.experience_bar >= 1.0 {
+            self.experience_bar = (self.experience_bar - 1.0) * self.xp_bar_cap() as f32;
+            self.add_experience_level(1, world);
+            self.experience_bar /= self.xp_bar_cap() as f32;
+        }
+    }
+
+    /// `EntityPlayer.addExperienceLevel`.
+    pub(crate) fn add_experience_level(&mut self, levels: i32, world: &mut World) {
+        self.experience_level = self.experience_level.wrapping_add(levels);
+        if self.experience_level < 0 {
+            self.experience_level = 0;
+            self.experience_bar = 0.0;
+            self.experience_total = 0;
+        }
+        if levels > 0
+            && self.experience_level % 5 == 0
+            && (self.last_levelup_tick as f32) < self.ticks_existed as f32 - 100.0
+        {
+            let level = self.experience_level;
+            let volume = if level > 30 { 1.0 } else { level as f32 / 30.0 };
+            world.play_sound(WorldSound {
+                name: "random.levelup",
+                pos: self.pos,
+                volume: volume * 0.75,
+                pitch: 1.0,
+            });
+            self.last_levelup_tick = self.ticks_existed;
+        }
     }
 
     /// `EntityPlayer.addExhaustion` (nothing while damage is disabled).

@@ -113,6 +113,15 @@ pub struct WorldSound {
     pub pitch: f32,
 }
 
+/// An experience orb a block dropped (`Block.dropXpOnBlockBreak`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct XpDrop {
+    /// Where the orb spawns.
+    pub pos: (f64, f64, f64),
+    /// `xpValue`.
+    pub value: i32,
+}
+
 /// An item stack a block dropped at a position (`Block.dropBlockAsItem`):
 /// vanilla spawns an `EntityItem` there with a 10-tick pickup delay.
 #[derive(Debug, Clone, PartialEq)]
@@ -477,6 +486,18 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn tile_drops(&self) -> bool {
         self.tile_drops
+    }
+    fn drop_xp(&mut self, x: i32, y: i32, z: i32, amount: i32) {
+        // Block.dropXpOnBlockBreak: orbs of getXPSplit sizes.
+        let mut amount = amount;
+        while amount > 0 {
+            let value = crate::entity::xp::xp_split(amount);
+            amount -= value;
+            self.xp_orbs.push(XpDrop {
+                pos: (f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5),
+                value,
+            });
+        }
     }
     fn spawn_falling_block(&mut self, x: f64, y: f64, z: f64, block: u16, metadata: i32) {
         self.falling.push(FallingSpawn {

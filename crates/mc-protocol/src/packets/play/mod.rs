@@ -110,6 +110,7 @@ packet_group! {
         0x0C => SpawnPlayer(clientbound::SpawnPlayer),
         0x0D => CollectItem(clientbound::CollectItem),
         0x0E => SpawnObject(clientbound::SpawnObject),
+        0x11 => SpawnExperienceOrb(clientbound::SpawnExperienceOrb),
         0x12 => EntityVelocity(clientbound::EntityVelocity),
         0x13 => DestroyEntities(clientbound::DestroyEntities),
         0x14 => EntityIdle(clientbound::EntityIdle),

@@ -12,7 +12,7 @@ use mc_protocol::packets::play::PlayClientbound;
 use mc_protocol::packets::play::clientbound::{
     DestroyEntities, EntityEquipment, EntityHeadLook, EntityLook, EntityLookMove, EntityMetadata,
     EntityProperties, EntityRelMove, EntityTeleport, EntityVelocity, ProfilePropertyWire,
-    SpawnObject, SpawnPlayer,
+    SpawnExperienceOrb, SpawnObject, SpawnPlayer,
 };
 use mc_world::ItemRegistry;
 use mc_world::entity::WorldEntity;
@@ -340,8 +340,9 @@ impl Entry {
     }
 }
 
-/// `trackEntity`: `addEntityToTracker(item, 64, 20, true)` and
-/// `addEntityToTracker(fallingBlock, 160, 20, true)`.
+/// `trackEntity`: `addEntityToTracker(item, 64, 20, true)`,
+/// `addEntityToTracker(fallingBlock, 160, 20, true)` and
+/// `addEntityToTracker(xpOrb, 160, 20, true)`.
 const ITEM_RANGE: i32 = 64;
 const FALLING_RANGE: i32 = 160;
 const OBJECT_FREQUENCY: i32 = 20;
@@ -365,14 +366,18 @@ struct ObjectEntry {
 }
 
 /// `EntityTrackerEntry.func_151260_c`: `S0E` of an item (type 2, data 1)
-/// or a falling block (type 70, data `block | metadata << 16`).
-fn spawn_object_packet(e: &WorldEntity) -> SpawnObject {
+/// or a falling block (type 70, data `block | metadata << 16`), `S11` of an
+/// experience orb.
+fn spawn_object_packet(e: &WorldEntity) -> PlayClientbound {
     let b = e.base();
     let (kind, data) = match e {
         WorldEntity::Item(_) => (2, 1),
         WorldEntity::FallingBlock(f) => (70, i32::from(f.block) | f.metadata << 16),
+        WorldEntity::XpOrb(o) => {
+            return SpawnExperienceOrb::new(b.id, b.pos, o.value).into();
+        }
     };
-    SpawnObject::new(b.id, kind, data, b.pos, b.yaw, b.pitch, b.motion)
+    SpawnObject::new(b.id, kind, data, b.pos, b.yaw, b.pitch, b.motion).into()
 }
 
 impl ObjectEntry {
@@ -586,7 +591,7 @@ impl EntityTracker {
         }
         let range = match e {
             WorldEntity::Item(_) => ITEM_RANGE,
-            WorldEntity::FallingBlock(_) => FALLING_RANGE,
+            WorldEntity::FallingBlock(_) | WorldEntity::XpOrb(_) => FALLING_RANGE,
         };
         // maxTrackingDistanceThreshold: the view distance.
         let range = range.min(view_distance * 16 - 16);

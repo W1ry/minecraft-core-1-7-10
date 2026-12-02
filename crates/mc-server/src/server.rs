@@ -317,6 +317,11 @@ impl Server {
                 living: true,
             })
             .collect();
+        self.world.player_positions = self
+            .players
+            .iter()
+            .map(|p| (p.entity_id, [p.pos.0, p.pos.1, p.pos.2]))
+            .collect();
     }
 
     /// `MinecraftServer.tick`.
@@ -357,6 +362,8 @@ impl Server {
         // EntityPlayerMP.onUpdate: inventory changes, removed entities,
         // then chunks.
         for i in 0..self.players.len() {
+            // updateEntityWithOptionalForce: ticksExisted, then onUpdate.
+            self.players[i].ticks_existed = self.players[i].ticks_existed.wrapping_add(1);
             self.update_block_removing(i);
             let player = &mut self.players[i];
             player.sync_inventory_window(&self.items);

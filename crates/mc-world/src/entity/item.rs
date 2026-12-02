@@ -50,6 +50,54 @@ fn wire(stack: Option<&ItemStack>, items: &ItemRegistry) -> WatchedValue {
     }))
 }
 
+/// `Entity.onEntityUpdate` for an item or an experience orb (neither ever
+/// rides, sprints or reaches a portal: portals are not ported). Their
+/// `handleWaterMovement` only applies the current; `inWater` stays false.
+pub(crate) fn entity_update<M: ChunkMap + ?Sized>(
+    w: &mut Lighting<'_, M>,
+    e: &mut Entity,
+    damage: &mut dyn FnMut(&mut Entity, DamageSource, f32),
+) {
+    e.prev_pos = e.pos;
+    e.prev_pitch = e.pitch;
+    e.prev_yaw = e.yaw;
+    if e.portal_counter > 0 {
+        e.portal_counter -= 4;
+    }
+    if e.portal_counter < 0 {
+        e.portal_counter = 0;
+    }
+    if e.time_until_portal > 0 {
+        e.time_until_portal -= 1;
+    }
+    let bb = e.bb;
+    w.handle_material_acceleration(&bb, "water", e);
+    if e.fire > 0 {
+        if e.immune_to_fire {
+            e.fire = (e.fire - 4).max(0);
+        } else {
+            if e.fire % 20 == 0 {
+                damage(e, DamageSource::OnFire, 1.0);
+            }
+            e.fire -= 1;
+        }
+    }
+    if w.handle_lava_movement(e) {
+        // setOnFireFromLava.
+        if !e.immune_to_fire {
+            damage(e, DamageSource::Lava, 4.0);
+            e.set_fire(15);
+        }
+        e.fall_distance *= 0.5;
+    }
+    if e.pos[1] < -64.0 {
+        e.set_dead();
+    }
+    let burning = e.fire > 0;
+    e.set_flag(0, burning);
+    e.first_update = false;
+}
+
 impl EntityItem {
     /// `new EntityItem(world)`: the 0.25 box centred on the position, no
     /// stack yet (used for loading).
@@ -163,49 +211,7 @@ impl EntityItem {
             } = &mut *self;
             let mut damage =
                 |e: &mut Entity, s: DamageSource, a: f32| Self::attack(e, health, s, a);
-
-            // Entity.onEntityUpdate (an item never rides, sprints or reaches
-            // a portal: portals are not ported).
-            e.prev_pos = e.pos;
-            e.prev_pitch = e.pitch;
-            e.prev_yaw = e.yaw;
-            if e.portal_counter > 0 {
-                e.portal_counter -= 4;
-            }
-            if e.portal_counter < 0 {
-                e.portal_counter = 0;
-            }
-            if e.time_until_portal > 0 {
-                e.time_until_portal -= 1;
-            }
-            // EntityItem.handleWaterMovement: the current only, inWater stays
-            // false.
-            let bb = e.bb;
-            w.handle_material_acceleration(&bb, "water", e);
-            if e.fire > 0 {
-                if e.immune_to_fire {
-                    e.fire = (e.fire - 4).max(0);
-                } else {
-                    if e.fire % 20 == 0 {
-                        damage(e, DamageSource::OnFire, 1.0);
-                    }
-                    e.fire -= 1;
-                }
-            }
-            if w.handle_lava_movement(e) {
-                // setOnFireFromLava.
-                if !e.immune_to_fire {
-                    damage(e, DamageSource::Lava, 4.0);
-                    e.set_fire(15);
-                }
-                e.fall_distance *= 0.5;
-            }
-            if e.pos[1] < -64.0 {
-                e.set_dead();
-            }
-            let burning = e.fire > 0;
-            e.set_flag(0, burning);
-            e.first_update = false;
+            entity_update(w, e, &mut damage);
         }
 
         // EntityItem.onUpdate.

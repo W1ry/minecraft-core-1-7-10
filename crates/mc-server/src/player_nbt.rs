@@ -169,6 +169,7 @@ impl Player {
         c.set_float("XpP", self.experience_bar);
         c.set_int("XpLevel", self.experience_level);
         c.set_int("XpTotal", self.experience_total);
+        c.set_int("Score", self.entity.score());
         self.inventory.write_player_nbt(&mut c);
         c.set_int("foodLevel", self.food);
         c.set_float("foodSaturationLevel", self.saturation);

@@ -31,6 +31,7 @@ use mc_protocol::types::GameType;
 use mc_world::ItemStack;
 use mc_world::block::behavior::Placer;
 use mc_world::edit::{BucketUse, PlaceOutcome, User, WorldSound, places_blocks};
+use mc_world::entity::WorldEntity;
 use mc_world::entity::item as entity_item;
 use mc_world::inventory::{HOTBAR_SIZE, MAIN_SIZE, PLAYER_WINDOW_SLOTS};
 use tracing::debug;
@@ -370,11 +371,15 @@ impl Server {
         spawned.then_some(id)
     }
 
-    /// `EntityPlayer.onLivingUpdate`'s `collideWithPlayer` with the item
-    /// entities near the box the player had at `pos`
-    /// (`EntityItem.onCollideWithPlayer`). Achievements are not ported.
+    /// `EntityPlayer.onUpdate`'s `xpCooldown` countdown, then
+    /// `onLivingUpdate`'s `collideWithPlayer` with the entities near the
+    /// box the player had at `pos` (`EntityItem.onCollideWithPlayer`,
+    /// `EntityXPOrb.onCollideWithPlayer`). Achievements are not ported.
     pub(super) fn pickup_items(&mut self, index: usize, pos: (f64, f64, f64)) {
-        let p = &self.players[index];
+        let p = &mut self.players[index];
+        if p.xp_cooldown > 0 {
+            p.xp_cooldown -= 1;
+        }
         if p.health <= 0.0 {
             return;
         }
@@ -392,7 +397,35 @@ impl Server {
         let name = p.name().to_owned();
         let collector = p.entity_id;
         let mut sounds = Vec::new();
-        for id in self.world.entities.items_within(&bb) {
+        for id in self.world.entities.entities_within(&bb) {
+            if let Some(WorldEntity::XpOrb(o)) = self.world.entities.get_mut(id) {
+                if o.base.dead || o.pickup_delay != 0 || self.players[index].xp_cooldown != 0 {
+                    continue;
+                }
+                self.players[index].xp_cooldown = 2;
+                let r = &mut o.base.rand;
+                let pitch = 0.5 * ((r.next_float() - r.next_float()) * 0.7 + 1.8);
+                let value = o.value;
+                o.base.set_dead();
+                sounds.push(WorldSound {
+                    name: "random.orb",
+                    pos,
+                    volume: 0.1,
+                    pitch,
+                });
+                self.tracker.send_to_tracking(
+                    &self.players,
+                    id,
+                    &CollectItem {
+                        collected_id: id,
+                        collector_id: collector,
+                    }
+                    .into(),
+                );
+                self.players[index].sync_inventory_window(&self.items);
+                self.players[index].add_experience(value, &mut self.world);
+                continue;
+            }
             let Some(e) = self.world.entities.get_item_mut(id) else {
                 continue;
             };

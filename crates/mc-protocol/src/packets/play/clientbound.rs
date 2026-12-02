@@ -346,6 +346,57 @@ impl PacketBody for BlockAction {
     }
 }
 
+/// `S11PacketSpawnExperienceOrb`: an experience orb comes into view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnExperienceOrb {
+    /// Entity id (VarInt).
+    pub entity_id: i32,
+    /// `floor(posX * 32)`.
+    pub x: i32,
+    /// `floor(posY * 32)`.
+    pub y: i32,
+    /// `floor(posZ * 32)`.
+    pub z: i32,
+    /// `xpValue` (`writeShort`).
+    pub count: i16,
+}
+
+impl SpawnExperienceOrb {
+    /// The packet of an orb at `pos` worth `value`.
+    #[must_use]
+    pub fn new(entity_id: i32, pos: [f64; 3], value: i32) -> Self {
+        let fixed = |v: f64| mc_core::math::floor_double(v * 32.0);
+        Self {
+            entity_id,
+            x: fixed(pos[0]),
+            y: fixed(pos[1]),
+            z: fixed(pos[2]),
+            count: value as i16,
+        }
+    }
+}
+
+impl PacketBody for SpawnExperienceOrb {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_var_int()?,
+            x: r.read_i32()?,
+            y: r.read_i32()?,
+            z: r.read_i32()?,
+            count: r.read_i16()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_var_int(self.entity_id);
+        w.put_i32(self.x);
+        w.put_i32(self.y);
+        w.put_i32(self.z);
+        w.put_i16(self.count);
+        Ok(())
+    }
+}
+
 /// `S25PacketBlockBreakAnim`: the cracks another player's digging leaves
 /// on a block (0..9; anything else clears them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

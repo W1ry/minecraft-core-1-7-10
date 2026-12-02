@@ -129,6 +129,10 @@ pub trait BlockWorld {
     /// `spawnEntityInWorld(new EntityFallingBlock(world, x, y, z, block,
     /// metadata))`.
     fn spawn_falling_block(&mut self, x: f64, y: f64, z: f64, block: u16, metadata: i32);
+
+    /// `Block.dropXpOnBlockBreak(x, y, z, amount)`: experience orbs in the
+    /// middle of the block (whatever `doTileDrops` says).
+    fn drop_xp(&mut self, x: i32, y: i32, z: i32, amount: i32);
     /// Why `setBlock(x, y, z, block, 3)` would need behaviour that is not
     /// ported (`None`: it would not).
     fn check_edit(&self, x: i32, y: i32, z: i32, block: u16) -> Option<&'static str>;
@@ -229,18 +233,35 @@ pub fn drop_block_as_item(
     {
         return;
     }
+    drop_items_default(w, id, behavior.as_deref(), x, y, z, metadata, fortune);
+}
+
+/// `Block.dropBlockAsItemWithChance` with chance 1: `quantityDropped`
+/// stacks of `getItemDropped` with `damageDropped`, through the block's
+/// own hooks.
+#[allow(clippy::too_many_arguments)]
+fn drop_items_default(
+    w: &mut dyn BlockWorld,
+    id: u16,
+    behavior: Option<&dyn BlockBehavior>,
+    x: i32,
+    y: i32,
+    z: i32,
+    metadata: u8,
+    fortune: i32,
+) {
     let count = behavior
         .as_ref()
         .map_or(1, |b| b.quantity_dropped(w, metadata, fortune));
     for _ in 0..count {
         // rand.nextFloat() <= chance, always true for chance 1.
         let _ = w.rand().next_float();
-        let item = match &behavior {
+        let item = match behavior {
             Some(b) => b.item_dropped(id, w, metadata, fortune),
             None => item_from_block(w.blocks(), id),
         };
         if let Some(item) = item {
-            let damage = behavior.as_ref().map_or(0, |b| b.damage_dropped(metadata));
+            let damage = behavior.map_or(0, |b| b.damage_dropped(metadata));
             drop_stack(w, x, y, z, crate::item::ItemStack::new(item, 1, damage));
         }
     }
@@ -5703,6 +5724,85 @@ impl BlockBehavior for Drops {
     }
 }
 
+/// `BlockOre`: what each ore drops and the experience it gives (min, max).
+#[derive(Debug)]
+struct Ore {
+    /// The item it drops instead of itself, with the experience range.
+    gem: Option<(u16, i32, i32)>,
+    /// Lapis: four to eight dye (damage 4).
+    lapis: bool,
+}
+
+impl Ore {
+    /// `quantityDropped(rand)`.
+    fn base_quantity(&self, w: &mut dyn BlockWorld) -> i32 {
+        if self.lapis {
+            4 + w.rand().next_int_bounded(5)
+        } else {
+            1
+        }
+    }
+}
+
+impl BlockBehavior for Ore {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "getItemDropped"
+                | "quantityDropped"
+                | "quantityDroppedWithBonus"
+                | "dropBlockAsItemWithChance"
+                | "damageDropped"
+        )
+    }
+
+    fn quantity_dropped(&self, w: &mut dyn BlockWorld, _metadata: u8, fortune: i32) -> i32 {
+        // quantityDroppedWithBonus: only ores that drop something else.
+        if fortune > 0 && self.gem.is_some() {
+            let bonus = (w.rand().next_int_bounded(fortune.wrapping_add(2)) - 1).max(0);
+            self.base_quantity(w).wrapping_mul(bonus + 1)
+        } else {
+            self.base_quantity(w)
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        match self.gem {
+            Some((item, ..)) => Some(item),
+            None => item_from_block(w.blocks(), own),
+        }
+    }
+
+    fn damage_dropped(&self, _metadata: u8) -> i32 {
+        if self.lapis { 4 } else { 0 }
+    }
+
+    fn drop_as_item(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        fortune: i32,
+    ) -> bool {
+        drop_items_default(w, own, Some(self), x, y, z, metadata, fortune);
+        if let Some((_, min, max)) = self.gem {
+            // MathHelper.getRandomIntegerInRange(rand, min, max).
+            let amount = w.rand().next_int_bounded(max - min + 1) + min;
+            w.drop_xp(x, y, z, amount);
+        }
+        true
+    }
+}
+
 /// Plain items `DropRule::Item` names (they have no block).
 const ITEM_NAMES: &[(&str, u16)] = &[("clay_ball", 337), ("book", 340), ("string", 287)];
 
@@ -5782,6 +5882,22 @@ pub(crate) fn vanilla_behavior(
             })
         }
         "BlockMelon" => Arc::new(Melon),
+        "BlockOre" => {
+            let name = blocks.def(id)?.info.name;
+            // Items.coal, diamond, dye (lapis), emerald, quartz.
+            let gem = match name {
+                "minecraft:coal_ore" => Some((263, 0, 2)),
+                "minecraft:diamond_ore" => Some((264, 3, 7)),
+                "minecraft:lapis_ore" => Some((351, 2, 5)),
+                "minecraft:emerald_ore" => Some((388, 3, 7)),
+                "minecraft:quartz_ore" => Some((406, 2, 5)),
+                _ => None,
+            };
+            Arc::new(Ore {
+                gem,
+                lapis: name == "minecraft:lapis_ore",
+            })
+        }
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),
         }),

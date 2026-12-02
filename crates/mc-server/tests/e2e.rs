@@ -1884,6 +1884,133 @@ async fn a_survival_player_digs_grass_by_hand() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn mining_diamond_ore_gives_experience() {
+    use mc_core::nbt::{NbtCompound, NbtList, Tag};
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-xp-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    // Steve is a survival player with a diamond pickaxe.
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let id = mc_core::util::offline_player_uuid("Steve");
+    let mut pick = NbtCompound::new();
+    pick.set_byte("Slot", 0);
+    pick.set_short("id", 278);
+    pick.set_byte("Count", 1);
+    pick.set_short("Damage", 0);
+    let mut inventory = NbtList::default();
+    inventory.push(Tag::Compound(pick));
+    let mut saved = NbtCompound::new();
+    saved.set_list("Inventory", inventory);
+    saved.set_int("playerGameType", 0);
+    let path = players.join(format!("{}.dat", id.hyphenated()));
+    let mut f = std::fs::File::create(&path).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    // Alex (creative) puts diamond ore down two blocks east of the spawn.
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
+    let ground = (alex_feet.0.floor() as i32 + 2, 3, alex_feet.2.floor() as i32);
+    let ore = (ground.0, 4, ground.2);
+    let item = ItemStackWire {
+        item_id: 56,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    alex.play(serverbound::CreativeInventoryAction {
+        slot: 36,
+        stack: Some(item.clone()),
+    })
+    .await;
+    alex.play(serverbound::PlayerBlockPlacement {
+        x: ground.0,
+        y: ground.1 as u8,
+        z: ground.2,
+        direction: 1,
+        stack: Some(item),
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    })
+    .await;
+    assert_eq!(block_change_at(&mut alex, ore).await.block_id, 56);
+
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    walk_east(&mut steve, &spawn, 0).await;
+    // Spawns are spread out: Steve steps next to the ore.
+    let feet = (f64::from(ore.0) - 1.5, 4.0, f64::from(ore.2) + 0.5);
+    steve
+        .play(serverbound::PlayerPosition {
+            x: feet.0,
+            y: feet.1,
+            stance: feet.1 + 1.62,
+            z: feet.2,
+            on_ground: true,
+        })
+        .await;
+    let dig = |status| serverbound::PlayerDigging {
+        status,
+        x: ore.0,
+        y: ore.1 as u8,
+        z: ore.2,
+        face: 1,
+    };
+    steve.play(dig(0)).await;
+    steve.play(dig(2)).await;
+    let orb = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SpawnExperienceOrb(o) => Some(*o),
+        _ => None,
+    })
+    .await;
+    assert!((3..=7).contains(&orb.count), "diamond ore gives 3 to 7: {orb:?}");
+    // The orb flies to Steve, who picks it up as he moves.
+    let mut picked = None;
+    for _ in 0..100 {
+        steve
+            .play(serverbound::PlayerPosition {
+                x: feet.0,
+                y: feet.1,
+                stance: feet.1 + 1.62,
+                z: feet.2,
+                on_ground: true,
+            })
+            .await;
+        if let Ok(Some(xp)) = tokio::time::timeout(Duration::from_millis(50), async {
+            loop {
+                match steve.recv_play().await {
+                    PlayClientbound::SetExperience(x) if x.total > 0 => return Some(x),
+                    PlayClientbound::KeepAlive(k) => {
+                        steve.play(serverbound::KeepAlive { key: k.key }).await;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        {
+            picked = Some(xp);
+            break;
+        }
+    }
+    let xp = picked.expect("the orb was picked up");
+    assert_eq!(i32::from(xp.total), i32::from(orb.count));
+    drop(steve);
+    drop(alex);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_piston_extends_on_a_lever() {
     use mc_protocol::types::ItemStackWire;
 

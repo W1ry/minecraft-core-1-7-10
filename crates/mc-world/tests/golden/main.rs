@@ -126,6 +126,9 @@ fn lighting_matches_vanilla() {
     // Block drops: what vanilla spawned (recorded before the op that
     // dropped them) and what the port dropped, compared at the end.
     let mut expected_drops = Vec::new();
+    // Experience orbs: as recorded and as dropped.
+    let mut expected_xp = Vec::new();
+    let mut xp = Vec::new();
     let mut drops = Vec::new();
     // playAuxSFX calls, the same way.
     let mut expected_effects = Vec::new();
@@ -282,6 +285,13 @@ fn lighting_matches_vanilla() {
                 s
             });
             miner_rand = JavaRandom::new(i64::from(a[7]));
+            continue;
+        }
+        if name == "xp" {
+            let bits = |hi: i32, lo: i32| {
+                f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
+            };
+            expected_xp.push(((bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])), a[6]));
             continue;
         }
         if name == "drop" {
@@ -550,6 +560,7 @@ fn lighting_matches_vanilla() {
                         }
                         let schedules = std::mem::take(&mut view.schedules);
                         drops.append(&mut view.drops);
+                        xp.append(&mut view.xp_orbs);
                         effects.append(&mut view.effects);
                         sounds.append(&mut view.sounds);
                         for e in view.block_events.drain(..) {
@@ -587,6 +598,7 @@ fn lighting_matches_vanilla() {
                         let queued = std::mem::take(&mut view.block_events);
                         pending.push(std::mem::take(&mut view.schedules));
                         drops.append(&mut view.drops);
+                        xp.append(&mut view.xp_orbs);
                         effects.append(&mut view.effects);
                         sounds.append(&mut view.sounds);
                         tiles.append(&mut view.tiles_added);
@@ -616,6 +628,7 @@ fn lighting_matches_vanilla() {
                     let schedules = std::mem::take(&mut view.schedules);
                     sounds.append(&mut view.sounds);
                     drops.append(&mut view.drops);
+                    xp.append(&mut view.xp_orbs);
                     effects.append(&mut view.effects);
                     drop(view);
                     apply(&mut ticks, &chunks, &blocks, schedules, now);
@@ -670,6 +683,7 @@ fn lighting_matches_vanilla() {
         }
         let schedules = std::mem::take(&mut light.schedules);
         drops.append(&mut light.drops);
+        xp.append(&mut light.xp_orbs);
         effects.append(&mut light.effects);
         sounds.append(&mut light.sounds);
         for e in light.block_events.drain(..) {
@@ -683,6 +697,8 @@ fn lighting_matches_vanilla() {
     // Every drop spawns with the 10-tick pickup delay of dropBlockAsItem.
     let got: Vec<_> = drops.into_iter().map(|d| (d.pos, d.stack, 10)).collect();
     assert_eq!(got, expected_drops, "block drops");
+    let got: Vec<_> = xp.into_iter().map(|d| (d.pos, d.value)).collect();
+    assert_eq!(got, expected_xp, "experience orbs");
     assert_eq!(effects, expected_effects, "aux effects");
     assert_eq!(falling, expected_falling, "falling blocks");
     let got: Vec<_> = sounds

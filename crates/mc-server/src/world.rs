@@ -28,6 +28,7 @@ use mc_world::edit::{TickRun, WorldSound};
 use mc_world::entity::falling::{self as entity_falling, EntityFallingBlock};
 use mc_world::entity::item::{self as entity_item, EntityItem};
 use mc_world::entity::list::EntityList;
+use mc_world::entity::xp::EntityXpOrb;
 use mc_world::entity::{Entity, WorldEntity};
 use mc_world::random_tick::RandomTicks;
 use mc_world::tick::TickList;
@@ -187,6 +188,9 @@ pub struct World {
     tile_list: mc_world::tile::TileList,
     /// The players' boxes (`getEntitiesWithinAABB` sees players too).
     pub player_boxes: Vec<mc_world::entity::EntityBox>,
+    /// `playerEntities`: each player's entity id and feet (orbs fly to
+    /// them).
+    pub player_positions: Vec<(i32, [f64; 3])>,
     /// `BlockRedstoneTorch.field_150112_b` for this world.
     torch_toggles: Vec<(i32, i32, i32, i64)>,
     /// `playAuxSFXAtEntity` calls of edits, for the server to send.
@@ -233,6 +237,7 @@ struct Recorded {
     schedules: Vec<mc_world::edit::Scheduled>,
     sounds: Vec<WorldSound>,
     drops: Vec<mc_world::edit::BlockDrop>,
+    xp_orbs: Vec<mc_world::edit::XpDrop>,
     effects: Vec<mc_world::edit::AuxEffect>,
     falling: Vec<mc_world::edit::FallingSpawn>,
     block_events: Vec<mc_world::tile::BlockEvent>,
@@ -246,6 +251,7 @@ impl Recorded {
             schedules: std::mem::take(&mut view.schedules),
             sounds: std::mem::take(&mut view.sounds),
             drops: std::mem::take(&mut view.drops),
+            xp_orbs: std::mem::take(&mut view.xp_orbs),
             effects: std::mem::take(&mut view.effects),
             falling: std::mem::take(&mut view.falling),
             block_events: std::mem::take(&mut view.block_events),
@@ -292,6 +298,7 @@ impl World {
             item_rand: JavaRandom::new_unseeded(),
             torch_toggles: Vec::new(),
             player_boxes: Vec::new(),
+            player_positions: Vec::new(),
             block_events: mc_world::tile::BlockEventQueue::default(),
             sent_block_events: Vec::new(),
             tile_list: Vec::new(),
@@ -365,6 +372,7 @@ impl World {
             view.difficulty = difficulty;
             view.total_time = total_time;
             view.entity_boxes = boxes;
+            view.players.clone_from(&self.player_positions);
             self.entities.update(&mut view, &self.items);
             // Then the tile entities.
             view.tick_tiles(&mut self.entities, &self.items, &mut self.tile_list);
@@ -412,6 +420,9 @@ impl World {
                     &nbt,
                     &self.items,
                 )));
+            } else if id == mc_world::entity::xp::SAVE_ID {
+                let base = self.new_entity_base();
+                loaded.push(WorldEntity::XpOrb(EntityXpOrb::from_nbt(base, &nbt)));
             } else if id == entity_falling::SAVE_ID {
                 let base = self.new_entity_base();
                 let e = EntityFallingBlock::from_nbt(base, &nbt, &self.blocks);
@@ -550,6 +561,7 @@ impl World {
             schedules,
             sounds,
             drops,
+            xp_orbs,
             effects,
             falling,
             block_events,
@@ -575,6 +587,18 @@ impl World {
             let mut item = self.new_item(d.pos.0, d.pos.1, d.pos.2, d.stack);
             item.pickup_delay = 10;
             self.spawn_item(item);
+        }
+        for o in xp_orbs {
+            let base = self.new_entity_base();
+            let (x, y, z) = o.pos;
+            let orb = EntityXpOrb::new(base, x, y, z, o.value, &mut self.math_random);
+            let view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            );
+            self.entities.spawn(&view, WorldEntity::XpOrb(orb));
         }
         for (x, y, z) in marks {
             self.mark_block_for_update(x, y, z);

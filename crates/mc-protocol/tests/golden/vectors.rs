@@ -169,6 +169,7 @@ pub const PACKETS: &[PacketCase] = &[
     PacketCase { name: "s0d_collect", state: 0, clientbound: true, id: 13, body: "0000004dfffffffd" },
     PacketCase { name: "s0e_spawn_object", state: 0, clientbound: true, id: 14, body: "2a02fffffe75000008d000007d1fdf570000000103db862079e0" },
     PacketCase { name: "s0e_spawn_object_no_data", state: 0, clientbound: true, id: 14, body: "2a3cfffffe75000008d000007d1fdf5700000000" },
+    PacketCase { name: "s11_spawn_xp_orb", state: 0, clientbound: true, id: 17, body: "2afffffe75000008d000007d1f04d5" },
     PacketCase { name: "s12_velocity", state: 0, clientbound: true, id: 18, body: "0000002afe6879e00000" },
     PacketCase { name: "s13_destroy", state: 0, clientbound: true, id: 19, body: "0300000003fffffff9000f4240" },
     PacketCase { name: "s14_entity", state: 0, clientbound: true, id: 20, body: "0000002a" },

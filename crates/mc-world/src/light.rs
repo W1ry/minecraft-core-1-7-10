@@ -136,6 +136,10 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub block_events: Vec<crate::tile::BlockEvent>,
     /// The entities' boxes as `getEntitiesWithinAABB` sees them now.
     pub entity_boxes: Vec<crate::entity::EntityBox>,
+    /// `playerEntities`: each player's entity id and feet.
+    pub players: Vec<(i32, [f64; 3])>,
+    /// Experience orbs edits spawned (`dropXpOnBlockBreak`).
+    pub xp_orbs: Vec<crate::edit::XpDrop>,
     /// `pendingTickListEntriesThisTick`: the scheduled updates of this tick
     /// not run yet, as (x, y, z, tick class of the block).
     pub pending_this_tick: Vec<(i32, i32, i32, u16)>,
@@ -189,6 +193,8 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             tiles_added: Vec::new(),
             block_events: Vec::new(),
             entity_boxes: Vec::new(),
+            players: Vec::new(),
+            xp_orbs: Vec::new(),
             pending_this_tick: Vec::new(),
             torch_toggles: None,
             own_torch_toggles: Vec::new(),

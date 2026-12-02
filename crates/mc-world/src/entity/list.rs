@@ -280,6 +280,7 @@ impl EntityList {
             match &mut e {
                 WorldEntity::Item(item) => item.move_by(w, d),
                 WorldEntity::FallingBlock(f) => f.move_by(w, d),
+                WorldEntity::XpOrb(o) => o.move_by(w, d),
             }
             if let Some(b) = w.entity_boxes.iter_mut().find(|b| b.id == id) {
                 b.bb = e.base().bb;
@@ -357,6 +358,7 @@ impl EntityList {
                     e.update_after_merge(w);
                 }
                 WorldEntity::FallingBlock(e) => e.update(w, items),
+                WorldEntity::XpOrb(e) => e.update(w),
             }
         }
         let e = entity.base_mut();

@@ -381,6 +381,9 @@ public class McProtocolGolden {
         ei.rotationPitch = -45.6F;
         packet("s0e_spawn_object", P, true, new S0EPacketSpawnObject(ei, 2, 1));
         packet("s0e_spawn_object_no_data", P, true, new S0EPacketSpawnObject(ei, 60, 0));
+        net.minecraft.entity.item.EntityXPOrb orb = new net.minecraft.entity.item.EntityXPOrb(null, -12.34, 70.5, 1000.99, 1237);
+        orb.setEntityId(42);
+        packet("s11_spawn_xp_orb", P, true, new S11PacketSpawnExperienceOrb(orb));
         packet("s12_velocity", P, true, new S12PacketEntityVelocity(42, -0.051, 9.0, -1.0E-5));
         packet("s13_destroy", P, true, new S13PacketDestroyEntities(3, -7, 1000000));
         packet("s14_entity", P, true, new S14PacketEntity(42));

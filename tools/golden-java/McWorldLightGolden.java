@@ -244,6 +244,13 @@ public class McWorldLightGolden {
                     Block.getIdFromBlock(f.getBlock()), f.metadata);
                 return super.spawnEntityInWorld(e);
             }
+            if (e instanceof net.minecraft.entity.item.EntityXPOrb) {
+                long x = Double.doubleToRawLongBits(e.posX), y = Double.doubleToRawLongBits(e.posY),
+                    z = Double.doubleToRawLongBits(e.posZ);
+                op("xp", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z,
+                    ((net.minecraft.entity.item.EntityXPOrb) e).getXpValue());
+                return true;
+            }
             if (realItems) return super.spawnEntityInWorld(e);
             if (e instanceof net.minecraft.entity.item.EntityItem) {
                 net.minecraft.entity.item.EntityItem item = (net.minecraft.entity.item.EntityItem) e;
@@ -1822,6 +1829,26 @@ public class McWorldLightGolden {
             playerHarvest(x, 50, 11);
             playerHarvest(x, 50, 13);
         }
+        snapshot();
+        // Ores: their drops and experience orbs, with fortune, silk touch
+        // and a pickaxe too weak for diamonds.
+        fill(1, 50, 1, 14, 53, 14, 0, 0);
+        int[] ores = {16, 56, 21, 129, 153, 15, 14};
+        for (int i = 0; i < ores.length; i++) {
+            fill(2 + 2 * i, 50, 2, 2 + 2 * i, 50, 2, ores[i], 0);
+            fill(2 + 2 * i, 50, 4, 2 + 2 * i, 50, 4, ores[i], 0);
+            fill(2 + 2 * i, 50, 6, 2 + 2 * i, 50, 6, ores[i], 0);
+        }
+        hold(278, 0, 0, 0, 0, 0, 0, 0);
+        for (int i = 0; i < ores.length; i++) playerHarvest(2 + 2 * i, 50, 2);
+        hold(278, 0, 35, 3, 0, 0, 0, 0);
+        for (int i = 0; i < ores.length; i++) playerHarvest(2 + 2 * i, 50, 4);
+        hold(278, 0, 33, 1, 0, 0, 0, 0);
+        playerHarvest(2, 50, 6);
+        playerHarvest(4, 50, 6);
+        hold(270, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(6, 50, 6);
+        playerHarvest(8, 50, 6);
         snapshot();
         // Ice by hand on its own: water is left on the stone below.
         fill(1, 50, 1, 14, 53, 14, 0, 0);
