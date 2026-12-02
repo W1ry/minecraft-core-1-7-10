@@ -744,6 +744,14 @@ fn expected_clientbound(name: &str) -> Clientbound {
             }
             .into(),
         ),
+        "s31_window_property" => play(
+            s::WindowProperty {
+                window_id: 2,
+                property: 1,
+                value: 1600,
+            }
+            .into(),
+        ),
         "s1f_experience" => play(
             s::SetExperience {
                 bar: 0.5,

@@ -21,11 +21,13 @@ import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.ContainerFurnace;
 import net.minecraft.inventory.ContainerPlayer;
 import net.minecraft.inventory.ContainerWorkbench;
 import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.InventoryCrafting;
 import net.minecraft.inventory.InventoryLargeChest;
+import net.minecraft.tileentity.TileEntityFurnace;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -552,6 +554,48 @@ public class McCraftingGolden {
         // Mode 2 hotbar swap on lower chest slot 1 (iron) with empty hotbar 2
         emitClickStep(cc2, p6, 1, 2, 2);
         line("];");
+        line("");
+
+        // Sequence 7: ContainerFurnace (3 furnace slots + 36 player slots = 39 slots)
+        TestPlayer p7 = new TestPlayer(world, "FurnaceTest");
+        TileEntityFurnace teFurnace = new TileEntityFurnace();
+        teFurnace.setWorldObj(world);
+        teFurnace.setInventorySlotContents(2, st(Items.gold_ingot, 3, 0));
+        p7.inventory.setInventorySlotContents(0, st(Blocks.iron_ore, 8, 0));   // window slot 30 (smeltable)
+        p7.inventory.setInventorySlotContents(1, st(Items.coal, 4, 0));       // window slot 31 (fuel)
+        p7.inventory.setInventorySlotContents(9, st(Blocks.cobblestone, 12, 0)); // window slot 3 (smeltable in main)
+        p7.inventory.setInventorySlotContents(10, st(Items.stick, 6, 0));     // window slot 4 (fuel in main)
+        p7.inventory.setInventorySlotContents(11, st(Items.apple, 5, 0));     // window slot 5 (neither -> moves to hotbar)
+        ContainerFurnace cf = new ContainerFurnace(p7.inventory, teFurnace);
+        line("pub const FURNACE_CLICKS: &[ClickStep] = &[");
+        // Shift-click smeltable iron_ore (30) -> slot 0
+        emitClickStep(cf, p7, 30, 0, 1);
+        // Shift-click fuel coal (31) -> slot 1
+        emitClickStep(cf, p7, 31, 0, 1);
+        // Shift-click non-smeltable/non-fuel apple from main (5) -> hotbar (30..39)
+        emitClickStep(cf, p7, 5, 0, 1);
+        // Shift-click output gold_ingot (2) -> hotbar end (38, reverse!)
+        emitClickStep(cf, p7, 2, 0, 1);
+        // Shift-click input (0) back to player inventory
+        emitClickStep(cf, p7, 0, 0, 1);
+        // Shift-click fuel (1) back to player inventory
+        emitClickStep(cf, p7, 1, 0, 1);
+        // Pick up stick (4) and try to place into output slot 2 (rejected by SlotFurnace.isItemValid)
+        emitClickStep(cf, p7, 4, 0, 0);
+        emitClickStep(cf, p7, 2, 0, 0);
+        // Mode 2 hotbar swap on slot 1 with hotbar 0 (iron_ore)
+        emitClickStep(cf, p7, 1, 0, 2);
+        // Close with stick still on cursor
+        line("];");
+        line("");
+        p7.dropped.clear();
+        cf.onContainerClosed(p7);
+        line("pub const FURNACE_CLOSE_DROPS: &[RawStack] = &[");
+        for (ItemStack s : p7.dropped) {
+            line("    " + fmtStack(s) + ",");
+        }
+        line("];");
+        line("");
 
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
             w.write(out.toString());

@@ -189,6 +189,7 @@ pub const PACKETS: &[PacketCase] = &[
     PacketCase { name: "s2f_set_slot_empty", state: 0, clientbound: true, id: 47, body: "ffffffffff" },
     PacketCase { name: "s2f_set_slot", state: 0, clientbound: true, id: 47, body: "0000240001400000ffff" },
     PacketCase { name: "s30_window_items", state: 0, clientbound: true, id: 48, body: "000005ffff011401000cffffffff002303000effff0104fe0000ffff" },
+    PacketCase { name: "s31_window_property", state: 0, clientbound: true, id: 49, body: "0200010640" },
     PacketCase { name: "s38_player_list", state: 0, clientbound: true, id: 56, body: "054e6f74636801002a" },
     PacketCase { name: "s39_abilities", state: 0, clientbound: true, id: 57, body: "0d3d4ccccd3dcccccd" },
     PacketCase { name: "s3f_payload", state: 0, clientbound: true, id: 63, body: "084d437c4272616e64000776616e696c6c61" },

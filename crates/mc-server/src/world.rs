@@ -198,6 +198,8 @@ pub struct World {
     pub player_boxes: Vec<mc_world::entity::EntityBox>,
     /// Players' open chest containers, updated before each tick.
     pub open_chests: Vec<mc_world::tile::OpenChestViewer>,
+    /// Furnace smelting recipes and fuel burn times.
+    pub furnace_recipes: mc_world::crafting::FurnaceRecipes,
     /// `playerEntities`: each player's entity id and feet (orbs fly to
     /// them).
     pub player_positions: Vec<(i32, [f64; 3])>,
@@ -209,6 +211,8 @@ pub struct World {
     open_workbench: Option<(i32, i32, i32)>,
     /// Chest GUI requested by `BlockChest.onBlockActivated`: `(upper, lower)`.
     open_chest: Option<mc_world::tile::ChestCoords>,
+    /// Furnace GUI requested by `BlockFurnace.onBlockActivated`.
+    open_furnace: Option<(i32, i32, i32)>,
     /// World spawn point (`SpawnX/Y/Z`).
     pub spawn: (i32, i32, i32),
 }
@@ -258,6 +262,7 @@ struct Recorded {
     tiles_added: mc_world::tile::TileList,
     open_workbench: Option<(i32, i32, i32)>,
     open_chest: Option<mc_world::tile::ChestCoords>,
+    open_furnace: Option<(i32, i32, i32)>,
 }
 
 impl Recorded {
@@ -274,6 +279,7 @@ impl Recorded {
             tiles_added: std::mem::take(&mut view.tiles_added),
             open_workbench: view.open_workbench.take(),
             open_chest: view.open_chest.take(),
+            open_furnace: view.open_furnace.take(),
         }
     }
 }
@@ -321,6 +327,7 @@ impl World {
             torch_toggles: Vec::new(),
             player_boxes: Vec::new(),
             open_chests: Vec::new(),
+            furnace_recipes: mc_world::crafting::FurnaceRecipes::vanilla(),
             player_positions: Vec::new(),
             block_events: mc_world::tile::BlockEventQueue::default(),
             sent_block_events: Vec::new(),
@@ -328,6 +335,7 @@ impl World {
             effects: Vec::new(),
             open_workbench: None,
             open_chest: None,
+            open_furnace: None,
             spawn: (0, 4, 0),
         }
     }
@@ -346,6 +354,51 @@ impl World {
     /// Consumes a chest open request recorded by `BlockChest.onBlockActivated`.
     pub fn take_open_chest(&mut self) -> Option<mc_world::tile::ChestCoords> {
         self.open_chest.take()
+    }
+
+    /// Consumes a furnace open request recorded by `BlockFurnace.onBlockActivated`.
+    pub fn take_open_furnace(&mut self) -> Option<(i32, i32, i32)> {
+        self.open_furnace.take()
+    }
+
+    /// Whether a furnace tile entity exists at `(x, y, z)`.
+    #[must_use]
+    pub fn furnace_exists(&self, (x, y, z): (i32, i32, i32)) -> bool {
+        if !(0..256).contains(&y) {
+            return false;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        self.columns
+            .get(&(x >> 4, z >> 4))
+            .is_some_and(|c| c.chunk.furnaces.contains_key(&key))
+    }
+
+    /// Read-only access to the furnace tile entity at `(x, y, z)`.
+    #[must_use]
+    pub fn furnace_tile(&self, (x, y, z): (i32, i32, i32)) -> Option<&mc_world::tile::FurnaceTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        self.columns
+            .get(&(x >> 4, z >> 4))?
+            .chunk
+            .furnaces
+            .get(&key)
+    }
+
+    /// Mutable access to the furnace tile entity at `(x, y, z)`.
+    pub fn furnace_tile_mut(
+        &mut self,
+        (x, y, z): (i32, i32, i32),
+    ) -> Option<&mut mc_world::tile::FurnaceTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        let col = self.columns.get_mut(&(x >> 4, z >> 4))?;
+        col.chunk.modified = true;
+        col.chunk.furnaces.get_mut(&key)
     }
 
     /// Whether a chest tile entity exists at `(x, y, z)`.
@@ -573,6 +626,7 @@ impl World {
             view.tick_tiles(
                 &mut self.entities,
                 &self.items,
+                &self.furnace_recipes,
                 &mut self.tile_list,
                 &self.open_chests,
             );
@@ -791,12 +845,16 @@ impl World {
             tiles_added,
             open_workbench,
             open_chest,
+            open_furnace,
         } = recorded;
         if open_workbench.is_some() {
             self.open_workbench = open_workbench;
         }
         if open_chest.is_some() {
             self.open_chest = open_chest;
+        }
+        if open_furnace.is_some() {
+            self.open_furnace = open_furnace;
         }
         for e in block_events {
             self.block_events.add(e);
@@ -1158,6 +1216,21 @@ impl World {
                     .collect();
                 chest_keys.sort_unstable();
                 for (k, serial) in chest_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
+                let mut furnace_keys: Vec<_> = column
+                    .chunk
+                    .furnaces
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                furnace_keys.sort_unstable();
+                for (k, serial) in furnace_keys {
                     let (x, y, z) = (
                         cx * 16 + i32::from(k & 15),
                         i32::from(k >> 8),

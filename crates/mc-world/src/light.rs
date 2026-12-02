@@ -138,6 +138,11 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub open_workbench: Option<(i32, i32, i32)>,
     /// Chest GUI requested by `BlockChest.onBlockActivated`: `(upper, lower)`.
     pub open_chest: Option<crate::tile::ChestCoords>,
+    /// Furnace GUI requested by `BlockFurnace.onBlockActivated`.
+    pub open_furnace: Option<(i32, i32, i32)>,
+    /// `BlockFurnace.field_149934_M`: skips dropping contents while switching
+    /// between `furnace` and `lit_furnace`.
+    pub keep_furnace_inventory: bool,
     /// The entities' boxes as `getEntitiesWithinAABB` sees them now.
     pub entity_boxes: Vec<crate::entity::EntityBox>,
     /// `playerEntities`: each player's entity id and feet.
@@ -198,6 +203,8 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             block_events: Vec::new(),
             open_workbench: None,
             open_chest: None,
+            open_furnace: None,
+            keep_furnace_inventory: false,
             entity_boxes: Vec::new(),
             players: Vec::new(),
             xp_orbs: Vec::new(),

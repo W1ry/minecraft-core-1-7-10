@@ -434,6 +434,26 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn remove_chest_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::ChestTile> {
         Lighting::remove_chest_tile(self, x, y, z)
     }
+    fn furnace_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::FurnaceTile> {
+        self.furnace_tile_at(x, y, z)
+    }
+    fn furnace_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::tile::FurnaceTile> {
+        Lighting::furnace_tile_mut(self, x, y, z)
+    }
+    fn set_furnace_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::FurnaceTile) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        let serial = tile.serial;
+        self.store_furnace_tile(x, y, z, tile);
+        self.tiles_added.push(((x, y, z), serial));
+    }
+    fn remove_furnace_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::FurnaceTile> {
+        Lighting::remove_furnace_tile(self, x, y, z)
+    }
+    fn keep_furnace_inventory(&self) -> bool {
+        self.keep_furnace_inventory
+    }
     fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32) {
         self.block_events.push(crate::tile::BlockEvent {
             pos: (x, y, z),
@@ -447,6 +467,9 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn open_chest(&mut self, upper: (i32, i32, i32), lower: Option<(i32, i32, i32)>) {
         self.open_chest = Some((upper, lower));
+    }
+    fn open_furnace(&mut self, x: i32, y: i32, z: i32) {
+        self.open_furnace = Some((x, y, z));
     }
     fn entities_touching(&self, bb: &AxisAlignedBB, living: bool) -> usize {
         self.entity_boxes

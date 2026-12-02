@@ -405,6 +405,10 @@ impl Server {
                     let lower_ok = ch.lower.is_some_and(|l| self.world.chest_exists(l));
                     ch.can_interact_with(upper_ok, lower_ok, player.pos)
                 }
+                Some(crate::inventory::OpenKind::Furnace(fu)) => {
+                    let exists = self.world.furnace_exists(fu.pos);
+                    fu.can_interact_with(exists, player.pos)
+                }
                 None => true,
             };
             if !can_interact {

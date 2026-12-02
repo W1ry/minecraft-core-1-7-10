@@ -725,6 +725,35 @@ impl PacketBody for WindowItems {
     }
 }
 
+/// `S31PacketWindowProperty`: updates a progress bar / numeric property of a
+/// window (for example, furnace cook/burn time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowProperty {
+    /// Window id (`writeByte`, read back unsigned).
+    pub window_id: u8,
+    /// Property id (`short`, e.g. `0` cook time, `1` burn time, `2` item burn time).
+    pub property: i16,
+    /// Property value (`short`).
+    pub value: i16,
+}
+
+impl PacketBody for WindowProperty {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            window_id: r.read_u8()?,
+            property: r.read_i16()?,
+            value: r.read_i16()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_u8(self.window_id);
+        w.put_i16(self.property);
+        w.put_i16(self.value);
+        Ok(())
+    }
+}
+
 /// `S32PacketConfirmTransaction`: server ack/reject for `C0EPacketClickWindow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfirmTransaction {

@@ -16,6 +16,7 @@ import java.util.*;
 
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockChest;
+import net.minecraft.block.BlockFurnace;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EnumCreatureType;
 import net.minecraft.entity.player.EntityPlayer;
@@ -24,6 +25,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.tileentity.TileEntityFurnace;
 import net.minecraft.util.ChunkCoordinates;
 import net.minecraft.util.IChatComponent;
 import net.minecraft.init.Bootstrap;
@@ -47,6 +49,7 @@ public class McWorldLightGolden {
     static final StringBuilder snaps = new StringBuilder();
     static int snapshotCount = 0;
     static String chestNbtHex = "";
+    static String furnaceNbtHex = "";
 
     static class Provider implements IChunkProvider {
         final World world;
@@ -663,6 +666,20 @@ public class McWorldLightGolden {
     static void chestClose(int x, int y, int z) {
         op("chest_close", x, y, z);
         ((TileEntityChest) world.getTileEntity(x, y, z)).closeChest();
+    }
+
+    static void seedFurnace(int s) throws Exception {
+        seed(s);
+        Field f = BlockFurnace.class.getDeclaredField("field_149933_a");
+        f.setAccessible(true);
+        ((Random) f.get(Block.getBlockById(61))).setSeed(s);
+        ((Random) f.get(Block.getBlockById(62))).setSeed(s);
+    }
+
+    static void furnacePut(int x, int y, int z, int slot, int item, int count, int dmg) {
+        op("furnace_put", x, y, z, slot, item, count, dmg);
+        TileEntityFurnace te = (TileEntityFurnace) world.getTileEntity(x, y, z);
+        te.setInventorySlotContents(slot, new ItemStack(Item.getItemById(item), count, dmg));
     }
 
     static void ticks(int n) {
@@ -2134,6 +2151,75 @@ public class McWorldLightGolden {
         for (byte b : nbtBytes.toByteArray()) hex.append(String.format("%02x", b & 0xff));
         chestNbtHex = hex.toString();
 
+        // Furnaces: placement facings, default facing next to walls, smelting ores & food,
+        // fuel running out, lava bucket leaving empty bucket, lit/unlit switching, breaking.
+        fill(1, 61, 1, 14, 65, 14, 0, 0);
+        fill(1, 60, 1, 14, 60, 14, 1, 0);
+        use(61, 0, 2, 60, 2, 1, 8, 16, 8, 0.0f);
+        use(61, 0, 4, 60, 2, 1, 8, 16, 8, 90.0f);
+        use(61, 0, 6, 60, 2, 1, 8, 16, 8, 180.0f);
+        use(61, 0, 8, 60, 2, 1, 8, 16, 8, 270.0f);
+        // Default facing (func_149930_e) next to a stone wall and in open space
+        fill(11, 61, 2, 11, 61, 2, 1, 0);
+        setBlock(11, 61, 3, 61, 0);
+        setBlock(13, 61, 3, 61, 0);
+        snapshot();
+
+        // Smelt 2 iron_ore with 1 plank (300 ticks burn): lights on tick 1, smelts 1 at tick 200,
+        // runs out of fuel at tick 300 and switches back to unlit furnace.
+        seed(777777L);
+        furnacePut(2, 61, 2, 0, 15, 2, 0);
+        furnacePut(2, 61, 2, 1, 5, 1, 0);
+        ticks(1);
+        snapshot();
+        ticks(199);
+        snapshot();
+        ticks(101);
+        snapshot();
+
+        // Smelt 1 porkchop (319) with 1 lava_bucket (327 -> leaves empty bucket 325 in slot 1)
+        furnacePut(4, 61, 2, 0, 319, 1, 0);
+        furnacePut(4, 61, 2, 1, 327, 1, 0);
+        ticks(1);
+        snapshot();
+        ticks(199);
+        snapshot();
+
+        // Smelt 1 iron_ore at (6,61,2) for 199 ticks (not smelted yet at tick 199)
+        furnacePut(6, 61, 2, 0, 15, 1, 0);
+        furnacePut(6, 61, 2, 1, 5, 1, 0);
+        ticks(199);
+        seedFurnace(222222);
+        harvest(6, 61, 2);
+
+        // Break both furnaces with contents, then harvest an empty lit_furnace with a pickaxe (drops 61)
+        seedFurnace(1234567);
+        harvest(2, 61, 2);
+        seedFurnace(7654321);
+        harvest(4, 61, 2);
+        setBlock(10, 61, 3, 62, 0);
+        seed(7654321);
+        hold(257, 0, 0, 0, 0, 0, 0, 7654321);
+        playerHarvest(10, 61, 3);
+        snapshot();
+
+        // Vanilla-written TileEntityFurnace NBT round-trip vector
+        TileEntityFurnace nbtFurnace = new TileEntityFurnace();
+        nbtFurnace.xCoord = 5; nbtFurnace.yCoord = 65; nbtFurnace.zCoord = -3;
+        nbtFurnace.setCustomInventoryName("Forge");
+        nbtFurnace.furnaceBurnTime = 1200;
+        nbtFurnace.furnaceCookTime = 75;
+        nbtFurnace.setInventorySlotContents(0, new ItemStack(Item.getItemById(15), 12, 0));
+        nbtFurnace.setInventorySlotContents(1, new ItemStack(Item.getItemById(263), 4, 0));
+        nbtFurnace.setInventorySlotContents(2, new ItemStack(Item.getItemById(265), 3, 0));
+        NBTTagCompound ftag = new NBTTagCompound();
+        nbtFurnace.writeToNBT(ftag);
+        ByteArrayOutputStream fnbtBytes = new ByteArrayOutputStream();
+        CompressedStreamTools.write(ftag, new DataOutputStream(fnbtBytes));
+        StringBuilder fhex = new StringBuilder();
+        for (byte b : fnbtBytes.toByteArray()) fhex.append(String.format("%02x", b & 0xff));
+        furnaceNbtHex = fhex.toString();
+
         StringBuilder out = new StringBuilder();
         out.append("// Generated by tools/golden-java/McWorldLightGolden.java from the vanilla 1.7.10\n");
         out.append("// World/Chunk lighting code. Do not edit.\n\n");
@@ -2143,6 +2229,8 @@ public class McWorldLightGolden {
         out.append("pub const SNAPSHOTS: &[[u64; 25]] = &[\n").append(snaps).append("];\n\n");
         out.append("/// Vanilla-written `TileEntityChest` NBT (uncompressed).\n");
         out.append("pub const CHEST_NBT_HEX: &str = \"").append(chestNbtHex).append("\";\n");
+        out.append("/// Vanilla-written `TileEntityFurnace` NBT (uncompressed).\n");
+        out.append("pub const FURNACE_NBT_HEX: &str = \"").append(furnaceNbtHex).append("\";\n");
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
         System.out.println("wrote " + args[0] + " (" + snapshotCount + " snapshots)");
     }

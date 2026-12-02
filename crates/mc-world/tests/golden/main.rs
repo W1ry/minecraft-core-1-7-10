@@ -726,7 +726,8 @@ fn lighting_matches_vanilla() {
                     view.total_time = now;
                     entities.update(&mut view, &items);
                     view.entity_boxes = entities.boxes();
-                    view.tick_tiles(&mut entities, &items, &mut tiles, &[]);
+                    let furnace_recipes = mc_world::crafting::FurnaceRecipes::vanilla();
+                    view.tick_tiles(&mut entities, &items, &furnace_recipes, &mut tiles, &[]);
                     for e in view.block_events.drain(..) {
                         block_events.add(e);
                     }
@@ -777,6 +778,10 @@ fn lighting_matches_vanilla() {
             }
             "chest_close" => {
                 light.close_chest_tile(a[0], a[1], a[2]);
+            }
+            "furnace_put" => {
+                let tile = light.furnace_tile_mut(a[0], a[1], a[2]).expect("furnace tile");
+                tile.contents[a[3] as usize] = Some(ItemStack::new(a[4] as u16, a[5], a[6]));
             }
             "snapshot" => {
                 let expected = &vectors::SNAPSHOTS[a[0] as usize];
@@ -893,6 +898,32 @@ fn chest_nbt_round_trip_matches_vanilla() {
     assert_eq!(tile.contents[0], Some(ItemStack::new(4, 64, 0)));
     assert_eq!(tile.contents[13], Some(ItemStack::new(264, 3, 0)));
     assert_eq!(tile.contents[26], Some(ItemStack::new(267, 1, 15)));
+    let round_tripped = tile.to_nbt(x, y, z);
+    assert_eq!(round_tripped, vanilla_tag);
+}
+
+#[test]
+fn furnace_nbt_round_trip_matches_vanilla() {
+    let blocks = BlockRegistry::vanilla();
+    let items = ItemRegistry::vanilla();
+    let recipes = mc_world::crafting::FurnaceRecipes::vanilla();
+    let hex = vectors::FURNACE_NBT_HEX;
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let vanilla_tag = mc_core::nbt::read(bytes.as_slice()).unwrap();
+    let ((x, y, z), tile) =
+        mc_world::tile::FurnaceTile::from_nbt(&vanilla_tag, &items, &blocks, &recipes)
+            .expect("furnace nbt");
+    assert_eq!((x, y, z), (5, 65, -3));
+    assert_eq!(tile.custom_name.as_deref(), Some("Forge"));
+    assert_eq!(tile.burn_time, 1200);
+    assert_eq!(tile.cook_time, 75);
+    assert_eq!(tile.current_item_burn_time, 1600);
+    assert_eq!(tile.contents[0], Some(ItemStack::new(15, 12, 0)));
+    assert_eq!(tile.contents[1], Some(ItemStack::new(263, 4, 0)));
+    assert_eq!(tile.contents[2], Some(ItemStack::new(265, 3, 0)));
     let round_tripped = tile.to_nbt(x, y, z);
     assert_eq!(round_tripped, vanilla_tag);
 }

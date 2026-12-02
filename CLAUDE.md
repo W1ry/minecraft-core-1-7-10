@@ -82,6 +82,7 @@ Done:
 - Crafting and player inventory window (window 0): `CraftingManager` (all 317 vanilla recipes, 2-item repair, and the five special `IRecipe` classes), `ContainerPlayer` 2x2 crafting grid/result (`SlotCrafting` container-item return, armour slot validation, `slotClick` modes 0..=6, `onContainerClosed` dropping grid + cursor), and `C0E`/`C0D`/`C0F` (`S32` confirm/reject + `S30`/`S2F` resync).
 - Workbench and opened container windows: `ContainerWorkbench` (3x3 crafting grid + result, `transferStackInSlot`, `canInteractWith`, `onContainerClosed`), `BlockWorkbench.onBlockActivated`, `S2D OpenWindow` / `S2E CloseWindow`, `currentWindowId` (1..100), and generalized `openContainer` routing for `C0E`/`C0D`/`C0F`, `detectAndSendChanges`, and `closeScreen` when the table is broken or out of range.
 - Chests and trapped chests: `TileEntityChest` (27 slots, `Items` + `CustomName` NBT, chunk load/save, `numPlayersUsing`, `S24` lid events, `random.chestopen`/`random.chestclosed`, 200-tick `ticksSinceSync` resync), `BlockChest` (normal & trapped: facings, double-chest joining, 3rd-chest refusal, `breakBlock` random stack splits & Gaussian motion, `onBlockActivated` opaque-above check, trapped-chest weak/strong power), and `ContainerChest` (27/54 slots, `S2D` type 0, `transferStackInSlot`, `canInteractWith`, `onContainerClosed`).
+- Furnaces: `FurnaceRecipes` (22 vanilla smelting recipes + XP, 35 fuel burn times, mod-extensible), `TileEntityFurnace` (3 slots, `BurnTime`/`CookTime` NBT, 200-tick smelting, `lava_bucket` empty bucket return, `furnace`/`lit_furnace` switching), `BlockFurnace` (facings, `S2D` type 2, `breakBlock` drops, `getItemDropped` always unlit), `ContainerFurnace` + `SlotFurnace` (shift-click routing, fractional XP orbs, `S31` progress bars).
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
@@ -172,7 +173,7 @@ Run the full pass **once**, before the final commit:
   - placing and breaking blocks with two players;
   - players seeing each other: spawn, sneak metadata, movement, arm swing, leave;
   - item entities: Q drop seen by another player, pickup, and a dropped stack surviving a restart;
-  - a torch dropping when its block is broken, a door placed and opened, sand falling, a fire lit with flint and steel, water poured and taken with buckets, a lever placed and flipped, powered dust beside it, a pressure plate pressed by walking onto it, a piston flipped by a lever, grass dug by hand in survival, diamond ore mined for experience, a chest placed, opened (`S2D`), stored into, closed with `S24` lid events seen by another player, and persisted across restart.
+  - a torch dropping when its block is broken, a door placed and opened, sand falling, a fire lit with flint and steel, water poured and taken with buckets, a lever placed and flipped, powered dust beside it, a pressure plate pressed by walking onto it, a piston flipped by a lever, grass dug by hand in survival, diamond ore mined for experience, a chest placed, opened (`S2D`), stored into, closed with `S24` lid events seen by another player, and persisted across restart, and a furnace smelting iron ore with coal (`S31` progress, XP, and resuming mid-smelt across restart).
 - **`mc-network/tests/connection.rs`**: transport, encryption, status.
 - **`mc-server/tests/crate_dag.rs`**: fails on any forbidden crate dependency (dev-dependencies included).
 - `cargo clippy --workspace --all-targets -- -D warnings` as part of the Definition of Done (§5). There is no CI; run both locally.
@@ -211,6 +212,7 @@ Expected to work:
 28. In survival, the 2x2 inventory crafting grid crafts planks, sticks, torches, workbenches, repaired tools, dyed leather armour, and shapeless recipes (single-click, shift-click until ingredients run out, number-key swap, Q/ctrl-Q drop, drag-paint, double-click collect), armour slots accept only matching armour/pumpkins/skulls, and closing the inventory drops anything left in the 2x2 grid or on the cursor.
 29. Right-clicking a crafting table opens the 3x3 crafting GUI (`S2D`), crafts 3x3 shaped/mirrored/shapeless recipes, drops left-over grid/cursor items on close, and closes automatically (`S2E`) if the table is broken or you walk more than 8 blocks away.
 30. Placing chests faces the player, joins adjacent chests into a double chest, and refuses a third chest in a row; right-clicking opens the 27- or 54-slot chest GUI (`S2D`) unless blocked by a solid block above, plays open/close sounds and `S24` lid animations for other players, persists contents across restarts, drops contents when broken, and trapped chests power adjacent redstone while open.
+31. Placing furnaces faces the player; right-clicking opens the furnace GUI (`S2D` type 2), shift-click routes smeltable items and fuels into slots 0/1, smelting lights the block (`lit_furnace`, light 13), updates `S31` burn/cook progress, leaves an empty bucket when burning lava buckets, awards experience when taking smelted items, drops contents when broken, and resumes mid-smelt across restarts.
 
 Expected limitations (not bugs at the current stage):
 - Cocoa beans pop back after placing.
@@ -219,6 +221,5 @@ Expected limitations (not bugs at the current stage):
 - Saplings do not grow (tree generation) and cocoa does not grow: their random ticks are not ported yet. Fire that would light TNT or a nether portal waits (neither is ported). Bone meal does nothing.
 - Fire, lava, drowning, suffocation and cactus damage, and PvP damage/knockback between players are not ported yet.
 - In survival, redstone ore and other blocks whose drops are not ported yet cannot be broken: they come back.
-- Right-clicking furnaces does nothing.
 
 When the user reports a problem, ask for what they did, what they saw, and the server window output (`ERROR`/`WARN` lines, or everything after a crash).

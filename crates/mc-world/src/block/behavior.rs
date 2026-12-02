@@ -92,6 +92,30 @@ pub trait BlockWorld {
     fn set_chest_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::ChestTile);
     /// `removeTileEntity` of a chest tile entity.
     fn remove_chest_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::ChestTile>;
+    /// The `TileEntityFurnace` at a position.
+    fn furnace_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::FurnaceTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// Mutable access to the `TileEntityFurnace` at a position.
+    fn furnace_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::tile::FurnaceTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of a furnace tile entity (it starts ticking).
+    fn set_furnace_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::FurnaceTile) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of a furnace tile entity.
+    fn remove_furnace_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::FurnaceTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `BlockFurnace.field_149934_M`: whether `breakBlock` should keep the
+    /// furnace's contents (true during `updateFurnaceBlockState`).
+    fn keep_furnace_inventory(&self) -> bool {
+        false
+    }
     /// `addBlockEvent(x, y, z, block, id, param)`.
     fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32);
     /// `EntityPlayer.displayGUIWorkbench(x, y, z)`.
@@ -101,6 +125,10 @@ pub trait BlockWorld {
     /// `EntityPlayer.displayGUIChest(inv)`: `(upper, lower)`.
     fn open_chest(&mut self, upper: (i32, i32, i32), lower: Option<(i32, i32, i32)>) {
         let _ = (upper, lower);
+    }
+    /// `EntityPlayer.func_146101_a(TileEntityFurnace)`: opens the furnace GUI.
+    fn open_furnace(&mut self, x: i32, y: i32, z: i32) {
+        let _ = (x, y, z);
     }
     /// How many entities' boxes intersect `bb` (`getEntitiesWithinAABB`;
     /// `living`: only `EntityLivingBase`).
@@ -6146,26 +6174,7 @@ impl BlockBehavior for Chest {
         let Some(tile) = w.remove_chest_tile(x, y, z) else {
             return;
         };
-        for slot in tile.contents {
-            let Some(mut stack) = slot else { continue };
-            let ox = w.rand().next_float() * 0.8 + 0.1;
-            let oy = w.rand().next_float() * 0.8 + 0.1;
-            let oz = w.rand().next_float() * 0.8 + 0.1;
-            while stack.size > 0 {
-                let split = (w.rand().next_int_bounded(21) + 10).min(stack.size);
-                let piece = stack.split(split);
-                let mx = f64::from((w.rand().next_gaussian() as f32) * 0.05);
-                let my = f64::from((w.rand().next_gaussian() as f32) * 0.05 + 0.2);
-                let mz = f64::from((w.rand().next_gaussian() as f32) * 0.05);
-                w.drop_item_with_motion(
-                    f64::from(x as f32 + ox),
-                    f64::from(y as f32 + oy),
-                    f64::from(z as f32 + oz),
-                    (mx, my, mz),
-                    piece,
-                );
-            }
-        }
+        drop_inventory_contents(w, x, y, z, tile.contents);
     }
 
     fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
@@ -6211,6 +6220,147 @@ impl BlockBehavior for Chest {
     }
 }
 
+/// Drops every non-empty slot of an inventory with vanilla container-break
+/// random offset, `10..=30` stack splits, and Gaussian motion.
+fn drop_inventory_contents(
+    w: &mut dyn BlockWorld,
+    x: i32,
+    y: i32,
+    z: i32,
+    slots: impl IntoIterator<Item = Option<crate::item::ItemStack>>,
+) {
+    for slot in slots {
+        let Some(mut stack) = slot else { continue };
+        let ox = w.rand().next_float() * 0.8 + 0.1;
+        let oy = w.rand().next_float() * 0.8 + 0.1;
+        let oz = w.rand().next_float() * 0.8 + 0.1;
+        while stack.size > 0 {
+            let split = (w.rand().next_int_bounded(21) + 10).min(stack.size);
+            let piece = stack.split(split);
+            let mx = f64::from((w.rand().next_gaussian() as f32) * 0.05);
+            let my = f64::from((w.rand().next_gaussian() as f32) * 0.05 + 0.2);
+            let mz = f64::from((w.rand().next_gaussian() as f32) * 0.05);
+            w.drop_item_with_motion(
+                f64::from(x as f32 + ox),
+                f64::from(y as f32 + oy),
+                f64::from(z as f32 + oz),
+                (mx, my, mz),
+                piece,
+            );
+        }
+    }
+}
+
+/// `BlockFurnace`: `furnace` (unlit) and `lit_furnace` (lit).
+#[derive(Debug)]
+struct Furnace;
+
+impl Furnace {
+    fn is_full(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        w.blocks()
+            .def(w.block(x, y, z))
+            .is_some_and(|d| d.info.full_block)
+    }
+
+    /// `BlockFurnace.func_149930_e`: default facing from adjacent opaque walls.
+    fn set_default_direction(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let bzn = self.is_full(w, x, y, z - 1);
+        let bzp = self.is_full(w, x, y, z + 1);
+        let bxn = self.is_full(w, x - 1, y, z);
+        let bxp = self.is_full(w, x + 1, y, z);
+        let mut facing = 3;
+        if bzn && !bzp {
+            facing = 3;
+        }
+        if bzp && !bzn {
+            facing = 2;
+        }
+        if bxn && !bxp {
+            facing = 5;
+        }
+        if bxp && !bxn {
+            facing = 4;
+        }
+        w.set_metadata_with_notify(x, y, z, facing, 2);
+    }
+}
+
+impl BlockBehavior for Furnace {
+    fn ports(&self, method: &str) -> bool {
+        matches!(
+            method,
+            "onBlockAdded"
+                | "breakBlock"
+                | "getItemDropped"
+                | "onBlockActivated"
+                | "onBlockPlacedBy"
+                | "onBlockEventReceived"
+                | "getItem"
+                | "createNewTileEntity"
+                | "getComparatorInputOverride"
+        )
+    }
+
+    fn item_dropped(
+        &self,
+        _id: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        w.blocks().id_from_name("furnace")
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if !w.keep_furnace_inventory() {
+            w.set_furnace_tile(x, y, z, crate::tile::FurnaceTile::new());
+        }
+        self.set_default_direction(w, x, y, z);
+    }
+
+    fn on_block_placed_by_stack(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        placer: Placer,
+        display_name: Option<&str>,
+    ) {
+        let dir = mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 3;
+        let facing = match dir {
+            0 => 2,
+            1 => 5,
+            2 => 3,
+            3 => 4,
+            _ => 0,
+        };
+        w.set_metadata_with_notify(x, y, z, facing, 2);
+        if let Some(name) = display_name
+            && let Some(tile) = w.furnace_tile_mut(x, y, z)
+        {
+            tile.custom_name = Some(name.to_owned());
+        }
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if w.furnace_tile(x, y, z).is_some() {
+            w.open_furnace(x, y, z);
+        }
+        true
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _meta: u8) {
+        if w.keep_furnace_inventory() {
+            return;
+        }
+        let Some(tile) = w.remove_furnace_tile(x, y, z) else {
+            return;
+        };
+        drop_inventory_contents(w, x, y, z, tile.contents);
+    }
+}
+
 /// Plain items `DropRule::Item` names (they have no block).
 const ITEM_NAMES: &[(&str, u16)] = &[("clay_ball", 337), ("book", 340), ("string", 287)];
 
@@ -6249,6 +6399,7 @@ pub(crate) fn vanilla_behavior(
                     .is_some_and(|d| d.info.name == "minecraft:trapped_chest"),
             ),
         }),
+        "BlockFurnace" => Arc::new(Furnace),
         "BlockTorch" => Arc::new(Torch { id }),
         "BlockLadder" => Arc::new(Ladder { id }),
         "BlockFlower" => Arc::new(Plant {

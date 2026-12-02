@@ -130,3 +130,4 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | `displayGUIWorkbench` sends `S2DPacketOpenWindow` with title `"Crafting"` (`useProvidedTitle = true`) rather than `"container.crafting"`, and overwrites `openContainer` without calling `closeScreen()` first. | `EntityPlayerMP.displayGUIWorkbench` | **Kept.** |
 | `BlockChest.breakBlock` spawns `EntityItem`s with `delayBeforeCanPickup = 0` and Gaussian motion rather than `Block.dropBlockAsItem`'s 10-tick pickup delay. | `BlockChest.breakBlock` | **Kept.** |
 | `TileEntityChest.updateEntity` resyncs `numPlayersUsing` every 200 ticks (`(ticksSinceSync + x + y + z) % 200 == 0`) without emitting a block event (`S24`). | `TileEntityChest.updateEntity` | **Kept.** |
+| `SlotFurnace.onCrafting` only scales XP when `xp < 1.0F`; recipes with `xp >= 1.0F` (including any mod recipe > 1.0) award `1` XP per item. | `SlotFurnace.onCrafting` | **Kept.** |

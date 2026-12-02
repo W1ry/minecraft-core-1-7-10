@@ -927,6 +927,15 @@ async fn block_change_at(
     c: &mut Client,
     pos: (i32, i32, i32),
 ) -> mc_protocol::packets::play::clientbound::BlockChange {
+    tokio::time::timeout(Duration::from_secs(30), block_change_at_forever(c, pos))
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for a change at {pos:?}"))
+}
+
+async fn block_change_at_forever(
+    c: &mut Client,
+    pos: (i32, i32, i32),
+) -> mc_protocol::packets::play::clientbound::BlockChange {
     // A single change comes as S23; several in one chunk in the same tick
     // (grass spreading nearby, say) as S22.
     loop {
@@ -1127,6 +1136,15 @@ async fn creative_players_place_and_break_blocks() {
 
 /// Next play packet matching `pick` (keep-alives answered, others skipped).
 async fn next_matching<T>(
+    c: &mut Client,
+    pick: impl FnMut(&PlayClientbound) -> Option<T>,
+) -> T {
+    tokio::time::timeout(Duration::from_secs(30), next_matching_forever(c, pick))
+        .await
+        .expect("timed out waiting for a matching packet")
+}
+
+async fn next_matching_forever<T>(
     c: &mut Client,
     mut pick: impl FnMut(&PlayClientbound) -> Option<T>,
 ) -> T {
@@ -1988,8 +2006,9 @@ async fn mining_diamond_ore_gives_experience() {
         _ => None,
     })
     .await;
-    // 3 to 7 experience, split into orbs (getXPSplit: 4 is 3 + 1, ...).
-    assert!(matches!(orb.count, 1 | 3), "an orb of a split size: {orb:?}");
+    // 3 to 7 experience, split into orbs (getXPSplit: 4 is 3 + 1, 6 is
+    // 3 + 3, 7 is one orb of 7).
+    assert!(matches!(orb.count, 1 | 3 | 7), "an orb of a split size: {orb:?}");
     // The orb flies to Steve, who picks it up as he moves.
     let mut picked = None;
     for _ in 0..100 {
@@ -2987,6 +3006,282 @@ async fn chest_open_store_lid_events_and_persist_across_restart() {
     })
     .await;
     assert_eq!(items2[0], Some(diamonds));
+
+    drop(steve2);
+    server2.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn furnace_smelt_xp_and_resume_across_restart() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-furnace-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let (gx, gz) = (feet.0.floor() as i32 + 2, feet.2.floor() as i32);
+
+    let furnace_stack = ItemStackWire {
+        item_id: 61,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    let iron_ore = ItemStackWire {
+        item_id: 15,
+        count: 2,
+        damage: 0,
+        tag: None,
+    };
+    let coal = ItemStackWire {
+        item_id: 263,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(furnace_stack.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 37,
+            stack: Some(iron_ore.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 38,
+            stack: Some(coal.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 3,
+            z: gz,
+            direction: 1,
+            stack: Some(furnace_stack),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, (gx, 4, gz)).await.block_id, 61);
+
+    // Open furnace: S2D type 2, "container.furnace", 3 slots, use_provided_title=false.
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 4,
+            z: gz,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let open = next_matching(&mut steve, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(open.window_id, 1);
+    assert_eq!(open.inventory_type, 2);
+    assert_eq!(open.window_title, "container.furnace");
+    assert_eq!(open.slot_count, 3);
+    assert!(!open.use_provided_title);
+
+    let items = next_matching(&mut steve, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == 1 => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(items.len(), 39);
+    assert_eq!(items[31], Some(iron_ore.clone()));
+    assert_eq!(items[32], Some(coal.clone()));
+
+    // Shift-click iron ore (slot 31) -> input slot 0, then coal (slot 32) -> fuel slot 1.
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 1,
+            slot: 31,
+            button: 0,
+            action_number: 1,
+            mode: 1,
+            clicked_item: Some(iron_ore),
+        })
+        .await;
+    let ack1 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 1 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack1);
+
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 1,
+            slot: 32,
+            button: 0,
+            action_number: 2,
+            mode: 1,
+            clicked_item: Some(coal),
+        })
+        .await;
+    let ack2 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 2 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack2);
+
+    // Wait for lit_furnace (62), S31 progress (item burn time 1600, cook progress > 0), and 1st iron ingot (265).
+    assert_eq!(block_change_at(&mut steve, (gx, 4, gz)).await.block_id, 62);
+    let prop_burn = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        next_matching(&mut steve, |p| match p {
+            PlayClientbound::WindowProperty(w)
+                if w.window_id == 1 && w.property == 2 && w.value == 1600 =>
+            {
+                Some(w.value)
+            }
+            _ => None,
+        }),
+    )
+    .await
+    .expect("timed out waiting for S31 prop 2 = 1600");
+    assert_eq!(prop_burn, 1600);
+
+    let cook_progress = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        next_matching(&mut steve, |p| match p {
+            PlayClientbound::WindowProperty(w)
+                if w.window_id == 1 && w.property == 0 && w.value > 0 =>
+            {
+                Some(w.value)
+            }
+            _ => None,
+        }),
+    )
+    .await
+    .expect("timed out waiting for S31 prop 0 > 0");
+    assert!(cook_progress > 0);
+
+    let smelted = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        next_matching(&mut steve, |p| match p {
+            PlayClientbound::SetSlot(s)
+                if s.window_id == 1
+                    && s.slot == 2
+                    && s.stack.as_ref().is_some_and(|st| st.item_id == 265) =>
+            {
+                s.stack.clone()
+            }
+            _ => None,
+        }),
+    )
+    .await
+    .expect("timed out waiting for 1st iron ingot");
+    assert_eq!(smelted.count, 1);
+
+    // Take the iron ingot from slot 2 (shift-click).
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 1,
+            slot: 2,
+            button: 0,
+            action_number: 3,
+            mode: 1,
+            clicked_item: Some(smelted),
+        })
+        .await;
+    let ack3 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 3 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack3);
+
+    // Wait until the 2nd iron ore is mid-smelt, then restart the server.
+    let mid_cook = next_matching(&mut steve, |p| match p {
+        PlayClientbound::WindowProperty(w) if w.window_id == 1 && w.property == 0 && w.value >= 10 => {
+            Some(w.value)
+        }
+        _ => None,
+    })
+    .await;
+    assert!(mid_cook >= 10);
+
+    drop(steve);
+    server.stop().await;
+
+    let server2 = start_server_in(dir.clone()).await;
+    let mut steve2 = Client::login(addr_of(&server2), "Steve").await;
+    let spawn2 = spawn_of(&mut steve2).await;
+    let _ = walk_east(&mut steve2, &spawn2, 0).await;
+
+    // Open the furnace again and verify it resumed mid-smelt and finishes the 2nd iron ingot.
+    steve2
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 4,
+            z: gz,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let open2 = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        next_matching(&mut steve2, |p| match p {
+            PlayClientbound::OpenWindow(w) => Some(w.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("timed out waiting for open2");
+    let wid2 = open2.window_id;
+    let init_burn = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        next_matching(&mut steve2, |p| match p {
+            PlayClientbound::WindowProperty(w) if w.window_id == wid2 && w.property == 1 => {
+                Some(w.value)
+            }
+            _ => None,
+        }),
+    )
+    .await
+    .expect("timed out waiting for init_burn");
+    assert!(init_burn > 0, "furnace burnTime should resume after restart");
+
+    let smelted2 = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        next_matching(&mut steve2, |p| match p {
+            PlayClientbound::SetSlot(s)
+                if s.window_id == wid2 as i8
+                    && s.slot == 2
+                    && s.stack.as_ref().is_some_and(|st| st.item_id == 265) =>
+            {
+                s.stack.clone()
+            }
+            _ => None,
+        }),
+    )
+    .await
+    .expect("timed out waiting for smelted2");
+    assert_eq!(smelted2.count, 1);
 
     drop(steve2);
     server2.stop().await;

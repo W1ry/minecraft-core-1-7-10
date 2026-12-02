@@ -9,7 +9,9 @@ use mc_protocol::packets::play::serverbound::{
     ClickWindow, CloseWindow, ConfirmTransaction, CreativeInventoryAction,
 };
 use mc_protocol::types::{GameType, ItemStackWire};
-use mc_world::inventory::{ChestWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow};
+use mc_world::inventory::{
+    ChestWindow, FurnaceWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
+};
 use mc_world::{CraftingContext, CraftingManager, ItemRegistry, ItemStack};
 use tracing::warn;
 
@@ -23,6 +25,8 @@ pub enum OpenKind {
     Workbench(WorkbenchWindow),
     /// `ContainerChest` (27 or 54 slots).
     Chest(ChestWindow),
+    /// `ContainerFurnace` (3 furnace slots).
+    Furnace(FurnaceWindow),
 }
 
 /// An open non-0 container window (`EntityPlayerMP.openContainer`).
@@ -81,6 +85,7 @@ impl Player {
             Some(c) => match &c.kind {
                 OpenKind::Workbench(w) => w.can_craft,
                 OpenKind::Chest(ch) => ch.can_craft,
+                OpenKind::Furnace(fu) => fu.can_craft,
             },
             None => self.window.can_craft,
         }
@@ -91,6 +96,7 @@ impl Player {
             Some(c) => match &mut c.kind {
                 OpenKind::Workbench(w) => w.can_craft = can_craft,
                 OpenKind::Chest(ch) => ch.can_craft = can_craft,
+                OpenKind::Furnace(fu) => fu.can_craft = can_craft,
             },
             None => self.window.can_craft = can_craft,
         }
@@ -188,6 +194,62 @@ impl Player {
         dropped
     }
 
+    /// `EntityPlayerMP.func_146101_a(TileEntityFurnace)`: sends `S2D` (type 2,
+    /// `inventory_name`, `3` slots, `use_provided_title`), opens
+    /// `ContainerFurnace`, and runs `onCraftGuiOpened` (`S30`, cursor `S2F`,
+    /// initial `S31` properties 0/1/2, and `detectAndSendChanges`).
+    pub fn display_gui_furnace(
+        &mut self,
+        world: &mut World,
+        pos: (i32, i32, i32),
+        items: &ItemRegistry,
+    ) -> Vec<ItemStack> {
+        let mut dropped = Vec::new();
+        if self.open_container.is_some() {
+            dropped = self.close_screen(world);
+        }
+        let Some(tile) = world.furnace_tile(pos) else {
+            return dropped;
+        };
+        let window_title = tile.inventory_name().to_owned();
+        let use_provided_title = tile.is_custom_name();
+        let window_id = self.next_window_id();
+        self.connection.send(clientbound::OpenWindow {
+            window_id,
+            inventory_type: 2,
+            window_title,
+            slot_count: 3,
+            use_provided_title,
+            entity_id: None,
+        });
+        let mut furnace_win = FurnaceWindow::new(pos);
+        let stacks = furnace_win
+            .contents(&self.inventory, tile)
+            .into_iter()
+            .map(|s| wire_stack(s.as_ref(), items))
+            .collect();
+        let props = furnace_win.initial_properties(tile);
+        self.open_container = Some(OpenContainer {
+            window_id,
+            kind: OpenKind::Furnace(furnace_win),
+        });
+        self.connection.send(clientbound::WindowItems { window_id, stacks });
+        self.connection.send(clientbound::SetSlot {
+            window_id: -1,
+            slot: -1,
+            stack: wire_stack(self.inventory.cursor.as_ref(), items),
+        });
+        for (property, value) in props {
+            self.connection.send(clientbound::WindowProperty {
+                window_id,
+                property,
+                value,
+            });
+        }
+        self.sync_inventory_window(world, items);
+        dropped
+    }
+
     /// `EntityPlayerMP.closeScreen()`: sends `S2EPacketCloseWindow` and
     /// closes the container, returning any dropped items.
     pub fn close_screen(&mut self, world: &mut World) -> Vec<ItemStack> {
@@ -207,6 +269,7 @@ impl Player {
                     world.close_chest_tiles(ch.upper, ch.lower);
                     dropped
                 }
+                OpenKind::Furnace(fu) => fu.on_container_closed(&mut self.inventory),
             },
             None => self.window.on_container_closed(&mut self.inventory),
         }
@@ -224,6 +287,9 @@ impl Player {
                 OpenKind::Chest(ch) => {
                     dropped.extend(ch.on_container_closed(&mut self.inventory));
                     world.close_chest_tiles(ch.upper, ch.lower);
+                }
+                OpenKind::Furnace(fu) => {
+                    dropped.extend(fu.on_container_closed(&mut self.inventory));
                 }
             }
         }
@@ -258,12 +324,22 @@ impl Player {
 
     fn sync_inventory_window_inner(&mut self, world: Option<&World>, items: &ItemRegistry) {
         let window_id = self.active_window_id();
+        let mut prop_changes = Vec::new();
         let changes = match &mut self.open_container {
             Some(c) => match &mut c.kind {
                 OpenKind::Workbench(wb) => wb.detect_changes(&self.inventory),
                 OpenKind::Chest(ch) => {
                     if let Some(inv) = world.and_then(|w| w.chest_inv(ch.upper, ch.lower)) {
                         ch.detect_changes(&self.inventory, inv)
+                    } else {
+                        Vec::new()
+                    }
+                }
+                OpenKind::Furnace(fu) => {
+                    if let Some(tile) = world.and_then(|w| w.furnace_tile(fu.pos)) {
+                        let ch = fu.detect_changes(&self.inventory, tile);
+                        prop_changes = ch.properties;
+                        ch.slots
                     } else {
                         Vec::new()
                     }
@@ -276,6 +352,13 @@ impl Player {
                 window_id: window_id as i8,
                 slot,
                 stack: wire_stack(stack.as_ref(), items),
+            });
+        }
+        for (property, value) in prop_changes {
+            self.connection.send(clientbound::WindowProperty {
+                window_id,
+                property,
+                value,
             });
         }
     }
@@ -337,6 +420,33 @@ impl Player {
                     world.mark_chest_modified(ch.upper, ch.lower);
                     res
                 }
+                OpenKind::Furnace(fu) => {
+                    let pos = fu.pos;
+                    let Some(mut tile) = world.furnace_tile(pos).cloned() else {
+                        return Vec::new();
+                    };
+                    let res = {
+                        let blocks = world.blocks();
+                        let furnace_recipes = &world.furnace_recipes;
+                        let mut rand = mc_core::JavaRandom::new(world.total_time ^ 0x5EED_F00D);
+                        fu.slot_click(
+                            &mut self.inventory,
+                            &mut tile,
+                            i32::from(packet.slot),
+                            i32::from(packet.button),
+                            i32::from(packet.mode),
+                            creative,
+                            items,
+                            blocks,
+                            furnace_recipes,
+                            &mut rand,
+                        )
+                    };
+                    if let Some(slot_tile) = world.furnace_tile_mut(pos) {
+                        *slot_tile = tile;
+                    }
+                    res
+                }
             },
             None => self.window.slot_click(
                 &mut self.inventory,
@@ -349,6 +459,9 @@ impl Player {
                 &ctx,
             ),
         };
+        for xp in result.xp_orbs {
+            world.spawn_xp((self.pos.0, self.pos.1 + 0.5, self.pos.2 + 0.5), xp);
+        }
         let matches = expected == Some(result.clicked_item);
         if matches {
             self.connection.send(clientbound::ConfirmTransaction {
@@ -362,6 +475,11 @@ impl Player {
                     OpenKind::Chest(ch) => {
                         if let Some(inv) = world.chest_inv(ch.upper, ch.lower) {
                             ch.sync_sent(&self.inventory, inv);
+                        }
+                    }
+                    OpenKind::Furnace(fu) => {
+                        if let Some(tile) = world.furnace_tile(fu.pos) {
+                            fu.sync_sent(&self.inventory, tile);
                         }
                     }
                 },
@@ -389,6 +507,18 @@ impl Player {
                             .chest_inv(ch.upper, ch.lower)
                             .map(|inv| {
                                 ch.contents(&self.inventory, inv)
+                                    .iter()
+                                    .map(|s| wire_stack(s.as_ref(), items))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    }
+                    OpenKind::Furnace(fu) => {
+                        fu.can_craft = false;
+                        world
+                            .furnace_tile(fu.pos)
+                            .map(|tile| {
+                                fu.contents(&self.inventory, tile)
                                     .iter()
                                     .map(|s| wire_stack(s.as_ref(), items))
                                     .collect()

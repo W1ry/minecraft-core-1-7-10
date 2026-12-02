@@ -61,6 +61,8 @@ pub struct Chunk {
     pub pistons: rustc_hash::FxHashMap<u16, crate::tile::PistonTile>,
     /// `TileEntityChest`s, by [`crate::tile::local_key`].
     pub chests: rustc_hash::FxHashMap<u16, crate::tile::ChestTile>,
+    /// `TileEntityFurnace`s, by [`crate::tile::local_key`].
+    pub furnaces: rustc_hash::FxHashMap<u16, crate::tile::FurnaceTile>,
 }
 
 impl Chunk {
@@ -90,6 +92,7 @@ impl Chunk {
             extras: ChunkExtras::default(),
             pistons: rustc_hash::FxHashMap::default(),
             chests: rustc_hash::FxHashMap::default(),
+            furnaces: rustc_hash::FxHashMap::default(),
         }
     }
 

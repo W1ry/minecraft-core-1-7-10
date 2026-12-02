@@ -6,9 +6,14 @@
 //! `tools/golden-java/McWorldRecipes.java`. Mods can add recipes with
 //! [`CraftingManager::add_recipe`].
 
+pub mod furnace;
+#[rustfmt::skip]
+pub mod furnace_vanilla;
 pub mod special;
 #[rustfmt::skip]
 pub mod vanilla;
+
+pub use furnace::{FurnaceRecipes, SmeltingRecipe, VanillaSmelting};
 
 use crate::item::{ItemRegistry, ItemStack};
 

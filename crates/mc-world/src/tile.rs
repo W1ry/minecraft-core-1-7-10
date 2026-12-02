@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use mc_core::math::AxisAlignedBB;
 use mc_core::nbt::{NbtCompound, NbtList, Tag, tag_id};
 
+use crate::block::BlockRegistry;
+use crate::crafting::FurnaceRecipes;
 use crate::entity::list::EntityList;
 use crate::item::{ItemRegistry, ItemStack};
 use crate::light::{ChunkMap, Lighting};
@@ -218,6 +220,176 @@ impl ChestTile {
     }
 }
 
+/// Number of inventory slots in a `TileEntityFurnace` (0 input, 1 fuel, 2 output).
+pub const FURNACE_SLOTS: usize = 3;
+
+/// `TileEntityFurnace`: 3-slot smelting inventory, burn/cook timers, and
+/// optional custom name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FurnaceTile {
+    /// Identity in the ticking list.
+    pub serial: u64,
+    /// `furnaceItemStacks` (`0` = input, `1` = fuel, `2` = output).
+    pub contents: [Option<ItemStack>; FURNACE_SLOTS],
+    /// `furnaceBurnTime`: ticks remaining on the current fuel.
+    pub burn_time: i32,
+    /// `currentItemBurnTime`: total burn ticks of the fuel that started the current burn.
+    pub current_item_burn_time: i32,
+    /// `furnaceCookTime`: ticks spent cooking the current input (`0..200`).
+    pub cook_time: i32,
+    /// `furnaceCustomName`.
+    pub custom_name: Option<String>,
+}
+
+impl Default for FurnaceTile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FurnaceTile {
+    /// `new TileEntityFurnace()`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            contents: std::array::from_fn(|_| None),
+            burn_time: 0,
+            current_item_burn_time: 0,
+            cook_time: 0,
+            custom_name: None,
+        }
+    }
+
+    /// `isCustomInventoryName()`: non-empty custom name.
+    #[must_use]
+    pub fn is_custom_name(&self) -> bool {
+        self.custom_name.as_deref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// `getInventoryName()`.
+    #[must_use]
+    pub fn inventory_name(&self) -> &str {
+        if self.is_custom_name() {
+            self.custom_name.as_deref().unwrap_or("container.furnace")
+        } else {
+            "container.furnace"
+        }
+    }
+
+    /// `TileEntityFurnace.isBurning()`.
+    #[must_use]
+    pub fn is_burning(&self) -> bool {
+        self.burn_time > 0
+    }
+
+    /// `TileEntityFurnace.canSmelt()`.
+    #[must_use]
+    pub fn can_smelt(&self, recipes: &FurnaceRecipes, items: &ItemRegistry) -> bool {
+        let Some(input) = &self.contents[0] else {
+            return false;
+        };
+        let Some(result) = recipes.get_smelting_result(input) else {
+            return false;
+        };
+        let Some(out) = &self.contents[2] else {
+            return true;
+        };
+        if !out.is_item_equal(&result) {
+            return false;
+        }
+        let limit = 64;
+        if out.size < limit && out.size < out.max_stack_size(items) {
+            return true;
+        }
+        out.size < result.max_stack_size(items)
+    }
+
+    /// `TileEntityFurnace.smeltItem()`.
+    pub fn smelt_item(&mut self, recipes: &FurnaceRecipes, items: &ItemRegistry) {
+        if !self.can_smelt(recipes, items) {
+            return;
+        }
+        let Some(input) = self.contents[0].as_ref() else {
+            return;
+        };
+        let Some(result) = recipes.get_smelting_result(input) else {
+            return;
+        };
+        match &mut self.contents[2] {
+            None => self.contents[2] = Some(result),
+            Some(out) if out.item == result.item => out.size += 1,
+            Some(_) => {}
+        }
+        if let Some(input) = self.contents[0].as_mut() {
+            input.size -= 1;
+            if input.size <= 0 {
+                self.contents[0] = None;
+            }
+        }
+    }
+
+    /// `writeToNBT`: `id`, `x`, `y`, `z`, `BurnTime`, `CookTime`, `Items`, and
+    /// optional `CustomName`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "Furnace");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        c.set_short("BurnTime", self.burn_time as i16);
+        c.set_short("CookTime", self.cook_time as i16);
+        let mut list = NbtList::new();
+        for (i, stack) in self.contents.iter().enumerate() {
+            if let Some(s) = stack {
+                let mut item = NbtCompound::default();
+                item.set_byte("Slot", i as i8);
+                s.write_nbt(&mut item);
+                list.push(Tag::Compound(item));
+            }
+        }
+        c.set_list("Items", list);
+        if self.is_custom_name()
+            && let Some(name) = &self.custom_name
+        {
+            c.set_string("CustomName", name.clone());
+        }
+        c
+    }
+
+    /// `readFromNBT` of a `Furnace` tile entity: its position and itself.
+    #[must_use]
+    pub fn from_nbt(
+        c: &NbtCompound,
+        items: &ItemRegistry,
+        blocks: &BlockRegistry,
+        recipes: &FurnaceRecipes,
+    ) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "Furnace" {
+            return None;
+        }
+        let mut t = Self::new();
+        for tag in c.get_list("Items", tag_id::COMPOUND).iter() {
+            if let Tag::Compound(item) = tag {
+                let slot = usize::from(item.get_byte("Slot") as u8);
+                if slot < FURNACE_SLOTS {
+                    t.contents[slot] = ItemStack::read_nbt(item, items);
+                }
+            }
+        }
+        t.burn_time = i32::from(c.get_short("BurnTime"));
+        t.cook_time = i32::from(c.get_short("CookTime"));
+        t.current_item_burn_time = t.contents[1]
+            .as_ref()
+            .map_or(0, |s| recipes.get_item_burn_time(s, items, blocks));
+        if let Some(Tag::String(name)) = c.get("CustomName") {
+            t.custom_name = Some(name.clone());
+        }
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), t))
+    }
+}
+
 /// Coordinates of a single or double chest (`(upper, lower)`).
 pub type ChestCoords = ((i32, i32, i32), Option<(i32, i32, i32)>);
 
@@ -376,6 +548,27 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         c.chests.get_mut(&local_key(x, y, z))
     }
 
+    /// The furnace tile entity at a position.
+    #[must_use]
+    pub fn furnace_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&FurnaceTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .furnaces
+            .get(&local_key(x, y, z))
+    }
+
+    /// Mutable access to the furnace tile entity at a position.
+    pub fn furnace_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut FurnaceTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.furnaces.get_mut(&local_key(x, y, z))
+    }
+
     /// `TileEntityChest.openChest()`: increments `numPlayersUsing`, queues
     /// block event 1, and notifies neighbours at `(x, y, z)` and `(x, y - 1, z)`.
     pub fn open_chest_tile(&mut self, x: i32, y: i32, z: i32) {
@@ -420,13 +613,14 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         self.notify_neighbours(x, y - 1, z, block);
     }
 
-    /// `World.updateEntities`' tile entity part for piston and chest tile
-    /// entities: each ticks in list order; removed ones leave the list and
-    /// new ones join at its end.
+    /// `World.updateEntities`' tile entity part for piston, chest, and furnace
+    /// tile entities: each ticks in list order; removed ones leave the list
+    /// and new ones join at its end.
     pub fn tick_tiles(
         &mut self,
         entities: &mut EntityList,
         items: &ItemRegistry,
+        furnace_recipes: &FurnaceRecipes,
         list: &mut TileList,
         open_chests: &[OpenChestViewer],
     ) {
@@ -445,12 +639,20 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 .is_some_and(|t| t.serial == serial)
             {
                 self.update_chest_tile(pos, open_chests);
+            } else if self
+                .furnace_tile_at(pos.0, pos.1, pos.2)
+                .is_some_and(|t| t.serial == serial)
+            {
+                self.update_furnace_tile(pos, items, furnace_recipes);
             }
             let still = self
                 .piston_tile_at(pos.0, pos.1, pos.2)
                 .is_some_and(|t| t.serial == serial)
                 || self
                     .chest_tile_at(pos.0, pos.1, pos.2)
+                    .is_some_and(|t| t.serial == serial)
+                || self
+                    .furnace_tile_at(pos.0, pos.1, pos.2)
                     .is_some_and(|t| t.serial == serial);
             if still {
                 i += 1;
@@ -459,6 +661,87 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             }
         }
         list.append(&mut self.tiles_added);
+    }
+
+    /// `TileEntityFurnace.updateEntity`.
+    fn update_furnace_tile(
+        &mut self,
+        (x, y, z): (i32, i32, i32),
+        items: &ItemRegistry,
+        recipes: &FurnaceRecipes,
+    ) {
+        let Some(mut t) = self.furnace_tile_at(x, y, z).cloned() else {
+            return;
+        };
+        let was_burning = t.burn_time > 0;
+        let mut dirty = false;
+        if t.burn_time > 0 {
+            t.burn_time -= 1;
+        }
+        if t.burn_time != 0 || (t.contents[1].is_some() && t.contents[0].is_some()) {
+            if t.burn_time == 0 && t.can_smelt(recipes, items) {
+                let burn = t.contents[1]
+                    .as_ref()
+                    .map_or(0, |s| recipes.get_item_burn_time(s, items, self.blocks));
+                t.current_item_burn_time = burn;
+                t.burn_time = burn;
+                if t.burn_time > 0 {
+                    dirty = true;
+                    if let Some(fuel) = t.contents[1].as_mut() {
+                        fuel.size -= 1;
+                        if fuel.size == 0 {
+                            let container = items.get(i32::from(fuel.item)).and_then(|d| d.container_item);
+                            t.contents[1] = container.map(|id| ItemStack::new(id, 1, 0));
+                        }
+                    }
+                }
+            }
+            if t.is_burning() && t.can_smelt(recipes, items) {
+                t.cook_time += 1;
+                if t.cook_time == 200 {
+                    t.cook_time = 0;
+                    t.smelt_item(recipes, items);
+                    dirty = true;
+                }
+            } else {
+                t.cook_time = 0;
+            }
+        }
+        let now_burning = t.burn_time > 0;
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.furnaces.insert(local_key(x, y, z), t);
+            if dirty {
+                c.modified = true;
+            }
+        }
+        if was_burning != now_burning {
+            if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+                c.modified = true;
+            }
+            self.update_furnace_block_state(now_burning, x, y, z);
+        }
+    }
+
+    /// `BlockFurnace.updateFurnaceBlockState(burning, world, x, y, z)`.
+    fn update_furnace_block_state(&mut self, burning: bool, x: i32, y: i32, z: i32) {
+        use crate::block::behavior::BlockWorld;
+        let meta = self.metadata(x, y, z);
+        let tile = self.furnace_tile_at(x, y, z).cloned();
+        let target = if burning {
+            self.blocks.id_from_name("lit_furnace")
+        } else {
+            self.blocks.id_from_name("furnace")
+        };
+        let Some(target) = target else {
+            return;
+        };
+        self.keep_furnace_inventory = true;
+        self.set_block_with_flags(x, y, z, target, 0, 3);
+        self.keep_furnace_inventory = false;
+        self.set_metadata_with_notify(x, y, z, i32::from(meta), 2);
+        if let Some(tile) = tile {
+            self.store_furnace_tile(x, y, z, tile);
+        }
     }
 
     /// `TileEntityChest.updateEntity`.
@@ -720,6 +1003,19 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
         c.modified = true;
         c.chests.remove(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_furnace_tile(&mut self, x: i32, y: i32, z: i32, t: FurnaceTile) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.furnaces.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_furnace_tile(&mut self, x: i32, y: i32, z: i32) -> Option<FurnaceTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.furnaces.remove(&local_key(x, y, z))
     }
 }
 

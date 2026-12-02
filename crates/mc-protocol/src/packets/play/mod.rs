@@ -136,6 +136,7 @@ packet_group! {
         0x2E => CloseWindow(clientbound::CloseWindow),
         0x2F => SetSlot(clientbound::SetSlot),
         0x30 => WindowItems(clientbound::WindowItems),
+        0x31 => WindowProperty(clientbound::WindowProperty),
         0x32 => ConfirmTransaction(clientbound::ConfirmTransaction),
         0x38 => PlayerListItem(clientbound::PlayerListItem),
         0x39 => PlayerAbilities(PlayerAbilities),

@@ -839,6 +839,16 @@ impl Server {
                             self.drop_item(index, Some(stack), false);
                         }
                     }
+                    if let Some(pos) = self.world.take_open_furnace() {
+                        let dropped = self.players[index].display_gui_furnace(
+                            &mut self.world,
+                            pos,
+                            &self.items,
+                        );
+                        for stack in dropped {
+                            self.drop_item(index, Some(stack), false);
+                        }
+                    }
                     if used {
                         return;
                     }

@@ -5,7 +5,8 @@
 
 use mc_core::nbt::{NbtCompound, NbtList, Tag, tag_id};
 
-use crate::crafting::{CraftingContext, CraftingGrid, CraftingManager};
+use crate::block::BlockRegistry;
+use crate::crafting::{CraftingContext, CraftingGrid, CraftingManager, FurnaceRecipes};
 use crate::item::{ItemRegistry, ItemStack};
 
 /// `mainInventory.length`.
@@ -22,6 +23,8 @@ pub const INVENTORY_SIZE: usize = MAIN_SIZE + ARMOR_SIZE;
 pub const PLAYER_WINDOW_SLOTS: usize = 45;
 /// Slots of `ContainerWorkbench`.
 pub const WORKBENCH_WINDOW_SLOTS: usize = 46;
+/// Slots of `ContainerFurnace`.
+pub const FURNACE_WINDOW_SLOTS: usize = 39;
 
 /// `InventoryPlayer`.
 #[derive(Debug, Clone, PartialEq)]
@@ -307,13 +310,27 @@ pub fn chest_window_slot(chest_slots: usize, slot: usize) -> Option<PlayerSlot> 
     }
 }
 
-/// Result of `ContainerPlayer.slotClick`.
+/// `ContainerFurnace` slot layout: `0` input, `1` fuel, `2` output,
+/// `3..=29` main `9..=35`, `30..=38` hotbar `0..=8`.
+#[must_use]
+pub fn furnace_window_slot(slot: usize) -> Option<PlayerSlot> {
+    Some(match slot {
+        0..=2 => PlayerSlot::Chest(slot),
+        3..=29 => PlayerSlot::Inventory(slot + 6),
+        30..=38 => PlayerSlot::Inventory(slot - 30),
+        _ => return None,
+    })
+}
+
+/// Result of `Container.slotClick`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotClickResult {
     /// Return value of `Container.slotClick` (compared against `C0E.clicked_item`).
     pub clicked_item: Option<ItemStack>,
     /// Items dropped into the world: `(stack, drop_around)`.
     pub dropped: Vec<(ItemStack, bool)>,
+    /// Experience orb values spawned by `SlotFurnace.onCrafting`.
+    pub xp_orbs: Vec<i32>,
 }
 
 /// Drag state shared across `Container` implementations (`mode == 5`).
@@ -705,6 +722,9 @@ trait CraftingWindowOps {
     fn is_craft_result(&self, slot: usize) -> bool {
         self.has_craft_result() && slot == 0
     }
+    fn take_xp_orbs(&mut self) -> Vec<i32> {
+        Vec::new()
+    }
     fn chest_get(&self, _index: usize) -> Option<&ItemStack> {
         None
     }
@@ -985,9 +1005,11 @@ trait CraftingWindowOps {
             ctx,
             &mut dropped,
         );
+        let xp_orbs = self.take_xp_orbs();
         SlotClickResult {
             clicked_item,
             dropped,
+            xp_orbs,
         }
     }
 
@@ -1412,6 +1434,7 @@ impl CraftingWindowOps for PlayerWindow {
     }
 }
 
+
 impl CraftingWindowOps for WorkbenchWindow {
     fn slot_count(&self) -> usize {
         WORKBENCH_WINDOW_SLOTS
@@ -1489,6 +1512,7 @@ impl CraftingWindowOps for WorkbenchWindow {
         Some(orig)
     }
 }
+
 
 /// Read-only view of a single or double chest's 27 or 54 slots.
 #[derive(Debug)]
@@ -1790,6 +1814,376 @@ impl CraftingWindowOps for ChestContainer<'_, '_> {
             }
         } else if !self.merge_item_stack(inv, &mut stack, 0, chest_slots, false, items, recipes, ctx)
         {
+            return None;
+        }
+
+        if stack.size == 0 {
+            self.put(inv, index, None, items, recipes, ctx);
+        } else {
+            self.put(inv, index, Some(stack.clone()), items, recipes, ctx);
+        }
+
+        if stack.size == orig.size {
+            return None;
+        }
+
+        self.on_pickup_from_slot(inv, index, creative, items, recipes, ctx, dropped);
+        Some(orig)
+    }
+}
+
+/// Changes detected by `FurnaceWindow::detect_changes`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FurnaceChanges {
+    /// Changed window slots (`S2F`).
+    pub slots: Vec<(i16, Option<ItemStack>)>,
+    /// Changed progress bar properties (`S31`).
+    pub properties: Vec<(i16, i16)>,
+}
+
+/// `ContainerFurnace`: 3-slot furnace window (`0` input, `1` fuel, `2` output)
+/// plus the 36 player inventory slots (`3..=38`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FurnaceWindow {
+    /// Furnace block coordinates.
+    pub pos: (i32, i32, i32),
+    /// Last stacks sent to the player (`inventoryItemStacks`).
+    sent: Vec<Option<ItemStack>>,
+    /// Drag state for mode 5.
+    drag: DragState,
+    /// `Container.getCanCraft(player)`.
+    pub can_craft: bool,
+    /// `lastCookTime` for `S31` property `0`.
+    last_cook_time: i32,
+    /// `lastBurnTime` for `S31` property `1`.
+    last_burn_time: i32,
+    /// `lastItemBurnTime` for `S31` property `2`.
+    last_item_burn_time: i32,
+}
+
+impl FurnaceWindow {
+    /// Creates a new `ContainerFurnace` for the furnace at `pos`.
+    #[must_use]
+    pub fn new(pos: (i32, i32, i32)) -> Self {
+        Self {
+            pos,
+            sent: vec![None; FURNACE_WINDOW_SLOTS],
+            drag: DragState::default(),
+            can_craft: true,
+            last_cook_time: 0,
+            last_burn_time: 0,
+            last_item_burn_time: 0,
+        }
+    }
+
+    /// `ContainerFurnace.canInteractWith`: furnace exists and player is within
+    /// 8 blocks (`distSq <= 64.0`).
+    #[must_use]
+    pub fn can_interact_with(&self, furnace_exists: bool, player_pos: (f64, f64, f64)) -> bool {
+        if !furnace_exists {
+            return false;
+        }
+        let dx = player_pos.0 - (f64::from(self.pos.0) + 0.5);
+        let dy = player_pos.1 - (f64::from(self.pos.1) + 0.5);
+        let dz = player_pos.2 - (f64::from(self.pos.2) + 0.5);
+        dx * dx + dy * dy + dz * dz <= 64.0
+    }
+
+    /// `getInventory()`: every slot, in window order.
+    #[must_use]
+    pub fn contents(
+        &self,
+        inv: &PlayerInventory,
+        furnace: &crate::tile::FurnaceTile,
+    ) -> Vec<Option<ItemStack>> {
+        (0..FURNACE_WINDOW_SLOTS)
+            .map(|slot| match furnace_window_slot(slot)? {
+                PlayerSlot::Chest(i) => furnace.contents[i].clone(),
+                PlayerSlot::Inventory(i) => inv.get(i).cloned(),
+                PlayerSlot::CraftResult | PlayerSlot::CraftMatrix(_) => None,
+            })
+            .collect()
+    }
+
+    /// `ContainerFurnace.onCraftGuiOpened`: initial `(property_id, value)`
+    /// pairs (`0` cookTime, `1` burnTime, `2` currentItemBurnTime).
+    pub fn initial_properties(&mut self, furnace: &crate::tile::FurnaceTile) -> [(i16, i16); 3] {
+        self.last_cook_time = furnace.cook_time;
+        self.last_burn_time = furnace.burn_time;
+        self.last_item_burn_time = furnace.current_item_burn_time;
+        [
+            (0, furnace.cook_time as i16),
+            (1, furnace.burn_time as i16),
+            (2, furnace.current_item_burn_time as i16),
+        ]
+    }
+
+    /// `ContainerFurnace.detectAndSendChanges`: changed slots (`S2F`) and
+    /// changed progress properties (`S31`).
+    pub fn detect_changes(
+        &mut self,
+        inv: &PlayerInventory,
+        furnace: &crate::tile::FurnaceTile,
+    ) -> FurnaceChanges {
+        let mut slots = Vec::new();
+        for slot in 0..self.sent.len() {
+            let current = match furnace_window_slot(slot) {
+                Some(PlayerSlot::Chest(i)) => furnace.contents[i].clone(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+            if self.sent[slot] != current {
+                self.sent[slot] = current.clone();
+                slots.push((slot as i16, current));
+            }
+        }
+        let mut properties = Vec::new();
+        if self.last_cook_time != furnace.cook_time {
+            properties.push((0, furnace.cook_time as i16));
+            self.last_cook_time = furnace.cook_time;
+        }
+        if self.last_burn_time != furnace.burn_time {
+            properties.push((1, furnace.burn_time as i16));
+            self.last_burn_time = furnace.burn_time;
+        }
+        if self.last_item_burn_time != furnace.current_item_burn_time {
+            properties.push((2, furnace.current_item_burn_time as i16));
+            self.last_item_burn_time = furnace.current_item_burn_time;
+        }
+        FurnaceChanges { slots, properties }
+    }
+
+    /// Updates `sent` without emitting `S2F` packets.
+    pub fn sync_sent(&mut self, inv: &PlayerInventory, furnace: &crate::tile::FurnaceTile) {
+        for slot in 0..self.sent.len() {
+            self.sent[slot] = match furnace_window_slot(slot) {
+                Some(PlayerSlot::Chest(i)) => furnace.contents[i].clone(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+        }
+    }
+
+    /// `Container.slotClick(slotId, clickedButton, mode, player)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        furnace: &mut crate::tile::FurnaceTile,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        blocks: &BlockRegistry,
+        furnace_recipes: &FurnaceRecipes,
+        rand: &mut mc_core::JavaRandom,
+    ) -> SlotClickResult {
+        let recipes = CraftingManager::default();
+        let ctx = CraftingContext::default();
+        let mut container = FurnaceContainer {
+            window: self,
+            furnace,
+            blocks,
+            furnace_recipes,
+            rand,
+            removed_count: 0,
+            removed_stack: None,
+            xp_orbs: Vec::new(),
+        };
+        container.slot_click(
+            inv,
+            slot_id,
+            clicked_button,
+            mode,
+            creative,
+            items,
+            &recipes,
+            &ctx,
+        )
+    }
+
+    /// `Container.onContainerClosed`: drops the cursor stack.
+    pub fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        let mut dropped = Vec::new();
+        if let Some(cursor) = inv.cursor.take() {
+            dropped.push(cursor);
+        }
+        dropped
+    }
+}
+
+struct FurnaceContainer<'a, 'b> {
+    window: &'a mut FurnaceWindow,
+    furnace: &'b mut crate::tile::FurnaceTile,
+    blocks: &'b BlockRegistry,
+    furnace_recipes: &'b FurnaceRecipes,
+    rand: &'b mut mc_core::JavaRandom,
+    removed_count: i32,
+    removed_stack: Option<ItemStack>,
+    xp_orbs: Vec<i32>,
+}
+
+impl FurnaceContainer<'_, '_> {
+    /// `SlotFurnace.onCrafting(ItemStack)`: awards smelting experience orbs.
+    ///
+    /// Uses `self.rand` (server `JavaRandom`) for the fractional XP rounding
+    /// where vanilla calls `Math.random()`.
+    fn award_xp(&mut self, stack: &ItemStack) {
+        if self.removed_count <= 0 {
+            return;
+        }
+        let count = self.removed_count;
+        let xp_per_item = self.furnace_recipes.get_smelting_experience(stack);
+        let mut total = if xp_per_item == 0.0 {
+            0
+        } else if xp_per_item < 1.0 {
+            let f = count as f32 * xp_per_item;
+            let mut amt = mc_core::math::floor_float(f);
+            if amt < mc_core::math::ceiling_float_int(f)
+                && self.rand.next_float() < (f - amt as f32)
+            {
+                amt += 1;
+            }
+            amt
+        } else {
+            count
+        };
+        while total > 0 {
+            let split = crate::entity::xp::xp_split(total);
+            total -= split;
+            self.xp_orbs.push(split);
+        }
+        self.removed_count = 0;
+    }
+}
+
+impl CraftingWindowOps for FurnaceContainer<'_, '_> {
+    fn slot_count(&self) -> usize {
+        FURNACE_WINDOW_SLOTS
+    }
+    fn map_slot(&self, slot: usize) -> Option<PlayerSlot> {
+        furnace_window_slot(slot)
+    }
+    fn is_item_valid(&self, slot: usize, _stack: &ItemStack, _items: &ItemRegistry) -> bool {
+        slot != 2
+    }
+    fn slot_stack_limit(&self, _slot: usize) -> i32 {
+        STACK_LIMIT
+    }
+    fn is_inventory_slot(&self, slot: usize) -> bool {
+        (3..FURNACE_WINDOW_SLOTS).contains(&slot)
+    }
+    fn has_craft_result(&self) -> bool {
+        false
+    }
+    fn take_xp_orbs(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.xp_orbs)
+    }
+    fn chest_get(&self, index: usize) -> Option<&ItemStack> {
+        self.furnace.contents.get(index).and_then(Option::as_ref)
+    }
+    fn chest_set(&mut self, index: usize, stack: Option<ItemStack>) {
+        if let Some(slot) = self.furnace.contents.get_mut(index) {
+            *slot = stack;
+        }
+    }
+    fn chest_decr(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        let slot = self.furnace.contents.get_mut(index)?;
+        let stack = slot.as_mut()?;
+        let taken = if stack.size <= count {
+            slot.take()?
+        } else {
+            let t = stack.split(count);
+            if stack.size == 0 {
+                *slot = None;
+            }
+            t
+        };
+        if index == 2 && taken.size > 0 {
+            self.removed_count += taken.size;
+            self.removed_stack = Some(taken.clone());
+        }
+        Some(taken)
+    }
+    fn craft_matrix(&self) -> Option<&CraftingGrid> {
+        None
+    }
+    fn craft_matrix_mut(&mut self) -> Option<&mut CraftingGrid> {
+        None
+    }
+    fn craft_result(&self) -> Option<&ItemStack> {
+        None
+    }
+    fn craft_result_mut(&mut self) -> Option<&mut Option<ItemStack>> {
+        None
+    }
+    fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
+        &mut self.window.sent
+    }
+    fn drag_mut(&mut self) -> &mut DragState {
+        &mut self.window.drag
+    }
+    fn on_pickup_from_slot(
+        &mut self,
+        _inv: &mut PlayerInventory,
+        slot: usize,
+        _creative: bool,
+        _items: &ItemRegistry,
+        _recipes: &CraftingManager,
+        _ctx: &CraftingContext<'_>,
+        _dropped: &mut Vec<(ItemStack, bool)>,
+    ) {
+        if slot == 2
+            && let Some(stack) = self.removed_stack.take()
+        {
+            self.award_xp(&stack);
+        }
+    }
+    fn transfer_stack_in_slot(
+        &mut self,
+        inv: &mut PlayerInventory,
+        index: usize,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+        dropped: &mut Vec<(ItemStack, bool)>,
+    ) -> Option<ItemStack> {
+        let mut stack = self.stack(inv, index)?.clone();
+        let orig = stack.clone();
+
+        if index == 2 {
+            if !self.merge_item_stack(inv, &mut stack, 3, 39, true, items, recipes, ctx) {
+                return None;
+            }
+            let diff = orig.size - stack.size;
+            if diff > 0 {
+                self.removed_count += diff;
+                self.award_xp(&orig);
+            }
+        } else if index != 1 && index != 0 {
+            if self.furnace_recipes.get_smelting_result(&stack).is_some() {
+                if !self.merge_item_stack(inv, &mut stack, 0, 1, false, items, recipes, ctx) {
+                    return None;
+                }
+            } else if self
+                .furnace_recipes
+                .is_item_fuel(&stack, items, self.blocks)
+            {
+                if !self.merge_item_stack(inv, &mut stack, 1, 2, false, items, recipes, ctx) {
+                    return None;
+                }
+            } else if (3..30).contains(&index) {
+                if !self.merge_item_stack(inv, &mut stack, 30, 39, false, items, recipes, ctx) {
+                    return None;
+                }
+            } else if (30..39).contains(&index)
+                && !self.merge_item_stack(inv, &mut stack, 3, 30, false, items, recipes, ctx)
+            {
+                return None;
+            }
+        } else if !self.merge_item_stack(inv, &mut stack, 3, 39, false, items, recipes, ctx) {
             return None;
         }
 

@@ -60,6 +60,17 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
                 );
                 list.push(t.to_nbt(x, y, z));
             }
+            let mut furnace_keys: Vec<_> = chunk.furnaces.keys().copied().collect();
+            furnace_keys.sort_unstable();
+            for k in furnace_keys {
+                let t = &chunk.furnaces[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
             list
         },
         tile_ticks: chunk.extras.tile_ticks.clone(),
@@ -82,7 +93,8 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegist
     chunk.terrain_populated = blob.terrain_populated;
     chunk.light_populated = blob.light_populated;
     chunk.inhabited_time = blob.inhabited_time;
-    // Piston and chest tile entities are modelled; the others stay raw.
+    // Piston, chest, and furnace tile entities are modelled; the others stay raw.
+    let furnace_recipes = mc_world::crafting::FurnaceRecipes::vanilla();
     let mut raw = Vec::new();
     for t in blob.tile_entities {
         if let Some(((x, y, z), piston)) = mc_world::tile::PistonTile::from_nbt(&t) {
@@ -93,6 +105,12 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegist
             chunk
                 .chests
                 .insert(mc_world::tile::local_key(x, y, z), chest);
+        } else if let Some(((x, y, z), furnace)) =
+            mc_world::tile::FurnaceTile::from_nbt(&t, items, blocks, &furnace_recipes)
+        {
+            chunk
+                .furnaces
+                .insert(mc_world::tile::local_key(x, y, z), furnace);
         } else {
             raw.push(t);
         }

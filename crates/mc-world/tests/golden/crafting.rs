@@ -330,3 +330,89 @@ fn double_chest_slot_clicks_match_vanilla() {
     assert!(!window.can_interact_with(true, false, (1.5, 64.5, 0.5)));
     assert!(!window.can_interact_with(true, true, (9.6, 64.5, 0.5)));
 }
+
+#[test]
+fn furnace_slot_clicks_and_close_match_vanilla() {
+    use mc_world::block::BlockRegistry;
+    use mc_world::crafting::FurnaceRecipes;
+    use mc_world::inventory::FurnaceWindow;
+    use mc_world::tile::FurnaceTile;
+
+    let blocks = BlockRegistry::vanilla();
+    let items = ItemRegistry::vanilla();
+    let furnace_recipes = FurnaceRecipes::vanilla();
+    let id = |n: &str| items.id_of(n).unwrap();
+
+    let mut furnace = FurnaceTile::new();
+    furnace.contents[2] = Some(ItemStack::new(id("minecraft:gold_ingot"), 3, 0));
+
+    let mut inv = PlayerInventory::default();
+    inv.set(0, Some(ItemStack::new(id("minecraft:iron_ore"), 8, 0)));
+    inv.set(1, Some(ItemStack::new(id("minecraft:coal"), 4, 0)));
+    inv.set(9, Some(ItemStack::new(id("minecraft:cobblestone"), 12, 0)));
+    inv.set(10, Some(ItemStack::new(id("minecraft:stick"), 6, 0)));
+    inv.set(11, Some(ItemStack::new(id("minecraft:apple"), 5, 0)));
+
+    let mut window = FurnaceWindow::new((0, 64, 0));
+    let mut rand = mc_core::JavaRandom::new(12345);
+    let mut total_xp = 0;
+
+    for (i, step) in v::FURNACE_CLICKS.iter().enumerate() {
+        let res = window.slot_click(
+            &mut inv,
+            &mut furnace,
+            step.slot,
+            step.button,
+            step.mode,
+            false,
+            &items,
+            &blocks,
+            &furnace_recipes,
+            &mut rand,
+        );
+        total_xp += res.xp_orbs.iter().sum::<i32>();
+        assert_eq!(res.clicked_item, decode_stack(step.ret), "furnace step {i} ret");
+        let got = window.contents(&inv, &furnace);
+        let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
+        assert_eq!(got, exp, "furnace step {i} slots");
+        assert_eq!(
+            inv.cursor,
+            decode_stack(step.cursor),
+            "furnace step {i} cursor"
+        );
+    }
+    // Step 3 shift-clicked 3 gold_ingot (1.0 XP each) out of slot 2.
+    assert_eq!(total_xp, 3);
+
+    let dropped = window.on_container_closed(&mut inv);
+    let expected_drops: Vec<_> = v::FURNACE_CLOSE_DROPS
+        .iter()
+        .copied()
+        .filter_map(decode_stack)
+        .collect();
+    assert_eq!(dropped, expected_drops, "furnace close drops");
+    assert!(inv.cursor.is_none());
+
+    assert!(window.can_interact_with(true, (8.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(true, (8.5001, 64.5, 0.5)));
+    assert!(!window.can_interact_with(false, (0.5, 64.5, 0.5)));
+}
+
+#[test]
+fn furnace_burn_times_match_vanilla_table() {
+    use mc_world::block::BlockRegistry;
+    use mc_world::crafting::FurnaceRecipes;
+    use mc_world::crafting::furnace_vanilla::VANILLA_BURN_TIMES;
+
+    let blocks = BlockRegistry::vanilla();
+    let items = ItemRegistry::vanilla();
+    let recipes = FurnaceRecipes::vanilla();
+    for &(item_id, expected_ticks) in VANILLA_BURN_TIMES {
+        let stack = ItemStack::new(item_id, 1, 0);
+        assert_eq!(
+            recipes.get_item_burn_time(&stack, &items, &blocks),
+            expected_ticks,
+            "burn time for item {item_id}"
+        );
+    }
+}
