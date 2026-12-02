@@ -341,10 +341,14 @@ impl Liquid {
 
 impl BlockBehavior for Liquid {
     fn ports(&self, hook: &str) -> bool {
+        // Still lava's update is its random fire spreading (not ported);
+        // still water's does nothing.
+        if hook == "updateTick" {
+            return self.dynamic || !self.lava;
+        }
         matches!(
             hook,
-            "updateTick"
-                | "onNeighborBlockChange"
+            "onNeighborBlockChange"
                 | "onBlockAdded"
                 | "quantityDropped"
                 | "getItemDropped"
@@ -411,7 +415,7 @@ impl BlockBehavior for Liquid {
         if self.dynamic {
             self.flow(w, x, y, z);
         }
-        // Still liquids are only ticked randomly (lava's fire spreading),
-        // which is not ported.
+        // Still water's update does nothing; still lava's (fire spreading)
+        // is not ported, see `ports`.
     }
 }

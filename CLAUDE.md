@@ -72,6 +72,7 @@ Done:
 - Player visibility: entity tracker, `DataWatcher`, spawn/move/look/metadata/attribute/equipment/animation packets.
 - Collision boxes of every block, entity physics (`moveEntity`, currents, lava, fire) and item entities: Q / ctrl-Q and creative drops, merging, pickup, despawn, saving with the chunk.
 - Block drops (`dropBlockAsItem`), torches, ladders, doors, falling sand and gravel, flowers, saplings, tall grass, dead bushes, mushrooms.
+- Random ticks (`func_147456_g`): mushrooms spread, flowing water and lava move on, still water freezes in cold biomes, cave ambience.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
@@ -145,7 +146,8 @@ Run the full pass **once**, before the final commit:
   - `McCoreGolden` -> `mc-core/tests/golden`: Random, math, NBT, chat, crypto.
   - `McProtocolGolden` -> `mc-protocol/tests/golden`: packet bytes, VarInt, framing, AES, legacy ping, chunk packets.
   - `McStorageGolden` -> `mc-storage/tests/golden`: NibbleArray, sections, region files, a vanilla-written chunk, lists.
-  - `McWorldLightGolden` -> `mc-world/tests/golden`: lighting and `World.setBlock` replayed on a real vanilla `World`.
+  - `McWorldLightGolden` -> `mc-world/tests/golden`: lighting, `World.setBlock`, block behaviours, ticks, entities and random ticks replayed on a real vanilla `World`.
+  - `McWorldBiomes` -> `mc-world/src/biome/vanilla.rs` (the biome table) and `mc-world/tests/golden`: `getFloatTemperature`.
   - `McWorldInventoryGolden` -> `mc-server/tests/inventory_golden`: inventory NBT, `ContainerPlayer` layout, S30/S2F.
   - `McEntityGolden` -> `mc-server/tests/entity_golden`: S0C/S1C/S20 from a real `EntityPlayer`, `multiplyBy32AndRound`.
   - `McCollisionGolden` -> `mc-world/tests/golden`: `getCollidingBoundingBoxes` and `isBlockFullCube` for every block and metadata value.
@@ -187,7 +189,7 @@ Expected limitations (not bugs at the current stage):
 - Chests, crops, water and lava pop back after placing.
 - Edits that would make a door react near a redstone source (lever, button, redstone torch...) are refused.
 - Edits next to blocks that are not ported yet (crops, cactus, sugar cane, redstone, chests...) are refused; water and lava wait at such blocks instead of flowing past them.
-- Saplings do not grow and mushrooms do not spread: random ticks are not ported.
+- Saplings do not grow (tree generation), grass does not spread, leaves do not decay, crops and cactus do not grow: their random ticks are not ported yet.
 - Water and lava cannot be placed yet (buckets are not ported); they flow in worlds that already contain them.
 - Damage, death and knockback between players do nothing.
 - Survival digging does not break blocks.

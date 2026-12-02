@@ -569,28 +569,9 @@ impl Server {
             stack.size = size;
         }
         match outcome {
-            PlaceOutcome::Used(Some(placed)) => {
-                let (px, py, pz) = placed.pos;
-                if let Some(def) = self.world.blocks().def(placed.block) {
-                    let sound = def.info.sound;
-                    let volume = (sound.volume + 1.0) / 2.0;
-                    let pitch = sound.pitch * 0.8;
-                    let at = (
-                        f64::from(px as f32 + 0.5),
-                        f64::from(py as f32 + 0.5),
-                        f64::from(pz as f32 + 0.5),
-                    );
-                    let packet = SoundEffect::new(sound.place, at.0, at.1, at.2, volume, pitch);
-                    let range = if volume > 1.0 {
-                        f64::from(16.0 * volume)
-                    } else {
-                        16.0
-                    };
-                    self.send_to_all_near(None, at, range, &packet);
-                }
-            }
             PlaceOutcome::Unsupported(u) => debug!("not placing at ({x}, {y}, {z}): {u:?}"),
-            PlaceOutcome::Used(None) | PlaceOutcome::Refused => {}
+            // The place sound is a world sound of the edit.
+            PlaceOutcome::Used(_) | PlaceOutcome::Refused => {}
         }
         if !creative && let Ok(slot) = usize::try_from(self.players[index].inventory.current_item) {
             self.players[index].inventory.set(slot, Some(stack));

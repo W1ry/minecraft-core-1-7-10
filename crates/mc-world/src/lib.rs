@@ -7,6 +7,7 @@
 //! Specifications: `docs/rust-migration/04_Modules/World_Blocks_and_Items.md`
 //! and `docs/rust-migration/04_Modules/World_Simulation_and_Gen.md`.
 
+pub mod biome;
 pub mod block;
 pub mod chunk;
 pub mod collision;
@@ -15,6 +16,7 @@ pub mod entity;
 pub mod inventory;
 pub mod item;
 pub mod light;
+pub mod random_tick;
 pub mod tick;
 pub mod worldgen;
 

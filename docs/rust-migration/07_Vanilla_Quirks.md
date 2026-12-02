@@ -68,4 +68,8 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | A falling block removes its block on its first tick, not when it spawns, so for one tick both exist. | `EntityFallingBlock.onUpdate` | **Kept.** |
 | A plant that loses its ground is cleared with flag 2: its neighbours are not told, so a plant on top of it (or anything else around) does not react until something else changes. | `BlockBush.checkAndDropBlock` | **Kept.** |
 | A sapling placed with item damage above 7 keeps the high bits in its metadata; it drops `clamp(meta & 7, 0, 5)`. | `BlockSapling.damageDropped` | **Kept.** |
+| The random-tick pass visits the active chunks in `HashSet<ChunkCoordIntPair>` order, which depends on the table's size, and the table never shrinks: the order (and so where `updateLCG` lands) depends on how many chunks were ever active at once. | `World.activeChunkSet` | **Kept.** |
+| Flowing water and lava are random-ticked as well as scheduled, so they keep moving now and then even with no update pending. | `BlockDynamicLiquid.updateTick` | **Kept.** |
+| The lightning roll `rand.nextInt(100000)` runs for every active chunk every tick, even when it is not raining. | `WorldServer.func_147456_g` | **Kept.** |
+| `BiomeGenBase.getBiome` checks `id <= biomeList.length` instead of `<`, so id 256 would throw (stored biome bytes never reach it). | `BiomeGenBase.getBiome` | **Kept** (unreachable). |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

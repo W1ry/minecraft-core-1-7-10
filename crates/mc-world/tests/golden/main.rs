@@ -24,6 +24,7 @@ use mc_world::edit::{PlaceOutcome, User};
 use mc_world::entity::falling::EntityFallingBlock;
 use mc_world::entity::list::EntityList;
 use mc_world::entity::{Entity, WorldEntity};
+use mc_world::random_tick::RandomTicks;
 use mc_world::tick::TickList;
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, LightType, Lighting};
 use mc_world::{ItemRegistry, ItemStack};
@@ -117,6 +118,10 @@ fn lighting_matches_vanilla() {
     let mut falling = Vec::new();
     let mut entities = EntityList::new();
     let mut next_id = 0;
+    // Random ticks and every sound played.
+    let mut random = RandomTicks::new(0, &mut JavaRandom::new(0));
+    let mut expected_sounds = Vec::new();
+    let mut sounds = Vec::new();
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
         if name == "seed" {
@@ -141,6 +146,23 @@ fn lighting_matches_vanilla() {
                 block: a[6] as u16,
                 metadata: a[7],
             });
+            continue;
+        }
+        if let Some(sound) = name.strip_prefix("sound_") {
+            let bits = |hi: i32, lo: i32| {
+                f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
+            };
+            expected_sounds.push((
+                sound.replace('_', "."),
+                [bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])].map(f64::to_bits),
+                a[6] as u32,
+                a[7] as u32,
+            ));
+            continue;
+        }
+        if name == "seed_world" {
+            random.update_lcg = a[0];
+            random.ambient_countdown = a[1];
             continue;
         }
         if name == "drop" {
@@ -230,6 +252,25 @@ fn lighting_matches_vanilla() {
                     "step {step}: {name} {a:?}"
                 );
             }
+            "biome" => {
+                light
+                    .chunks
+                    .0
+                    .get_mut(&(a[0], a[1]))
+                    .unwrap()
+                    .biomes_mut()
+                    .fill(a[2] as u8);
+            }
+            "random_ticks" => {
+                let player = [(
+                    f64::from(a[0]) + 0.5,
+                    f64::from(a[1]),
+                    f64::from(a[2]) + 0.5,
+                )];
+                for _ in 0..a[3] {
+                    random.tick(&mut light, &player, 2);
+                }
+            }
             "update_tick" => {
                 let id = light.block_id(a[0], a[1], a[2]);
                 let b = blocks.behavior(id).cloned().expect("a ported block");
@@ -269,6 +310,7 @@ fn lighting_matches_vanilla() {
                         let schedules = std::mem::take(&mut view.schedules);
                         drops.append(&mut view.drops);
                         effects.append(&mut view.effects);
+                        sounds.append(&mut view.sounds);
                         for f in std::mem::take(&mut view.falling) {
                             let base = Entity::new(next_id, JavaRandom::new(0), (0, 0), 0);
                             next_id += 1;
@@ -286,6 +328,7 @@ fn lighting_matches_vanilla() {
                         Lighting::new(&mut chunks, &blocks, true, &mut queue).with_rand(&mut rand);
                     entities.update(&mut view, &items);
                     let schedules = std::mem::take(&mut view.schedules);
+                    sounds.append(&mut view.sounds);
                     drops.append(&mut view.drops);
                     effects.append(&mut view.effects);
                     drop(view);
@@ -342,6 +385,7 @@ fn lighting_matches_vanilla() {
         let schedules = std::mem::take(&mut light.schedules);
         drops.append(&mut light.drops);
         effects.append(&mut light.effects);
+        sounds.append(&mut light.sounds);
         drop(light);
         apply(&mut ticks, &chunks, &blocks, schedules, now);
     }
@@ -351,6 +395,18 @@ fn lighting_matches_vanilla() {
     assert_eq!(got, expected_drops, "block drops");
     assert_eq!(effects, expected_effects, "aux effects");
     assert_eq!(falling, expected_falling, "falling blocks");
+    let got: Vec<_> = sounds
+        .iter()
+        .map(|s| {
+            (
+                s.name.to_owned(),
+                [s.pos.0, s.pos.1, s.pos.2].map(f64::to_bits),
+                s.volume.to_bits(),
+                s.pitch.to_bits(),
+            )
+        })
+        .collect();
+    assert_eq!(got, expected_sounds, "sounds");
 }
 
 /// Adds the recorded `scheduleBlockUpdate` calls to the tick list (the
@@ -366,5 +422,21 @@ fn apply(
         let (x, y, z) = s.pos;
         let loaded = (0..256).contains(&y) && chunks.0.contains_key(&(x >> 4, z >> 4));
         ticks.schedule(blocks, s.pos, s.block, s.delay, 0, now, loaded);
+    }
+}
+
+#[rustfmt::skip]
+mod biome_vectors;
+
+#[test]
+fn biome_temperatures_match_vanilla() {
+    let biomes = mc_world::biome::Biomes::vanilla();
+    for &(id, x, y, z, want) in biome_vectors::TEMPERATURES {
+        let b = biomes.get(id).expect("registered biome");
+        assert_eq!(
+            biomes.temperature(b, x, y, z).to_bits(),
+            want,
+            "biome {id} at ({x}, {y}, {z})"
+        );
     }
 }

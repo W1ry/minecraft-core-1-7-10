@@ -219,6 +219,14 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
         }
     }
 
+    /// `World.getPrecipitationHeight(x, z)` (0 where no chunk is loaded).
+    pub fn precipitation_height(&mut self, x: i32, z: i32) -> i32 {
+        let blocks = self.blocks;
+        self.chunks.chunk_mut(x >> 4, z >> 4).map_or(0, |c| {
+            c.precipitation_height(blocks, (x & 15) as usize, (z & 15) as usize)
+        })
+    }
+
     /// `World.getFullBlockLightValue(x, y, z)`: the brighter of sky and
     /// block light, without the time of day (0 below the world, the top
     /// layer above it, 0 where no chunk is loaded).

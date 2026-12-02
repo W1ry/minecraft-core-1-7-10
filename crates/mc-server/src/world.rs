@@ -22,7 +22,6 @@ use std::sync::{Arc, mpsc};
 
 use bytes::Bytes;
 use mc_core::JavaRandom;
-use mc_core::math::floor_double;
 use mc_protocol::chunk::{BIOMES_LEN, SECTIONS, SectionView, compress, extract_chunk};
 use mc_protocol::packets::play::clientbound::{BlockChange, ChunkData, MultiBlockChange};
 use mc_world::edit::{TickRun, WorldSound};
@@ -30,6 +29,7 @@ use mc_world::entity::falling::{self as entity_falling, EntityFallingBlock};
 use mc_world::entity::item::{self as entity_item, EntityItem};
 use mc_world::entity::list::EntityList;
 use mc_world::entity::{Entity, WorldEntity};
+use mc_world::random_tick::RandomTicks;
 use mc_world::tick::TickList;
 use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, Lighting};
 use mc_world::{ItemRegistry, ItemStack};
@@ -138,6 +138,8 @@ pub struct World {
     items: Arc<ItemRegistry>,
     /// The loaded entities (item entities; players live in the server).
     pub entities: EntityList,
+    /// `updateLCG`, `ambientTickCountdown` and the active chunk set.
+    random_ticks: RandomTicks,
     /// `Entity.nextEntityID`, shared by players and other entities.
     next_entity_id: i32,
     /// `Math.random()`'s generator.
@@ -161,8 +163,6 @@ pub struct World {
     light_queue: LightQueue,
     /// `World.rand` (unseeded in vanilla).
     rand: JavaRandom,
-    /// `activeChunkSet`, reused between ticks.
-    active: FxHashSet<ChunkPos>,
     /// `getTotalWorldTime()`.
     pub total_time: i64,
     /// `getWorldTime()` (time of day).
@@ -237,7 +237,12 @@ impl World {
     #[must_use]
     pub fn new(blocks: Arc<BlockRegistry>, items: Arc<ItemRegistry>, io: ChunkIo) -> Self {
         let (done_tx, done_rx) = mpsc::channel();
+        let mut rand = JavaRandom::new_unseeded();
+        // World(): updateLCG = new Random().nextInt(), then
+        // ambientTickCountdown = rand.nextInt(12000).
+        let random_ticks = RandomTicks::new(JavaRandom::new_unseeded().next_int(), &mut rand);
         Self {
+            random_ticks,
             blocks,
             items,
             entities: EntityList::new(),
@@ -254,8 +259,7 @@ impl World {
             next_generation: 0,
             has_sky: true,
             light_queue: LightQueue::default(),
-            rand: JavaRandom::new_unseeded(),
-            active: FxHashSet::default(),
+            rand,
             total_time: 0,
             world_time: 0,
             do_daylight_cycle: true,
@@ -402,46 +406,25 @@ impl World {
         Some(-1)
     }
 
-    /// `WorldServer.func_147456_g`, lighting part: the active chunks are
-    /// those within `radius` chunks of a player (`activeChunkSet`); one
-    /// random block near a random player is re-lit (`playerCheckLight`),
-    /// then each loaded active chunk runs its relight checks and
-    /// `func_150804_b(false)`.
+    /// `WorldServer.func_147456_g`: the active chunks around `players`
+    /// (`radius` = the view distance), the light check near a random player,
+    /// cave ambience, water freezing, chunk light ticks and random block
+    /// ticks ([`mc_world::random_tick`]).
     pub fn tick_chunks(&mut self, players: &[(f64, f64, f64)], radius: i32) {
-        let mut active = std::mem::take(&mut self.active);
-        active.clear();
-        for &(x, _, z) in players {
-            let (cx, cz) = (floor_double(x / 16.0), floor_double(z / 16.0));
-            for dx in -radius..=radius {
-                for dz in -radius..=radius {
-                    active.insert((cx + dx, cz + dz));
-                }
-            }
-        }
-        let mut light = Lighting::new(
-            &mut self.columns,
-            &self.blocks,
-            self.has_sky,
-            &mut self.light_queue,
-        );
-        if !players.is_empty() {
-            let len = i32::try_from(players.len()).unwrap_or(i32::MAX);
-            let (px, py, pz) = players[self.rand.next_int_bounded(len) as usize];
-            let x = floor_double(px) + self.rand.next_int_bounded(11) - 5;
-            let y = floor_double(py) + self.rand.next_int_bounded(11) - 5;
-            let z = floor_double(pz) + self.rand.next_int_bounded(11) - 5;
-            light.update_all_light_types(x, y, z);
-        }
-        for &(cx, cz) in &active {
-            if light.chunks.chunk(cx, cz).is_none() {
-                // Vanilla would load it; chunks around players are loaded
-                // by the player manager anyway.
-                continue;
-            }
-            light.enqueue_relight_checks(cx, cz);
-            light.tick_chunk(cx, cz);
-        }
-        self.active = active;
+        let tile_drops = self.tile_drops;
+        let recorded = {
+            let mut view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            )
+            .with_rand(&mut self.rand);
+            view.tile_drops = tile_drops;
+            self.random_ticks.tick(&mut view, players, radius);
+            Recorded::take(&mut view)
+        };
+        self.finish_edit(recorded);
     }
 
     /// The loaded world for reads and block edits (lighting included).

@@ -474,6 +474,25 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         TickRun::Ran
     }
 
+    /// A random tick (`updateTick` from `func_147456_g`) of block `id` at a
+    /// position. Blocks whose `updateTick` (or a reaction it can start) is
+    /// not ported skip it: vanilla would have run it.
+    pub fn random_tick_block(&mut self, x: i32, y: i32, z: i32, id: u16) {
+        if missing_hook(self.blocks, id, &["updateTick"]).is_some() {
+            return;
+        }
+        let Some(behavior) = self.behavior(id) else {
+            // Block's own updateTick does nothing.
+            return;
+        };
+        if self.check_area(x, y, z, behavior.reach()).is_err()
+            || behavior.refuse_tick(self, x, y, z).is_some()
+        {
+            return;
+        }
+        behavior.update_tick(self, x, y, z);
+    }
+
     /// Whether `setBlock(x, y, z, block, _, 3)` can run with ported
     /// behaviour only: the new block's `onBlockAdded` / tile entity, the old
     /// block's destruction hooks and the neighbours' updates.
@@ -909,6 +928,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             return PlaceOutcome::Unsupported(u);
         }
         if self.set_block(x, y, z, double, metadata) {
+            self.play_place_sound(double, x, y, z);
             stack.size -= 1;
             PlaceOutcome::Used(Some(Placed {
                 pos: (x, y, z),
@@ -917,6 +937,24 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         } else {
             PlaceOutcome::Used(None)
         }
+    }
+
+    /// The place sound `ItemBlock` / `ItemSlab` play for a placed block.
+    fn play_place_sound(&mut self, block: u16, x: i32, y: i32, z: i32) {
+        let Some(def) = self.blocks.def(block) else {
+            return;
+        };
+        let sound = def.info.sound;
+        self.sounds.push(WorldSound {
+            name: sound.place,
+            pos: (
+                f64::from(x as f32 + 0.5),
+                f64::from(y as f32 + 0.5),
+                f64::from(z as f32 + 0.5),
+            ),
+            volume: (sound.volume + 1.0) / 2.0,
+            pitch: sound.pitch * 0.8,
+        });
     }
 
     /// `ItemBlock.onItemUse`.
@@ -979,6 +1017,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             {
                 b.on_block_placed_by(self, x, y, z, placer);
             }
+            self.play_place_sound(block, x, y, z);
             stack.size -= 1;
             PlaceOutcome::Used(Some(Placed {
                 pos: (x, y, z),

@@ -76,7 +76,61 @@ public class McWorldLightGolden {
                 (WorldProvider) null, new Profiler());
         }
         protected IChunkProvider createChunkProvider() { return new Provider(this); }
-        protected int getRenderDistanceChunks() { return 10; }
+        protected int getRenderDistanceChunks() { return renderDistance; }
+        int renderDistance = 10;
+
+        /** Block classes whose updateTick the port runs on a random tick;
+         *  the others are skipped there, and so here. */
+        static final Set<String> PORTED_RANDOM_TICKS = new HashSet<>(Arrays.asList(
+            "BlockTorch", "BlockFlower", "BlockTallGrass", "BlockDeadBush", "BlockMushroom", "BlockDynamicLiquid"));
+
+        void setLcg(int lcg, int countdown) throws Exception {
+            this.updateLCG = lcg;
+            Field f = World.class.getDeclaredField("ambientTickCountdown");
+            f.setAccessible(true);
+            f.setInt(this, countdown);
+        }
+
+        /** WorldServer.func_147456_g (minus weather, which never happens
+         *  here) on this World. */
+        void randomTicks() {
+            super.func_147456_g();
+            Iterator it = this.activeChunkSet.iterator();
+            while (it.hasNext()) {
+                net.minecraft.world.ChunkCoordIntPair p = (net.minecraft.world.ChunkCoordIntPair) it.next();
+                int bx = p.chunkXPos * 16, bz = p.chunkZPos * 16;
+                Chunk c = this.getChunkFromChunkCoords(p.chunkXPos, p.chunkZPos);
+                this.func_147467_a(bx, bz, c);
+                c.func_150804_b(false);
+                if (this.rand.nextInt(100000) == 0 && this.isRaining() && this.isThundering()) {
+                    throw new IllegalStateException("no weather here");
+                }
+                if (this.rand.nextInt(16) == 0) {
+                    this.updateLCG = this.updateLCG * 3 + 1013904223;
+                    int r = this.updateLCG >> 2;
+                    int x = r & 15, z = r >> 8 & 15;
+                    int top = this.getPrecipitationHeight(x + bx, z + bz);
+                    if (this.isBlockFreezableNaturally(x + bx, top - 1, z + bz)) {
+                        this.setBlock(x + bx, top - 1, z + bz, net.minecraft.init.Blocks.ice);
+                    }
+                }
+                ExtendedBlockStorage[] sections = c.getBlockStorageArray();
+                for (int i = 0; i < sections.length; i++) {
+                    ExtendedBlockStorage s = sections[i];
+                    if (s != null && s.getNeedsRandomTick()) {
+                        for (int k = 0; k < 3; k++) {
+                            this.updateLCG = this.updateLCG * 3 + 1013904223;
+                            int r = this.updateLCG >> 2;
+                            int x = r & 15, z = r >> 8 & 15, y = r >> 16 & 15;
+                            Block b = s.getBlockByExtId(x, y, z);
+                            if (b.getTickRandomly() && PORTED_RANDOM_TICKS.contains(b.getClass().getSimpleName())) {
+                                b.updateTick(this, x + bx, y + s.getYLocation(), z + bz, this.rand);
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // WorldServer's scheduled updates (World only has empty stubs).
         final TreeSet<NextTickListEntry> tree = new TreeSet<>();
@@ -228,6 +282,29 @@ public class McWorldLightGolden {
         op("use", item, damage, x, y, z, side, hx, hy, hz, bits(yaw), r ? 1 : 0, stack.stackSize);
     }
 
+    /** Sets World.updateLCG and ambientTickCountdown. */
+    static void seedWorld(int lcg, int countdown) throws Exception {
+        op("seed_world", lcg, countdown);
+        world.setLcg(lcg, countdown);
+    }
+
+    /** Fills chunk (cx, cz)'s biome bytes with one biome. */
+    static void biome(int cx, int cz, int id) {
+        op("biome", cx, cz, id);
+        Arrays.fill(chunk(cx, cz).getBiomeArray(), (byte) id);
+    }
+
+    /** n random-tick passes with the player standing at (x + 0.5, y, z + 0.5)
+     *  and a render distance of 2 (the loaded 5x5 chunks). */
+    static void randomTicks(int x, int y, int z, int n) {
+        op("random_ticks", x, y, z, n);
+        player.setPosition(x + 0.5, y, z + 0.5);
+        if (!world.playerEntities.contains(player)) world.playerEntities.add(player);
+        world.renderDistance = 2;
+        for (int i = 0; i < n; i++) world.randomTicks();
+        world.renderDistance = 10;
+    }
+
     /** Block.updateTick (the random tick) n times with World.rand. */
     static void updateTick(int x, int y, int z, int n) {
         op("update_tick", x, y, z, n);
@@ -364,7 +441,11 @@ public class McWorldLightGolden {
             public void markBlockForUpdate(int x, int y, int z) {}
             public void markBlockForRenderUpdate(int x, int y, int z) {}
             public void markBlockRangeForRenderUpdate(int a, int b, int c, int d, int e, int f) {}
-            public void playSound(String n, double x, double y, double z, float v, float p) {}
+            public void playSound(String n, double x, double y, double z, float v, float p) {
+                long a = Double.doubleToRawLongBits(x), b = Double.doubleToRawLongBits(y), c = Double.doubleToRawLongBits(z);
+                op("sound_" + n.replace('.', '_'), (int) (a >>> 32), (int) a, (int) (b >>> 32), (int) b,
+                    (int) (c >>> 32), (int) c, Float.floatToRawIntBits(v), Float.floatToRawIntBits(p));
+            }
             public void playSoundToNearExcept(EntityPlayer p, String n, double x, double y, double z, float v, float pi) {}
             public void spawnParticle(String n, double a, double b, double c, double d, double e, double f) {}
             public void onEntityCreate(Entity e) {}
@@ -762,6 +843,20 @@ public class McWorldLightGolden {
         use(6, 2, 24, 4, -18, 1, 8, 16, 8, 0.0F);
         setBlock(25, 5, -18, 8, 0);
         ticks(40);
+        snapshot();
+
+        // Random ticks (WorldServer.func_147456_g) around a player in
+        // chunk (0, 0): the active chunks in HashSet order, the light check,
+        // cave ambience, water freezing in a cold biome, and the random
+        // ticks of the ported blocks (the plants above among them).
+        seed(2024);
+        seedWorld(123456789, 0);
+        biome(0, 0, 12);
+        randomTicks(8, 6, 8, 600);
+        snapshot();
+        seedWorld(-987654321, 3);
+        randomTicks(8, 30, 8, 600);
+        ticks(20);
         snapshot();
 
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) setPopulated(cx, cz);
