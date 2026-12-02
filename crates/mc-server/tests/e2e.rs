@@ -1705,6 +1705,42 @@ async fn a_lever_is_placed_and_flipped() {
     );
     let on = block_change_at(&mut steve, lever).await;
     assert_eq!((on.block_id, on.metadata), (69, placed.metadata | 8));
+    // Redstone dust laid next to the lever on carries its power (15).
+    let dust = ItemStackWire {
+        item_id: 331,
+        count: 64,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(dust.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2 + 1,
+            direction: 1,
+            stack: Some(dust),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let wire = (ground.0, 4, ground.2 + 1);
+    let laid = next_matching(&mut steve, |p| match p {
+        PlayClientbound::BlockChange(c)
+            if (c.x, i32::from(c.y), c.z) == wire && c.metadata == 15 =>
+        {
+            Some(c.block_id)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(laid, 55, "powered dust beside the lever");
     drop(steve);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);

@@ -76,7 +76,7 @@ Done:
 - Farming: hoes and farmland, wheat, carrots and potatoes, cactus and sugar cane, pumpkin and melon stems, vines.
 - Fire: flint and steel, fire charges, spreading and burning away, burning forever on netherrack, still lava setting fire.
 - Ray tracing (`World.rayTraceBlocks` with every block's selection bounds) and buckets of water and lava.
-- Redstone power sources: levers, buttons, redstone torches (with burnout), blocks of redstone, and doors opened by power.
+- Redstone power sources: levers, buttons, redstone torches (with burnout), blocks of redstone, and doors opened by power; redstone dust.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
@@ -167,7 +167,7 @@ Run the full pass **once**, before the final commit:
   - placing and breaking blocks with two players;
   - players seeing each other: spawn, sneak metadata, movement, arm swing, leave;
   - item entities: Q drop seen by another player, pickup, and a dropped stack surviving a restart;
-  - a torch dropping when its block is broken, a door placed and opened, sand falling, a fire lit with flint and steel, water poured and taken with buckets, a lever placed and flipped.
+  - a torch dropping when its block is broken, a door placed and opened, sand falling, a fire lit with flint and steel, water poured and taken with buckets, a lever placed and flipped, powered dust beside it.
 - **`mc-network/tests/connection.rs`**: transport, encryption, status.
 - **`mc-server/tests/crate_dag.rs`**: fails on any forbidden crate dependency (dev-dependencies included).
 - `cargo clippy --workspace --all-targets -- -D warnings` as part of the Definition of Done (§5). There is no CI; run both locally.
@@ -195,11 +195,12 @@ Expected to work:
 17. Flint and steel and fire charges light fire (with the ignite sound). Fire spreads through planks, leaves, wool and logs and burns them away, burns out on its own on stone or grass, and burns forever on netherrack; still lava sets wood near it alight.
 18. Buckets take still water and lava (a stack of empty buckets fills one at a time) and pour them back out, onto the ground, against walls and over tall grass or flowers (washed away); flowing water cannot be taken. In creative the bucket stays as it is.
 19. Levers go on walls, floors and ceilings and click on and off; buttons go on walls and come back out after a second (wooden ones after a second and a half). A redstone torch goes out when the block it stands on is powered and powers the block above it; flipped too fast it burns out with a fizz and comes back later. Iron and wooden doors open next to a powered lever, button, torch or block of redstone, or a block powered by one, and close again.
+20. Redstone dust goes on solid tops and glowstone, carries power fifteen blocks (one less per block), climbs up and down one-block steps, powers the block it lies on and what it points into (doors, a block with a torch on it), and drops when its ground is broken.
 
 Expected limitations (not bugs at the current stage):
 - Chests and cocoa beans pop back after placing.
-- Edits whose reactions would read power from redstone dust, repeaters, comparators, pressure plates and other unported sources are refused.
-- Edits next to blocks that are not ported yet (cocoa, redstone dust, repeaters, chests...) are refused; water and lava wait at such blocks instead of flowing past them.
+- Edits whose reactions would read power from repeaters, comparators, pressure plates and other unported sources are refused.
+- Edits next to blocks that are not ported yet (cocoa, repeaters, comparators, chests...) are refused; water and lava wait at such blocks instead of flowing past them.
 - Saplings do not grow (tree generation) and cocoa does not grow: their random ticks are not ported yet. Fire that would light TNT or a nether portal waits (neither is ported), and fire does not hurt players. Bone meal does nothing, farmland is not trampled and cactus does not hurt.
 - Damage, death and knockback between players do nothing.
 - Survival digging does not break blocks.

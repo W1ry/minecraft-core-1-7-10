@@ -94,4 +94,8 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | A button's placement keeps bit 8 of whatever metadata the air at the spot had, so a button can be placed already pressed (and never scheduled to come out). | `BlockButton.onBlockPlaced` | **Kept.** |
 | Any entity touching a pressed wooden button lets it out at once (only arrows hold it in). | `BlockButton.activateButton` | **Kept.** |
 | A burnt-out redstone torch only lights again on a random tick or a neighbour change, not on its own schedule. | `BlockRedstoneTorch.updateTick` | **Kept.** |
+| A wire being broken runs a power update on its own spot, which writes metadata into the air; `Chunk.func_150807_a` then overwrites it with 0 after `breakBlock`, so only the extra notifications remain. | `BlockRedstoneWire.breakBlock` | **Kept.** |
+| The wire's `canProvidePower` is a field of the block singleton, switched off while any wire reads the power around it, so every wire in every world stops providing power for that moment. | `BlockRedstoneWire.field_150181_a` | **Kept.** |
+| During one update a door at the end of a wire can open and close several times as the power spreads and settles (one `1003` sound each). | `BlockRedstoneWire.func_150177_e` | **Kept.** |
+| `func_150175_a` takes a source position but is only ever called with the wire itself, so its step checks against the source's height are always true. | `BlockRedstoneWire.func_150175_a` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

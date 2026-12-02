@@ -222,6 +222,7 @@ pub fn places_blocks(item: &VanillaItem) -> bool {
                 | "ItemReed"
                 | "ItemFlintAndSteel"
                 | "ItemFireball"
+                | "ItemRedstone"
         )
 }
 
@@ -337,6 +338,11 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn check_notify(&self, x: i32, y: i32, z: i32) -> Option<&'static str> {
         self.check_neighbours(x, y, z).err().map(|u| u.what)
+    }
+    fn check_area_except(&self, x: i32, y: i32, z: i32, r: i32, skip: u16) -> Option<&'static str> {
+        self.check_area_skipping(x, y, z, r, Some(skip))
+            .err()
+            .map(|u| u.what)
     }
     fn difficulty(&self) -> i32 {
         self.difficulty
@@ -495,6 +501,18 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// Every block within `reach` (cube) is loaded and has ported reactions
     /// (`AREA_HOOKS`), so a reaction spreading from the centre stays ported.
     fn check_area(&self, x: i32, y: i32, z: i32, reach: i32) -> Result<(), Unsupported> {
+        self.check_area_skipping(x, y, z, reach, None)
+    }
+
+    /// [`Self::check_area`], leaving out the reactions of block `skip`.
+    fn check_area_skipping(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        reach: i32,
+        skip: Option<u16>,
+    ) -> Result<(), Unsupported> {
         if !self.check_chunks_exist(
             x - reach,
             y - reach,
@@ -526,6 +544,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     if let Some(what) = self
                         .blocks
                         .behavior(id)
+                        .filter(|_| Some(id) != skip)
                         .and_then(|b| b.refuse_reaction(self, bx, by, bz))
                     {
                         return Err(Unsupported { block: id, what });
@@ -964,6 +983,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         match item.class {
             "ItemDoor" => return self.use_door(item, stack, (x, y, z), side, user.placer),
             "ItemHoe" => return self.use_hoe((x, y, z), side),
+            "ItemRedstone" => return self.use_redstone(stack, (x, y, z), side),
             "ItemFlintAndSteel" | "ItemFireball" => {
                 return self.use_igniter(item, stack, (x, y, z), side);
             }
@@ -1012,6 +1032,46 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         }
         self.set_block(x, y, z, farmland, 0);
         self.tool_damage += 1;
+        PlaceOutcome::Used(None)
+    }
+
+    /// `ItemRedstone.onItemUse`: redstone dust on the air next to the
+    /// clicked face (or in place of a thin snow layer), where the wire can
+    /// lie. No place sound.
+    fn use_redstone(
+        &mut self,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        side: i32,
+    ) -> PlaceOutcome {
+        let snow = self.blocks.id_from_name("snow_layer") == Some(self.block_at(x, y, z));
+        let (x, y, z) = if snow {
+            (x, y, z)
+        } else {
+            offset(x, y, z, side)
+        };
+        let air = self
+            .blocks
+            .def(self.block_at(x, y, z))
+            .is_none_or(|d| d.material.name == "air");
+        if !snow && !air {
+            return PlaceOutcome::Refused;
+        }
+        let Some(wire) = self.blocks.id_from_name("redstone_wire") else {
+            return PlaceOutcome::Refused;
+        };
+        let Some(behavior) = self.behavior(wire) else {
+            return PlaceOutcome::Refused;
+        };
+        if behavior.can_place_block_at(self, x, y, z) {
+            if (0..256).contains(&y) {
+                if let Err(u) = self.check_set_block(x, y, z, wire) {
+                    return PlaceOutcome::Unsupported(u);
+                }
+            }
+            stack.size -= 1;
+            self.set_block(x, y, z, wire, 0);
+        }
         PlaceOutcome::Used(None)
     }
 
@@ -1728,9 +1788,9 @@ mod tests {
         let lever = blocks.id_from_name("lever").unwrap();
         world.set_block_with_flags(5, 5, 3, lever, 5, 2);
         assert!(world.check_set_block(4, 5, 3, 0).is_ok());
-        // Redstone dust two blocks away would be read: refused.
-        let dust = blocks.id_from_name("redstone_wire").unwrap();
-        world.set_block_with_flags(3, 5, 5, dust, 0, 2);
+        // A repeater two blocks away would be read: refused.
+        let repeater = blocks.id_from_name("unpowered_repeater").unwrap();
+        world.set_block_with_flags(3, 5, 5, repeater, 0, 2);
         assert_eq!(
             world.check_set_block(4, 5, 3, 0),
             Err(Unsupported {

@@ -60,6 +60,10 @@ pub trait BlockWorld {
     /// Why `notifyBlocksOfNeighborChange(x, y, z)` would need behaviour
     /// that is not ported (`None`: it would not).
     fn check_notify(&self, x: i32, y: i32, z: i32) -> Option<&'static str>;
+    /// Why a reaction spreading within `r` of a position would need
+    /// behaviour that is not ported, leaving out the reactions of block
+    /// `skip` (which the caller checks itself).
+    fn check_area_except(&self, x: i32, y: i32, z: i32, r: i32, skip: u16) -> Option<&'static str>;
     /// `difficultySetting.getDifficultyId()`.
     fn difficulty(&self) -> i32;
     /// `isBlockHighHumidity(x, y, z)`: the biome's rainfall is above 0.85
@@ -3556,6 +3560,395 @@ impl BlockBehavior for RedstoneTorch {
     }
 }
 
+/// `BlockRedstoneWire.field_150179_b`: the positions to notify after a
+/// power update, iterated like vanilla's `HashSet<ChunkPosition>` (Java 8
+/// `HashMap`: by bucket of the spread hash, then insertion order; the table
+/// only grows, and it belongs to the block, shared by every world).
+#[derive(Debug)]
+struct WireUpdates {
+    capacity: usize,
+    items: Vec<(i32, i32, i32)>,
+    seen: rustc_hash::FxHashSet<(i32, i32, i32)>,
+}
+
+impl WireUpdates {
+    fn add(&mut self, p: (i32, i32, i32)) {
+        if self.seen.insert(p) {
+            self.items.push(p);
+            // HashMap.putVal: the table doubles past 75%.
+            if self.items.len() > self.capacity * 3 / 4 {
+                self.capacity *= 2;
+            }
+        }
+    }
+
+    /// `new ArrayList(set)` then `set.clear()`.
+    fn drain(&mut self) -> Vec<(i32, i32, i32)> {
+        let mask = (self.capacity - 1) as u32;
+        let mut out = std::mem::take(&mut self.items);
+        self.seen.clear();
+        out.sort_by_key(|&(x, y, z)| {
+            // ChunkPosition.hashCode, then HashMap.hash.
+            let h = x
+                .wrapping_mul(8_976_890)
+                .wrapping_add(y.wrapping_mul(981_131))
+                .wrapping_add(z) as u32;
+            (h ^ (h >> 16)) & mask
+        });
+        out
+    }
+}
+
+/// `BlockRedstoneWire`: carries power from 15 down by one per block,
+/// along the ground and up and down steps, and powers what it points into
+/// and the block under it.
+#[derive(Debug)]
+struct Wire {
+    id: u16,
+    /// `canProvidePower`: off while a wire reads the power around it.
+    provides: std::sync::atomic::AtomicBool,
+    updates: std::sync::Mutex<WireUpdates>,
+}
+
+/// The four horizontal neighbours in `func_150175_a`'s order.
+const WIRE_SIDES: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+
+impl Wire {
+    fn new(id: u16) -> Self {
+        Self {
+            id,
+            provides: std::sync::atomic::AtomicBool::new(true),
+            updates: std::sync::Mutex::new(WireUpdates {
+                capacity: 16,
+                items: Vec::new(),
+                seen: rustc_hash::FxHashSet::default(),
+            }),
+        }
+    }
+
+    fn provides(&self) -> bool {
+        self.provides.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `func_150178_a`: the stronger of `level` and the wire there.
+    fn level_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, level: i32) -> i32 {
+        if w.block(x, y, z) == self.id {
+            level.max(i32::from(w.metadata(x, y, z)))
+        } else {
+            level
+        }
+    }
+
+    /// `World.getStrongestIndirectPower`.
+    fn strongest_indirect(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> i32 {
+        let mut best = 0;
+        for (side, (dx, dy, dz)) in FACING.iter().enumerate() {
+            let p = indirect_power_to(w, x + dx, y + dy, z + dz, side as i32);
+            if p >= 15 {
+                return 15;
+            }
+            best = best.max(p);
+        }
+        best
+    }
+
+    /// `func_150175_a`: the wire's power from what powers it and from the
+    /// wires around it (not the one at `from`).
+    fn update_power(
+        &self,
+        w: &mut dyn BlockWorld,
+        (x, y, z): (i32, i32, i32),
+        from: (i32, i32, i32),
+    ) {
+        let meta = i32::from(w.metadata(x, y, z));
+        let (fx, fy, fz) = from;
+        let mut level = self.level_at(w, fx, fy, fz, 0);
+        self.provides
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let strongest = Self::strongest_indirect(w, x, y, z);
+        self.provides
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if strongest > 0 && strongest > level - 1 {
+            level = strongest;
+        }
+        let mut around = 0;
+        for (dx, dz) in WIRE_SIDES {
+            let (nx, nz) = (x + dx, z + dz);
+            let other = (nx, nz) != (fx, fz);
+            if other {
+                around = self.level_at(w, nx, y, nz, around);
+            }
+            if normal_cube(w, nx, y, nz) && !normal_cube(w, x, y + 1, z) {
+                if other && y >= fy {
+                    around = self.level_at(w, nx, y + 1, nz, around);
+                }
+            } else if !normal_cube(w, nx, y, nz) && other && y <= fy {
+                around = self.level_at(w, nx, y - 1, nz, around);
+            }
+        }
+        if around > level {
+            level = around - 1;
+        } else if level > 0 {
+            level -= 1;
+        } else {
+            level = 0;
+        }
+        if strongest > level - 1 {
+            level = strongest;
+        }
+        if meta != level {
+            w.set_metadata_with_notify(x, y, z, level, 2);
+            let mut set = self
+                .updates
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (dx, dy, dz) in [
+                (0, 0, 0),
+                (-1, 0, 0),
+                (1, 0, 0),
+                (0, -1, 0),
+                (0, 1, 0),
+                (0, 0, -1),
+                (0, 0, 1),
+            ] {
+                set.add((x + dx, y + dy, z + dz));
+            }
+        }
+    }
+
+    /// `func_150177_e`: the power update, then the neighbours of every
+    /// changed wire are told.
+    fn update(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        self.update_power(w, (x, y, z), (x, y, z));
+        let list = self
+            .updates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain();
+        for (px, py, pz) in list {
+            w.notify_neighbours(px, py, pz, self.id);
+        }
+    }
+
+    /// `func_150172_m`: a wire there tells its neighbours and theirs.
+    fn notify_wire(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.block(x, y, z) != self.id {
+            return;
+        }
+        for (dx, dy, dz) in [
+            (0, 0, 0),
+            (-1, 0, 0),
+            (1, 0, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+            (0, -1, 0),
+            (0, 1, 0),
+        ] {
+            w.notify_neighbours(x + dx, y + dy, z + dz, self.id);
+        }
+    }
+
+    /// The wires beside and diagonally above or below (`onBlockAdded` and
+    /// `breakBlock`).
+    fn notify_wires_around(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        for (dx, dz) in WIRE_SIDES {
+            self.notify_wire(w, x + dx, y, z + dz);
+        }
+        for (dx, dz) in WIRE_SIDES {
+            let dy = if normal_cube(w, x + dx, y, z + dz) {
+                1
+            } else {
+                -1
+            };
+            self.notify_wire(w, x + dx, y + dy, z + dz);
+        }
+    }
+
+    /// `func_150176_g`: a wire, power source or repeater facing `dir`
+    /// (-1: any wire only) there.
+    fn connects(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, dir: i32) -> bool {
+        let id = w.block(x, y, z);
+        if id == self.id {
+            return true;
+        }
+        let named = |n: &str| w.blocks().id_from_name(n) == Some(id);
+        let meta = i32::from(w.metadata(x, y, z)) & 3;
+        if named("unpowered_repeater") || named("powered_repeater") {
+            // Direction.rotateOpposite.
+            let opposite = [2, 3, 0, 1][meta as usize];
+            if dir == meta || dir == opposite {
+                return true;
+            }
+            return named("powered_repeater") && dir == meta;
+        }
+        w.blocks().def(id).is_some_and(|d| d.info.can_provide_power) && dir != -1
+    }
+
+    /// The wires in the network a change at `(x, y, z)` can reach, and
+    /// what each one's update reads and tells: every block within two of
+    /// them must react with ported behaviour.
+    fn refuse_network(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut queue = std::collections::VecDeque::new();
+        seen.insert((x, y, z));
+        queue.push_back((x, y, z));
+        while let Some((px, py, pz)) = queue.pop_front() {
+            if seen.len() > 1024 {
+                return Some("redstone wire network too large");
+            }
+            if let Some(what) = w
+                .check_area_except(px, py, pz, 2, self.id)
+                .or_else(|| unported_power_near(w, px, py, pz, 2))
+            {
+                return Some(what);
+            }
+            for (dx, dz) in WIRE_SIDES {
+                for dy in -1..=1 {
+                    let n = (px + dx, py + dy, pz + dz);
+                    if w.block(n.0, n.1, n.2) == self.id && seen.insert(n) {
+                        queue.push_back(n);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+impl BlockBehavior for Wire {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "getItemDropped"
+                | "canPlaceBlockAt"
+                | "getCollisionBoundingBoxFromPool"
+                | "isProvidingWeakPower"
+                | "isProvidingStrongPower"
+                | "getItem"
+        )
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        has_solid_top_surface(w, x, y - 1, z)
+            || w.blocks().id_from_name("glowstone") == Some(w.block(x, y - 1, z))
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        self.refuse_network(w, x, y, z)
+    }
+
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        self.refuse_network(w, x, y, z)
+    }
+
+    fn refuse_break(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        self.refuse_network(w, x, y, z)
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        self.update(w, x, y, z);
+        w.notify_neighbours(x, y + 1, z, self.id);
+        w.notify_neighbours(x, y - 1, z, self.id);
+        self.notify_wires_around(w, x, y, z);
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        for (dx, dy, dz) in [
+            (0, 1, 0),
+            (0, -1, 0),
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ] {
+            w.notify_neighbours(x + dx, y + dy, z + dz, self.id);
+        }
+        // Vanilla updates the power of the spot the wire left, too.
+        self.update(w, x, y, z);
+        self.notify_wires_around(w, x, y, z);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if self.can_place_block_at(w, x, y, z) {
+            self.update(w, x, y, z);
+        } else {
+            drop_block_as_item(w, self.id, x, y, z, 0, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        // Items.redstone.
+        Some(331)
+    }
+
+    fn weak_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        if !self.provides() {
+            return 0;
+        }
+        let meta = i32::from(w.metadata(x, y, z));
+        if meta == 0 {
+            return 0;
+        }
+        if side == 1 {
+            return meta;
+        }
+        let side_link = |dx: i32, dz: i32, dir: i32| {
+            self.connects(w, x + dx, y, z + dz, dir)
+                || (!normal_cube(w, x + dx, y, z + dz)
+                    && self.connects(w, x + dx, y - 1, z + dz, -1))
+        };
+        let mut west = side_link(-1, 0, 1);
+        let mut east = side_link(1, 0, 3);
+        let mut north = side_link(0, -1, 2);
+        let mut south = side_link(0, 1, 0);
+        if !normal_cube(w, x, y + 1, z) {
+            let up = |dx: i32, dz: i32| {
+                normal_cube(w, x + dx, y, z + dz) && self.connects(w, x + dx, y + 1, z + dz, -1)
+            };
+            west |= up(-1, 0);
+            east |= up(1, 0);
+            north |= up(0, -1);
+            south |= up(0, 1);
+        }
+        // Unconnected it points every way; otherwise along its line.
+        if (!north && !east && !west && !south && (2..=5).contains(&side))
+            || (side == 2 && north && !west && !east)
+            || (side == 3 && south && !west && !east)
+            || (side == 4 && west && !north && !south)
+            || (side == 5 && east && !north && !south)
+        {
+            meta
+        } else {
+            0
+        }
+    }
+
+    fn strong_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        if self.provides() {
+            self.weak_power(w, x, y, z, side)
+        } else {
+            0
+        }
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -3642,6 +4035,7 @@ pub(crate) fn vanilla_behavior(
             button: Some(true),
         }),
         "BlockCompressedPowered" => Arc::new(RedstoneBlock),
+        "BlockRedstoneWire" => Arc::new(Wire::new(id)),
         "BlockRedstoneTorch" => Arc::new(RedstoneTorch {
             torch: Torch { id },
             lit: blocks.def(id)?.info.name == "minecraft:redstone_torch",

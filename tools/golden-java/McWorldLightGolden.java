@@ -1241,6 +1241,79 @@ public class McWorldLightGolden {
         ticks(10);
         snapshot();
 
+        // Redstone dust (chunks (0, 1) and (0, 2)): laid from a lever,
+        // stepping up a block and back down, branching into an iron door,
+        // fed by a torch, on glowstone and in place of a snow layer, into a
+        // block with a torch on it; cut, its ground broken, switched on and
+        // off.
+        seed(2222);
+        use(69, 0, 4, 4, 28, 1, 8, 16, 8, 0.0F);
+        for (int x = 5; x <= 12; x++) use(331, 0, x, 4, 28, 1, 8, 16, 8, 0.0F);
+        setBlock(13, 5, 28, 1, 0);
+        use(331, 0, 13, 5, 28, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 14, 4, 28, 1, 8, 16, 8, 0.0F);
+        use(76, 0, 13, 5, 28, 2, 8, 8, 0, 0.0F);
+        use(331, 0, 11, 4, 29, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 11, 4, 30, 1, 8, 16, 8, 0.0F);
+        use(330, 0, 11, 4, 31, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 5, 4, 29, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 5, 4, 30, 1, 8, 16, 8, 0.0F);
+        use(324, 0, 5, 4, 31, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 8, 4, 29, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 8, 4, 30, 1, 8, 16, 8, 0.0F);
+        use(330, 0, 8, 4, 31, 1, 8, 16, 8, 0.0F);
+        use(76, 0, 4, 4, 33, 1, 8, 16, 8, 0.0F);
+        for (int x = 5; x <= 8; x++) use(331, 0, x, 4, 33, 1, 8, 16, 8, 0.0F);
+        setBlock(10, 4, 33, 89, 0);
+        use(331, 0, 10, 4, 33, 1, 8, 16, 8, 0.0F);
+        setBlock(11, 5, 33, 78, 0);
+        use(331, 0, 11, 5, 33, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 12, 4, 33, 1, 8, 16, 8, 0.0F);
+        setBlock(15, 5, 25, 1, 0);
+        setBlock(16, 5, 25, 1, 0);
+        use(331, 0, 15, 5, 25, 1, 8, 16, 8, 0.0F);
+        use(69, 0, 16, 5, 25, 1, 8, 16, 8, 0.0F);
+        use(76, 0, 15, 5, 25, 2, 8, 8, 0, 0.0F);
+        activate(16, 6, 25);
+        setBlock(9, 5, 35, 1, 0);
+        use(331, 0, 9, 4, 33, 1, 8, 16, 8, 0.0F);
+        use(331, 0, 9, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(76, 0, 9, 5, 35, 3, 8, 8, 16, 0.0F);
+        ticks(4);
+        snapshot();
+        activate(4, 5, 28);
+        ticks(4);
+        snapshot();
+        harvest(9, 5, 28);
+        ticks(4);
+        snapshot();
+        use(331, 0, 9, 4, 28, 1, 8, 16, 8, 0.0F);
+        setBlock(6, 4, 28, 0, 0);
+        activate(4, 5, 28);
+        ticks(4);
+        harvest(4, 5, 33);
+        ticks(4);
+        snapshot();
+
+        // The order a wire tells its neighbours in (its HashSet of
+        // positions): open wooden doors two blocks from a single wire close
+        // one by one as a lever switches it.
+        for (int round = 0; round < 3; round++) {
+            int cx = -24 + round * 4, cz = -25;
+            use(331, 0, cx, 4, cz, 1, 8, 16, 8, 0.0F);
+            use(69, 0, cx, 4, cz + 1, 1, 8, 16, 8, 0.0F);
+            use(324, 0, cx - 2, 4, cz, 1, 8, 16, 8, 0.0F);
+            use(324, 0, cx + 2, 4, cz, 1, 8, 16, 8, 0.0F);
+            use(324, 0, cx, 4, cz - 2, 1, 8, 16, 8, 0.0F);
+            for (int on = 0; on < 2; on++) {
+                activate(cx - 2, 5, cz);
+                activate(cx + 2, 5, cz);
+                activate(cx, 5, cz - 2);
+                activate(cx, 5, cz + 1);
+            }
+        }
+        snapshot();
+
         // Random ticks (WorldServer.func_147456_g) around a player in
         // chunk (0, 0): the active chunks in HashSet order, the light check,
         // cave ambience, water freezing in a cold biome, and the random
