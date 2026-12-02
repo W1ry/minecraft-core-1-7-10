@@ -173,6 +173,12 @@ pub struct World {
     pub tile_drops: bool,
     /// `skylightSubtracted`: the time of day's dimming of sky light.
     skylight_subtracted: i32,
+    /// The `doFireTick` game rule.
+    pub fire_tick: bool,
+    /// `difficultySetting` (0 peaceful .. 3 hard).
+    pub difficulty: i32,
+    /// `Item.itemRand` (unseeded, shared by every item).
+    item_rand: JavaRandom,
     /// `playAuxSFXAtEntity` calls of edits, for the server to send.
     effects: Vec<mc_world::edit::AuxEffect>,
     /// World spawn point (`SpawnX/Y/Z`).
@@ -267,6 +273,9 @@ impl World {
             do_daylight_cycle: true,
             tile_drops: true,
             skylight_subtracted: mc_world::light::skylight_subtracted(0),
+            fire_tick: true,
+            difficulty: 1,
+            item_rand: JavaRandom::new_unseeded(),
             effects: Vec::new(),
             spawn: (0, 4, 0),
         }
@@ -318,6 +327,7 @@ impl World {
     pub fn update_entities(&mut self) {
         let tile_drops = self.tile_drops;
         let skylight = self.skylight_subtracted;
+        let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
         let recorded = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -325,9 +335,12 @@ impl World {
                 self.has_sky,
                 &mut self.light_queue,
             )
-            .with_rand(&mut self.rand);
+            .with_rand(&mut self.rand)
+            .with_item_rand(&mut self.item_rand);
             view.tile_drops = tile_drops;
             view.skylight_subtracted = skylight;
+            view.fire_tick = fire_tick;
+            view.difficulty = difficulty;
             self.entities.update(&mut view, &self.items);
             Recorded::take(&mut view)
         };
@@ -425,6 +438,7 @@ impl World {
     pub fn tick_chunks(&mut self, players: &[(f64, f64, f64)], radius: i32) {
         let tile_drops = self.tile_drops;
         let skylight = self.skylight_subtracted;
+        let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
         let recorded = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -432,9 +446,12 @@ impl World {
                 self.has_sky,
                 &mut self.light_queue,
             )
-            .with_rand(&mut self.rand);
+            .with_rand(&mut self.rand)
+            .with_item_rand(&mut self.item_rand);
             view.tile_drops = tile_drops;
             view.skylight_subtracted = skylight;
+            view.fire_tick = fire_tick;
+            view.difficulty = difficulty;
             self.random_ticks.tick(&mut view, players, radius);
             Recorded::take(&mut view)
         };
@@ -458,6 +475,7 @@ impl World {
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Lighting<'_, Columns>) -> R) -> R {
         let tile_drops = self.tile_drops;
         let skylight = self.skylight_subtracted;
+        let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
         let (result, recorded) = {
             let mut view = Lighting::new(
                 &mut self.columns,
@@ -465,9 +483,12 @@ impl World {
                 self.has_sky,
                 &mut self.light_queue,
             )
-            .with_rand(&mut self.rand);
+            .with_rand(&mut self.rand)
+            .with_item_rand(&mut self.item_rand);
             view.tile_drops = tile_drops;
             view.skylight_subtracted = skylight;
+            view.fire_tick = fire_tick;
+            view.difficulty = difficulty;
             let result = f(&mut view);
             (result, Recorded::take(&mut view))
         };

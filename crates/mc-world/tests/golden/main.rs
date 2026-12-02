@@ -124,10 +124,21 @@ fn lighting_matches_vanilla() {
     let mut sounds = Vec::new();
     // World.skylightSubtracted, as the generator sets it.
     let mut skylight = 0;
+    // World.difficultySetting and Item.itemRand, as the generator sets them.
+    let mut difficulty = 2;
+    let mut item_rand = JavaRandom::new(0);
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
         if name == "seed" {
             rand.set_seed(i64::from(a[0]));
+            continue;
+        }
+        if name == "item_rand" {
+            item_rand.set_seed(i64::from(a[0]));
+            continue;
+        }
+        if name == "difficulty" {
+            difficulty = a[0];
             continue;
         }
         if name == "aux" {
@@ -197,8 +208,11 @@ fn lighting_matches_vanilla() {
             ));
             continue;
         }
-        let mut light = Lighting::new(&mut chunks, &blocks, true, &mut queue).with_rand(&mut rand);
+        let mut light = Lighting::new(&mut chunks, &blocks, true, &mut queue)
+            .with_rand(&mut rand)
+            .with_item_rand(&mut item_rand);
         light.skylight_subtracted = skylight;
+        light.difficulty = difficulty;
         match name {
             "fill" => {
                 for x in a[0]..=a[3] {
@@ -318,6 +332,17 @@ fn lighting_matches_vanilla() {
                 assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
             }
             "drop_block" => light.drop_block_as_item(a[0], a[1], a[2], a[3]),
+            "portal" => {
+                let fire = blocks.id_from_name("fire").expect("fire");
+                let lit = matches!(
+                    light.check_set_block(a[0], a[1], a[2], fire),
+                    Err(mc_world::edit::Unsupported {
+                        what: "nether portal",
+                        ..
+                    })
+                );
+                assert_eq!(lit, a[3] == 1, "step {step}: {name} {a:?}");
+            }
             "harvest" => assert_eq!(
                 light.harvest_block(a[0], a[1], a[2], a[4] == 1),
                 Ok(a[3] == 1),
@@ -330,8 +355,10 @@ fn lighting_matches_vanilla() {
                     let due = ticks.take_due(&blocks, now);
                     for entry in due {
                         let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
-                            .with_rand(&mut rand);
+                            .with_rand(&mut rand)
+                            .with_item_rand(&mut item_rand);
                         view.skylight_subtracted = skylight;
+                        view.difficulty = difficulty;
                         match view.run_tick(&entry) {
                             TickRun::Ran | TickRun::Skipped => {}
                             TickRun::ChunkMissing => ticks.consume_probe_id(),
@@ -356,8 +383,9 @@ fn lighting_matches_vanilla() {
                         apply(&mut ticks, &chunks, &blocks, schedules, now);
                     }
                     // updateEntities.
-                    let mut view =
-                        Lighting::new(&mut chunks, &blocks, true, &mut queue).with_rand(&mut rand);
+                    let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
+                        .with_rand(&mut rand)
+                        .with_item_rand(&mut item_rand);
                     entities.update(&mut view, &items);
                     let schedules = std::mem::take(&mut view.schedules);
                     sounds.append(&mut view.sounds);

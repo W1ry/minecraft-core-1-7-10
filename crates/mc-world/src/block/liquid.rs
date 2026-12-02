@@ -339,16 +339,113 @@ impl Liquid {
     }
 }
 
+/// `isFlammable`: the block's material burns.
+fn flammable(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    w.blocks()
+        .def(w.block(x, y, z))
+        .is_some_and(|d| d.material.can_burn)
+}
+
+fn burns_around(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    [
+        (-1, 0, 0),
+        (1, 0, 0),
+        (0, 0, -1),
+        (0, 0, 1),
+        (0, -1, 0),
+        (0, 1, 0),
+    ]
+    .iter()
+    .any(|&(dx, dy, dz)| flammable(w, x + dx, y + dy, z + dz))
+}
+
+/// `BlockStaticLiquid.updateTick` for lava: a random walk up to two
+/// blocks up looking for air beside something flammable, or (no walk)
+/// three tries at the air above a flammable block beside it.
+fn lava_sets_fire(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+    let Some(fire) = w.blocks().id_from_name("fire") else {
+        return;
+    };
+    let steps = w.rand().next_int_bounded(3);
+    let (mut x, mut y, mut z) = (x, y, z);
+    for _ in 0..steps {
+        x += w.rand().next_int_bounded(3) - 1;
+        y += 1;
+        z += w.rand().next_int_bounded(3) - 1;
+        let b = w.block(x, y, z);
+        if w.blocks().fast(b).is_air {
+            if burns_around(w, x, y, z) {
+                w.set_block_with_flags(x, y, z, fire, 0, 3);
+                return;
+            }
+        } else if w.blocks().fast(b).blocks_movement {
+            return;
+        }
+    }
+    if steps == 0 {
+        let (ox, oz) = (x, z);
+        for _ in 0..3 {
+            let tx = ox + w.rand().next_int_bounded(3) - 1;
+            let tz = oz + w.rand().next_int_bounded(3) - 1;
+            if w.blocks().fast(w.block(tx, y + 1, tz)).is_air && flammable(w, tx, y, tz) {
+                w.set_block_with_flags(tx, y + 1, tz, fire, 0, 3);
+            }
+        }
+    }
+}
+
+/// [`lava_sets_fire`] read-only on a copy of the random: where fire would
+/// go (each new fire's `onBlockAdded` draws its tick delay).
+fn lava_fire_targets(
+    w: &dyn BlockWorld,
+    rand: &mut mc_core::JavaRandom,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Vec<(i32, i32, i32)> {
+    let mut out = Vec::new();
+    let steps = rand.next_int_bounded(3);
+    let (mut x, mut y, mut z) = (x, y, z);
+    for _ in 0..steps {
+        x += rand.next_int_bounded(3) - 1;
+        y += 1;
+        z += rand.next_int_bounded(3) - 1;
+        let b = w.block(x, y, z);
+        if w.blocks().fast(b).is_air {
+            if burns_around(w, x, y, z) {
+                out.push((x, y, z));
+                return out;
+            }
+        } else if w.blocks().fast(b).blocks_movement {
+            return out;
+        }
+    }
+    if steps == 0 {
+        let (ox, oz) = (x, z);
+        for _ in 0..3 {
+            let tx = ox + rand.next_int_bounded(3) - 1;
+            let tz = oz + rand.next_int_bounded(3) - 1;
+            if w.blocks().fast(w.block(tx, y + 1, tz)).is_air
+                && !out.contains(&(tx, y + 1, tz))
+                && flammable(w, tx, y, tz)
+            {
+                out.push((tx, y + 1, tz));
+                // BlockFire.onBlockAdded: the first update's delay.
+                rand.next_int_bounded(10);
+            }
+        }
+    }
+    out
+}
+
 impl BlockBehavior for Liquid {
     fn ports(&self, hook: &str) -> bool {
-        // Still lava's update is its random fire spreading (not ported);
-        // still water's does nothing.
-        if hook == "updateTick" {
-            return self.dynamic || !self.lava;
-        }
+        // Still lava's update sets fire around it; still water's does
+        // nothing.
         matches!(
             hook,
-            "onNeighborBlockChange"
+            "updateTick"
+                | "onNeighborBlockChange"
                 | "onBlockAdded"
                 | "quantityDropped"
                 | "getItemDropped"
@@ -414,8 +511,20 @@ impl BlockBehavior for Liquid {
     fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
         if self.dynamic {
             self.flow(w, x, y, z);
+        } else if self.lava {
+            lava_sets_fire(w, x, y, z);
         }
-        // Still water's update does nothing; still lava's (fire spreading)
-        // is not ported, see `ports`.
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if self.dynamic || !self.lava {
+            return None;
+        }
+        // Where this update would set fire (a copy of World.rand).
+        let fire = w.blocks().id_from_name("fire")?;
+        let mut rand = w.rand_snapshot();
+        lava_fire_targets(w, &mut rand, x, y, z)
+            .into_iter()
+            .find_map(|(fx, fy, fz)| w.check_edit(fx, fy, fz, fire))
     }
 }

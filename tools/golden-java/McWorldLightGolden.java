@@ -74,6 +74,7 @@ public class McWorldLightGolden {
             super(new SaveHandlerMP(), "golden",
                 new WorldSettings(0L, WorldSettings.GameType.SURVIVAL, false, false, WorldType.FLAT),
                 (WorldProvider) null, new Profiler());
+            this.difficultySetting = net.minecraft.world.EnumDifficulty.NORMAL;
         }
         protected IChunkProvider createChunkProvider() { return new Provider(this); }
         protected int getRenderDistanceChunks() { return renderDistance; }
@@ -92,7 +93,7 @@ public class McWorldLightGolden {
             "BlockTorch", "BlockFlower", "BlockTallGrass", "BlockDeadBush", "BlockMushroom", "BlockDynamicLiquid",
             "BlockGrass", "BlockMycelium", "BlockIce", "BlockSnowBlock", "BlockSnow", "BlockOldLeaf", "BlockNewLeaf",
             "BlockFarmland", "BlockCrops", "BlockCarrot", "BlockPotato", "BlockCactus", "BlockReed",
-            "BlockStem", "BlockVine"));
+            "BlockStem", "BlockVine", "BlockFire", "BlockStaticLiquid"));
 
         void setLcg(int lcg, int countdown) throws Exception {
             this.updateLCG = lcg;
@@ -339,6 +340,33 @@ public class McWorldLightGolden {
     /** ItemInWorldManager.removeBlock. */
     static void harvest(int x, int y, int z) {
         harvest(x, y, z, false);
+    }
+
+    /** World.difficultySetting. */
+    static void difficulty(int d) {
+        op("difficulty", d);
+        world.difficultySetting = net.minecraft.world.EnumDifficulty.getDifficultyEnum(d);
+    }
+
+    /** Seeds Item.itemRand (shared by every item). */
+    static void itemRand(long s) throws Exception {
+        op("item_rand", (int) s);
+        Field f = net.minecraft.item.Item.class.getDeclaredField("itemRand");
+        f.setAccessible(true);
+        ((java.util.Random) f.get(null)).setSeed(s);
+    }
+
+    /** Whether fire at (x, y, z) would light a nether portal: an empty
+     *  BlockPortal.Size along either axis. */
+    static void portal(int x, int y, int z) throws Exception {
+        boolean found = false;
+        Field e = net.minecraft.block.BlockPortal.Size.class.getDeclaredField("field_150864_e");
+        e.setAccessible(true);
+        for (int axis = 1; axis <= 2; axis++) {
+            net.minecraft.block.BlockPortal.Size s = new net.minecraft.block.BlockPortal.Size(world, x, y, z, axis);
+            if (s.func_150860_b() && e.getInt(s) == 0) found = true;
+        }
+        op("portal", x, y, z, found ? 1 : 0);
     }
 
     /** Block.dropBlockAsItem(world, x, y, z, metadata, fortune); the block stays. */
@@ -1034,6 +1062,72 @@ public class McWorldLightGolden {
         setBlock(-28, 6, 18, 0, 0);
         setBlock(-25, 9, 27, 0, 0);
         snapshot();
+
+        // Fire (chunks (-1, -2) and (0, -2), the second a jungle): flint and
+        // steel and fire charges, fire spreading through planks, leaves,
+        // wool and logs and burning them away, burning out, burning forever
+        // on netherrack, still lava setting fire, nether portal frames, at
+        // three difficulties.
+        seed(8080);
+        itemRand(8181);
+        player.capabilities.isCreativeMode = false;
+        biome(-1, -2, 1);
+        biome(0, -2, 21);
+        use(259, 0, -10, 4, -24, 1, 8, 16, 8, 0.0F);
+        use(385, 0, -12, 4, -27, 1, 8, 16, 8, 0.0F);
+        use(259, 0, -10, 4, -24, 1, 8, 16, 8, 0.0F);
+        use(259, 0, -10, 4, -22, 0, 8, 0, 8, 0.0F);
+        fill(-6, 5, -26, -2, 5, -22, 5, 0);
+        fill(-6, 6, -26, -2, 6, -22, 18, 4);
+        fill(-4, 7, -25, -3, 7, -23, 35, 3);
+        fill(-5, 5, -20, -5, 8, -20, 17, 0);
+        setBlock(-4, 8, -24, 51, 0);
+        setBlock(-12, 4, -20, 87, 0);
+        setBlock(-12, 5, -20, 51, 0);
+        fill(2, 5, -26, 6, 5, -22, 5, 0);
+        fill(2, 6, -26, 6, 6, -22, 18, 4);
+        setBlock(4, 7, -24, 51, 0);
+        setBlock(10, 4, -25, 11, 0);
+        setBlock(11, 5, -25, 5, 0);
+        setBlock(10, 6, -24, 5, 0);
+        setBlock(9, 5, -26, 35, 0);
+        updateTick(10, 4, -25, 80);
+        fill(-8, 5, -18, -8, 10, -18, 35, 0);
+        setBlock(-9, 5, -18, 51, 0);
+        fill(-14, 5, -24, -14, 7, -24, 17, 0);
+        setBlock(-13, 5, -24, 51, 0);
+        updateTick(-13, 5, -24, 200);
+        fill(-11, 5, -20, -11, 9, -20, 35, 0);
+        fill(-12, 6, -20, -12, 9, -20, 35, 0);
+        updateTick(-12, 5, -20, 300);
+        snapshot();
+        ticks(300);
+        snapshot();
+        difficulty(3);
+        ticks(300);
+        difficulty(0);
+        ticks(200);
+        snapshot();
+        fill(9, 5, -19, 10, 5, -19, 49, 0);
+        fill(9, 9, -19, 10, 9, -19, 49, 0);
+        fill(8, 6, -19, 8, 8, -19, 49, 0);
+        fill(11, 6, -19, 11, 8, -19, 49, 0);
+        fill(9, 5, -17, 10, 5, -17, 49, 0);
+        fill(9, 9, -17, 9, 9, -17, 49, 0);
+        fill(8, 6, -17, 8, 8, -17, 49, 0);
+        fill(11, 6, -17, 11, 8, -17, 49, 0);
+        fill(13, 5, -20, 13, 5, -19, 49, 0);
+        fill(13, 9, -20, 13, 9, -19, 49, 0);
+        fill(13, 6, -21, 13, 8, -21, 49, 0);
+        fill(13, 6, -18, 13, 8, -18, 49, 0);
+        portal(9, 6, -19);
+        portal(10, 8, -19);
+        portal(9, 7, -18);
+        portal(9, 6, -17);
+        portal(13, 6, -20);
+        portal(13, 8, -19);
+        portal(12, 6, -20);
+        difficulty(2);
 
         // Random ticks (WorldServer.func_147456_g) around a player in
         // chunk (0, 0): the active chunks in HashSet order, the light check,

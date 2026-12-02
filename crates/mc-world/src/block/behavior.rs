@@ -48,6 +48,15 @@ pub trait BlockWorld {
     fn notify_neighbours(&mut self, x: i32, y: i32, z: i32, block: u16);
     /// `World.rand`.
     fn rand(&mut self) -> &mut mc_core::JavaRandom;
+    /// A copy of `World.rand` as it is now (to see what an update would do).
+    fn rand_snapshot(&self) -> mc_core::JavaRandom;
+    /// The `doFireTick` game rule.
+    fn fire_tick(&self) -> bool;
+    /// `difficultySetting.getDifficultyId()`.
+    fn difficulty(&self) -> i32;
+    /// `isBlockHighHumidity(x, y, z)`: the biome's rainfall is above 0.85
+    /// (`None` where the biome is not generated yet or not loaded).
+    fn high_humidity(&self, x: i32, z: i32) -> Option<bool>;
     /// `playSoundEffect(x, y, z, name, volume, pitch)`.
     fn play_sound(&mut self, name: &'static str, x: f64, y: f64, z: f64, volume: f32, pitch: f32);
     /// `!provider.hasNoSky`.
@@ -55,6 +64,10 @@ pub trait BlockWorld {
     /// `provider.isHellWorld` (only the overworld exists: `false`).
     fn is_hell_world(&self) -> bool {
         false
+    }
+    /// `provider instanceof WorldProviderEnd` (no sky and not the Nether).
+    fn is_end(&self) -> bool {
+        !self.has_sky() && !self.is_hell_world()
     }
     /// `checkChunksExist(x1, y1, z1, x2, y2, z2)`.
     fn chunks_exist(&self, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> bool;
@@ -2395,6 +2408,388 @@ impl BlockBehavior for Vine {
     }
 }
 
+/// `BlockFire.func_149843_e`: (block, encouragement, flammability). The
+/// acacia and dark oak stairs are missing in vanilla too.
+const FIRE_TABLE: &[(&str, i32, i32)] = &[
+    ("planks", 5, 20),
+    ("double_wooden_slab", 5, 20),
+    ("wooden_slab", 5, 20),
+    ("fence", 5, 20),
+    ("oak_stairs", 5, 20),
+    ("birch_stairs", 5, 20),
+    ("spruce_stairs", 5, 20),
+    ("jungle_stairs", 5, 20),
+    ("log", 5, 5),
+    ("log2", 5, 5),
+    ("leaves", 30, 60),
+    ("leaves2", 30, 60),
+    ("bookshelf", 30, 20),
+    ("tnt", 15, 100),
+    ("tallgrass", 60, 100),
+    ("double_plant", 60, 100),
+    ("yellow_flower", 60, 100),
+    ("red_flower", 60, 100),
+    ("wool", 30, 60),
+    ("vine", 15, 100),
+    ("coal_block", 5, 5),
+    ("hay_block", 60, 20),
+    ("carpet", 60, 20),
+];
+
+/// The six neighbours in `tryCatchFire`'s order, with their odds.
+const FIRE_CATCH: [(i32, i32, i32, i32); 6] = [
+    (1, 0, 0, 300),
+    (-1, 0, 0, 300),
+    (0, -1, 0, 250),
+    (0, 1, 0, 250),
+    (0, 0, -1, 300),
+    (0, 0, 1, 300),
+];
+
+/// `BlockFire`: burns out, spreads to flammable blocks around it and
+/// burns them away; forever on netherrack.
+#[derive(Debug)]
+struct Fire {
+    id: u16,
+    /// (encouragement, flammability) by block id.
+    table: std::sync::OnceLock<Vec<(i32, i32)>>,
+}
+
+impl Fire {
+    fn table(&self, w: &dyn BlockWorld) -> &[(i32, i32)] {
+        self.table.get_or_init(|| {
+            let mut t = vec![(0, 0); 4096];
+            for &(name, e, f) in FIRE_TABLE {
+                if let Some(id) = w.blocks().id_from_name(name) {
+                    t[usize::from(id)] = (e, f);
+                }
+            }
+            t
+        })
+    }
+
+    fn entry(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> (i32, i32) {
+        self.table(w)
+            .get(usize::from(w.block(x, y, z)))
+            .copied()
+            .unwrap_or((0, 0))
+    }
+
+    /// `canBlockCatchFire`.
+    fn can_catch(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        self.entry(w, x, y, z).0 > 0
+    }
+
+    /// `canNeighborBurn`.
+    fn neighbour_burns(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        FIRE_CATCH
+            .iter()
+            .any(|&(dx, dy, dz, _)| self.can_catch(w, x + dx, y + dy, z + dz))
+    }
+
+    /// `canPlaceBlockAt`: on a solid top or next to something that burns.
+    fn supported(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        has_solid_top_surface(w, x, y - 1, z) || self.neighbour_burns(w, x, y, z)
+    }
+
+    /// `getChanceOfNeighborsEncouragingFire`: the best encouragement around
+    /// an air block.
+    fn encouragement(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> i32 {
+        if !w.blocks().fast(w.block(x, y, z)).is_air {
+            return 0;
+        }
+        [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+        ]
+        .iter()
+        .fold(0, |best, &(dx, dy, dz)| {
+            best.max(self.entry(w, x + dx, y + dy, z + dz).0)
+        })
+    }
+
+    /// `tryCatchFire`: a flammable block burns away or catches fire.
+    #[allow(clippy::too_many_arguments)]
+    fn try_catch(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, odds: i32, age: i32) {
+        let flammability = self.entry(w, x, y, z).1;
+        if w.rand().next_int_bounded(odds) < flammability {
+            // (TNT here would be lit: refused in `refuse_tick`.)
+            if w.rand().next_int_bounded(age + 10) < 5 {
+                let meta = (age + w.rand().next_int_bounded(5) / 4).min(15);
+                w.set_block_with_flags(x, y, z, self.id, meta, 3);
+            } else {
+                set_block_to_air(w, x, y, z);
+            }
+        }
+    }
+
+    /// The blocks a fire update could set fire to: air with encouragement,
+    /// and the flammable neighbours (which can burn away first).
+    fn spread_targets(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Vec<(i32, i32, i32)> {
+        let mut out = Vec::new();
+        for bx in x - 1..=x + 1 {
+            for bz in z - 1..=z + 1 {
+                for by in y - 1..=y + 4 {
+                    if (bx, by, bz) == (x, y, z) {
+                        continue;
+                    }
+                    let near = (bx - x).abs() + (by - y).abs() + (bz - z).abs() == 1;
+                    if self.encouragement(w, bx, by, bz) > 0
+                        || (near && self.entry(w, bx, by, bz).1 > 0)
+                    {
+                        out.push((bx, by, bz));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+impl BlockBehavior for Fire {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "quantityDropped"
+                | "canPlaceBlockAt"
+                | "getCollisionBoundingBoxFromPool"
+                | "tickRate"
+        )
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        30
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        0
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        self.supported(w, x, y, z)
+    }
+
+    /// Fire in an empty obsidian frame lights a nether portal.
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if !w.is_end() && (portal_frame(w, x, y, z, 1) || portal_frame(w, x, y, z, 2)) {
+            Some("nether portal")
+        } else {
+            None
+        }
+    }
+
+    /// Going out, a fire tells its neighbours.
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        w.check_reactions(x, y, z, self.id)
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if !w.fire_tick() {
+            return None;
+        }
+        if !w.chunks_exist(x - 2, y - 2, z - 2, x + 2, y + 6, z + 2) {
+            return Some("chunk near a fire not loaded");
+        }
+        if w.high_humidity(x, z).is_none() {
+            return Some("biome not generated");
+        }
+        let tnt = w.blocks().id_from_name("tnt");
+        if FIRE_CATCH
+            .iter()
+            .any(|&(dx, dy, dz, _)| Some(w.block(x + dx, y + dy, z + dz)) == tnt)
+        {
+            return Some("TNT lit by fire");
+        }
+        if let Some(what) = w.check_edit(x, y, z, 0) {
+            return Some(what);
+        }
+        for &(dx, dy, dz, _) in &FIRE_CATCH {
+            let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+            if self.entry(w, nx, ny, nz).1 > 0 {
+                if let Some(what) = w.check_edit(nx, ny, nz, 0) {
+                    return Some(what);
+                }
+            }
+        }
+        self.spread_targets(w, x, y, z)
+            .into_iter()
+            .find_map(|(bx, by, bz)| w.check_edit(bx, by, bz, self.id))
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // (Blocks.portal.tryToCreatePortal found no frame: `refuse_add`.)
+        if self.supported(w, x, y, z) {
+            let delay = self.tick_rate(w) + w.rand().next_int_bounded(10);
+            w.schedule_update(x, y, z, self.id, delay);
+        } else {
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if !self.supported(w, x, y, z) {
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if !w.fire_tick() {
+            return;
+        }
+        let below = w.block(x, y - 1, z);
+        let named = |w: &dyn BlockWorld, n: &str| w.blocks().id_from_name(n) == Some(below);
+        let forever = named(w, "netherrack") || (w.is_end() && named(w, "bedrock"));
+        if !self.supported(w, x, y, z) {
+            // Vanilla carries on with the update after this (no weather
+            // here, so rain never puts it out).
+            set_block_to_air(w, x, y, z);
+        }
+        let age = i32::from(w.metadata(x, y, z));
+        if age < 15 {
+            let next = age + w.rand().next_int_bounded(3) / 2;
+            w.set_metadata_with_notify(x, y, z, next, 4);
+        }
+        let delay = self.tick_rate(w) + w.rand().next_int_bounded(10);
+        w.schedule_update(x, y, z, self.id, delay);
+        if !forever && !self.neighbour_burns(w, x, y, z) {
+            if !has_solid_top_surface(w, x, y - 1, z) || age > 3 {
+                set_block_to_air(w, x, y, z);
+            }
+            return;
+        }
+        if !forever
+            && !self.can_catch(w, x, y - 1, z)
+            && age == 15
+            && w.rand().next_int_bounded(4) == 0
+        {
+            set_block_to_air(w, x, y, z);
+            return;
+        }
+        let humid = w.high_humidity(x, z).unwrap_or(false);
+        let damp = if humid { -50 } else { 0 };
+        for (dx, dy, dz, odds) in FIRE_CATCH {
+            self.try_catch(w, x + dx, y + dy, z + dz, odds + damp, age);
+        }
+        for bx in x - 1..=x + 1 {
+            for bz in z - 1..=z + 1 {
+                for by in y - 1..=y + 4 {
+                    if (bx, by, bz) == (x, y, z) {
+                        continue;
+                    }
+                    let mut odds = 100;
+                    if by > y + 1 {
+                        odds += (by - (y + 1)) * 100;
+                    }
+                    let encouragement = self.encouragement(w, bx, by, bz);
+                    if encouragement <= 0 {
+                        continue;
+                    }
+                    let mut chance = (encouragement + 40 + w.difficulty() * 7) / (age + 30);
+                    if humid {
+                        chance /= 2;
+                    }
+                    if chance > 0 && w.rand().next_int_bounded(odds) <= chance {
+                        let meta = (age + w.rand().next_int_bounded(5) / 4).min(15);
+                        w.set_block_with_flags(bx, by, bz, self.id, meta, 3);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `BlockPortal.Size(world, x, y, z, axis).func_150860_b()` with no
+/// portal blocks inside yet: fire here would light a nether portal
+/// (axis 1 along x, 2 along z).
+fn portal_frame(w: &dyn BlockWorld, x: i32, y: i32, z: i32, axis: i32) -> bool {
+    // BlockPortal.field_150001_a.
+    let (left, right) = if axis == 1 { (3, 1) } else { (2, 0) };
+    let id = |n: &str| w.blocks().id_from_name(n);
+    let (obsidian, fire, portal) = (id("obsidian"), id("fire"), id("portal"));
+    let is = |x: i32, y: i32, z: i32, b: Option<u16>| Some(w.block(x, y, z)) == b;
+    let fill = |x: i32, y: i32, z: i32| {
+        let b = w.block(x, y, z);
+        w.blocks().fast(b).is_air || Some(b) == fire || Some(b) == portal
+    };
+    let start = y;
+    let mut y = y;
+    while y > start - 21 && y > 0 && fill(x, y - 1, z) {
+        y -= 1;
+    }
+    // func_150853_a: the run of fillable blocks on obsidian up to an
+    // obsidian wall.
+    let run = |x: i32, y: i32, z: i32, d: usize| {
+        let (ox, oz) = (VINE_DX[d], VINE_DZ[d]);
+        let mut i = 0;
+        while i < 22 {
+            if !fill(x + ox * i, y, z + oz * i) || !is(x + ox * i, y - 1, z + oz * i, obsidian) {
+                break;
+            }
+            i += 1;
+        }
+        if is(x + ox * i, y, z + oz * i, obsidian) {
+            i
+        } else {
+            0
+        }
+    };
+    let back = run(x, y, z, left) - 1;
+    if back < 0 {
+        return false;
+    }
+    let (bx, bz) = (x + back * VINE_DX[left], z + back * VINE_DZ[left]);
+    let width = run(bx, y, bz, right);
+    if !(2..=21).contains(&width) {
+        return false;
+    }
+    let (rx, rz) = (VINE_DX[right], VINE_DZ[right]);
+    let mut portals = 0;
+    let mut height = 0;
+    'rows: while height < 21 {
+        let py = y + height;
+        for i in 0..width {
+            let (px, pz) = (bx + i * rx, bz + i * rz);
+            if !fill(px, py, pz) {
+                break 'rows;
+            }
+            if is(px, py, pz, portal) {
+                portals += 1;
+            }
+            let wall = if i == 0 {
+                Some((px + VINE_DX[left], pz + VINE_DZ[left]))
+            } else if i == width - 1 {
+                Some((px + rx, pz + rz))
+            } else {
+                None
+            };
+            if let Some((wx, wz)) = wall
+                && !is(wx, py, wz, obsidian)
+            {
+                break 'rows;
+            }
+        }
+        height += 1;
+    }
+    if (0..width).any(|i| !is(bx + i * rx, y + height, bz + i * rz, obsidian)) {
+        height = 0;
+    }
+    (3..=21).contains(&height) && portals == 0
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -2471,6 +2866,10 @@ pub(crate) fn vanilla_behavior(
             })
         }
         "BlockMelon" => Arc::new(Melon),
+        "BlockFire" => Arc::new(Fire {
+            id,
+            table: std::sync::OnceLock::new(),
+        }),
         "BlockVine" => Arc::new(Vine { id }),
         "BlockCactus" => Arc::new(Stalk { id, cactus: true }),
         "BlockReed" => Arc::new(Stalk { id, cactus: false }),

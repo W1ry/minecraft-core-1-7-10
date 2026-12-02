@@ -215,7 +215,13 @@ pub fn places_blocks(item: &VanillaItem) -> bool {
     item_block_metadata(item, 0).is_some()
         || matches!(
             item.class,
-            "ItemDoor" | "ItemHoe" | "ItemSeeds" | "ItemSeedFood" | "ItemReed"
+            "ItemDoor"
+                | "ItemHoe"
+                | "ItemSeeds"
+                | "ItemSeedFood"
+                | "ItemReed"
+                | "ItemFlintAndSteel"
+                | "ItemFireball"
         )
 }
 
@@ -309,6 +315,33 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn notify_neighbours(&mut self, x: i32, y: i32, z: i32, block: u16) {
         Lighting::notify_neighbours(self, x, y, z, block);
+    }
+    fn rand_snapshot(&self) -> mc_core::JavaRandom {
+        self.rand
+            .as_deref()
+            .or(self.own_rand.as_ref())
+            .cloned()
+            .unwrap_or_else(mc_core::JavaRandom::new_unseeded)
+    }
+    fn fire_tick(&self) -> bool {
+        self.fire_tick
+    }
+    fn difficulty(&self) -> i32 {
+        self.difficulty
+    }
+    fn high_humidity(&self, x: i32, z: i32) -> Option<bool> {
+        let byte = self.chunks.chunk(x >> 4, z >> 4)?.biomes()[((z & 15) << 4 | (x & 15)) as usize];
+        if byte == 255 {
+            return None;
+        }
+        // An unregistered id reads as plains.
+        let biomes = crate::biome::vanilla::BIOMES;
+        let rainfall = biomes
+            .iter()
+            .find(|b| b.id == byte)
+            .or_else(|| biomes.iter().find(|b| b.id == crate::biome::PLAINS))
+            .map_or(0.0, |b| b.rainfall);
+        Some(rainfall > 0.85)
     }
     fn rand(&mut self) -> &mut mc_core::JavaRandom {
         match self.rand {
@@ -404,8 +437,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         self.check_neighbours_except(x, y, z, None)
     }
 
-    /// [`Self::check_neighbours`], leaving out neighbours of block `skip`
-    /// (whose reactions the caller checks itself).
+    /// [`Self::check_neighbours`]; with `skip`, it leaves out neighbours of
+    /// that block (whose reactions the caller checks itself) and only
+    /// checks that the others' reactions are ported, not what those set
+    /// off in turn (columns and fires checking each other would loop).
     fn check_neighbours_except(
         &self,
         x: i32,
@@ -427,6 +462,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             }
             if let Some(u) = missing_hook(self.blocks, id, &["onNeighborBlockChange"]) {
                 return Err(u);
+            }
+            if skip.is_some() {
+                continue;
             }
             if let Some(b) = self.blocks.behavior(id)
                 && b.ports("onNeighborBlockChange")
@@ -907,6 +945,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         match item.class {
             "ItemDoor" => return self.use_door(item, stack, (x, y, z), side, user.placer),
             "ItemHoe" => return self.use_hoe((x, y, z), side),
+            "ItemFlintAndSteel" | "ItemFireball" => {
+                return self.use_igniter(item, stack, (x, y, z), side);
+            }
             "ItemSeeds" | "ItemSeedFood" => return self.use_seeds(item, stack, (x, y, z), side),
             "ItemReed" => {
                 let mut everyone = others.to_vec();
@@ -952,6 +993,49 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         }
         self.set_block(x, y, z, farmland, 0);
         self.tool_damage += 1;
+        PlaceOutcome::Used(None)
+    }
+
+    /// `ItemFlintAndSteel.onItemUse` / `ItemFireball.onItemUse`: fire on
+    /// the air block next to the clicked face, with `fire.ignite`; the
+    /// flint and steel wears even when nothing caught, a fire charge is
+    /// used up.
+    fn use_igniter(
+        &mut self,
+        item: &VanillaItem,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        side: i32,
+    ) -> PlaceOutcome {
+        let (x, y, z) = offset(x, y, z, side);
+        let Some(fire) = self.blocks.id_from_name("fire") else {
+            return PlaceOutcome::Refused;
+        };
+        let air = self
+            .blocks
+            .def(self.block_at(x, y, z))
+            .is_none_or(|d| d.material.name == "air");
+        if air {
+            let inside = (0..256).contains(&y);
+            if inside && let Err(u) = self.check_set_block(x, y, z, fire) {
+                return PlaceOutcome::Unsupported(u);
+            }
+            let pitch = self.item_rand().next_float() * 0.4 + 0.8;
+            self.sounds.push(WorldSound {
+                name: "fire.ignite",
+                pos: (f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5),
+                volume: 1.0,
+                pitch,
+            });
+            if inside {
+                self.set_block(x, y, z, fire, 0);
+            }
+        }
+        if item.class == "ItemFlintAndSteel" {
+            self.tool_damage += 1;
+        } else {
+            stack.size -= 1;
+        }
         PlaceOutcome::Used(None)
     }
 
@@ -1433,6 +1517,25 @@ mod tests {
                 what: "onNeighborBlockChange"
             })
         );
+    }
+
+    /// Fire next to TNT would light it (an entity that is not ported):
+    /// its update waits.
+    #[test]
+    fn fire_beside_tnt_waits() {
+        let blocks = BlockRegistry::vanilla();
+        let mut grid = flat(&blocks);
+        let lookup = RegistryLookup(&blocks);
+        let c = grid.chunk_mut(0, 0).unwrap();
+        c.set_block_raw(&lookup, true, 5, 5, 5, 51, 0);
+        c.set_block_raw(&lookup, true, 9, 5, 9, 51, 0);
+        c.set_block_raw(&lookup, true, 6, 5, 5, 46, 0);
+        c.biomes_mut().fill(crate::biome::PLAINS);
+        let mut queue = LightQueue::default();
+        let world = Lighting::new(&mut grid, &blocks, true, &mut queue);
+        let fire = blocks.behavior(51).unwrap();
+        assert_eq!(fire.refuse_tick(&world, 5, 5, 5), Some("TNT lit by fire"));
+        assert_eq!(fire.refuse_tick(&world, 9, 5, 9), None);
     }
 
     #[test]

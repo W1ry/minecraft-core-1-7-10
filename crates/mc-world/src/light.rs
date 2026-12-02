@@ -126,9 +126,17 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub tool_damage: i32,
     /// Falling blocks to spawn (`new EntityFallingBlock`).
     pub falling: Vec<crate::edit::FallingSpawn>,
+    /// The `doFireTick` game rule.
+    pub fire_tick: bool,
+    /// `World.difficultySetting` (0 peaceful .. 3 hard).
+    pub difficulty: i32,
     /// `World.rand` (a private one when the caller gave none).
     pub(crate) rand: Option<&'a mut mc_core::JavaRandom>,
     pub(crate) own_rand: Option<mc_core::JavaRandom>,
+    /// `Item.itemRand`, shared by every item (a private one when the
+    /// caller gave none).
+    pub(crate) item_rand: Option<&'a mut mc_core::JavaRandom>,
+    pub(crate) own_item_rand: Option<mc_core::JavaRandom>,
 }
 
 impl<M: ChunkMap + ?Sized> std::fmt::Debug for Lighting<'_, M> {
@@ -161,8 +169,29 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             effects: Vec::new(),
             falling: Vec::new(),
             tool_damage: 0,
+            fire_tick: true,
+            difficulty: 2,
             rand: None,
             own_rand: None,
+            item_rand: None,
+            own_item_rand: None,
+        }
+    }
+
+    /// Uses `rand` as `Item.itemRand`.
+    #[must_use]
+    pub fn with_item_rand(mut self, rand: &'a mut mc_core::JavaRandom) -> Self {
+        self.item_rand = Some(rand);
+        self
+    }
+
+    /// `Item.itemRand`.
+    pub fn item_rand(&mut self) -> &mut mc_core::JavaRandom {
+        match self.item_rand {
+            Some(ref mut r) => r,
+            None => self
+                .own_item_rand
+                .get_or_insert_with(mc_core::JavaRandom::new_unseeded),
         }
     }
 

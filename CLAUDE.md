@@ -74,6 +74,7 @@ Done:
 - Block drops (`dropBlockAsItem`), torches, ladders, doors, falling sand and gravel, flowers, saplings, tall grass, dead bushes, mushrooms.
 - Random ticks (`func_147456_g`): mushrooms spread, flowing water and lava move on, still water freezes in cold biomes, cave ambience, grass and mycelium spread and die, leaves decay, ice and snow melt.
 - Farming: hoes and farmland, wheat, carrots and potatoes, cactus and sugar cane, pumpkin and melon stems, vines.
+- Fire: flint and steel, fire charges, spreading and burning away, burning forever on netherrack, still lava setting fire.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
@@ -163,7 +164,7 @@ Run the full pass **once**, before the final commit:
   - placing and breaking blocks with two players;
   - players seeing each other: spawn, sneak metadata, movement, arm swing, leave;
   - item entities: Q drop seen by another player, pickup, and a dropped stack surviving a restart;
-  - a torch dropping when its block is broken, a door placed and opened, sand falling.
+  - a torch dropping when its block is broken, a door placed and opened, sand falling, a fire lit with flint and steel.
 - **`mc-network/tests/connection.rs`**: transport, encryption, status.
 - **`mc-server/tests/crate_dag.rs`**: fails on any forbidden crate dependency (dev-dependencies included).
 - `cargo clippy --workspace --all-targets -- -D warnings` as part of the Definition of Done (§5). There is no CI; run both locally.
@@ -188,12 +189,13 @@ Expected to work:
 14. Q drops one item, ctrl+Q the stack, and dragging an item out of the creative inventory throws it. Items fall, bounce, slide further on ice, float along water currents, burn in lava and fire, merge into stacks, and are picked up after 2 seconds with the pop sound. Thrown items stay after a restart and vanish after 5 minutes (1 minute for creative drops).
 15. A hoe turns grass and dirt into farmland (a survival hoe wears out); farmland near water darkens and stays, far from it dries back to dirt unless planted. Seeds, carrots and potatoes go on farmland and grow over time in the light, dropping their crop and seeds when grown. Cactus goes on sand and breaks when a block is put beside it; sugar cane goes on grass, dirt or sand next to water and drops when the water goes. Both grow three high.
 16. Pumpkin and melon seeds go on farmland; the stem grows and then sets a pumpkin or melon beside it on farmland, dirt or grass. Vines go on the side of a solid block, spread over walls and hang down over time, and fall when their block is broken.
+17. Flint and steel and fire charges light fire (with the ignite sound). Fire spreads through planks, leaves, wool and logs and burns them away, burns out on its own on stone or grass, and burns forever on netherrack; still lava sets wood near it alight.
 
 Expected limitations (not bugs at the current stage):
 - Chests, cocoa beans, water and lava pop back after placing.
 - Edits that would make a door react near a redstone source (lever, button, redstone torch...) are refused.
 - Edits next to blocks that are not ported yet (cocoa, redstone, chests...) are refused; water and lava wait at such blocks instead of flowing past them.
-- Saplings do not grow (tree generation), cocoa does not grow, fire does not exist: their random ticks are not ported yet. Bone meal does nothing, farmland is not trampled and cactus does not hurt.
+- Saplings do not grow (tree generation) and cocoa does not grow: their random ticks are not ported yet. Fire that would light TNT or a nether portal waits (neither is ported), and fire does not hurt players. Bone meal does nothing, farmland is not trampled and cactus does not hurt.
 - Water and lava cannot be placed yet (buckets are not ported); they flow in worlds that already contain them.
 - Damage, death and knockback between players do nothing.
 - Survival digging does not break blocks.

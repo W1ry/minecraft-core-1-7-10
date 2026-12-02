@@ -205,6 +205,13 @@ impl Server {
         world.world_time = info.world_time;
         world.do_daylight_cycle = info.game_rules.get_bool("doDaylightCycle");
         world.tile_drops = info.game_rules.get_bool("doTileDrops");
+        world.fire_tick = info.game_rules.get_bool("doFireTick");
+        // MinecraftServer: hardcore worlds are always hard.
+        world.difficulty = if props.hardcore {
+            3
+        } else {
+            props.difficulty.clamp(0, 3)
+        };
         Self {
             view_radius: props.view_distance.clamp(3, 20),
             game_type: GameType::from_id(props.gamemode),

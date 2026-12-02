@@ -1523,6 +1523,62 @@ async fn a_torch_drops_when_its_block_is_broken() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn flint_and_steel_lights_a_fire() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-fire-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let above = (ground.0, 4, ground.2);
+    let flint = ItemStackWire {
+        item_id: 259,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(flint.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(flint),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let sound = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SoundEffect(s) if s.name == "fire.ignite" => Some((s.x, s.y, s.z)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        sound,
+        (above.0 * 8 + 4, above.1 * 8 + 4, above.2 * 8 + 4),
+        "fire.ignite at the middle of the lit block"
+    );
+    let lit = block_change_at(&mut steve, above).await;
+    assert_eq!(lit.block_id, 51, "fire on top of the clicked block");
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_door_is_placed_and_opened() {
     use mc_protocol::types::ItemStackWire;
 
