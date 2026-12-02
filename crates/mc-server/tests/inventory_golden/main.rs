@@ -64,7 +64,7 @@ fn window_layout_matches_container_player() {
         };
         let got = match player_window_slot(slot).unwrap() {
             PlayerSlot::Inventory(i) => Some(PlayerSlot::Inventory(i)),
-            PlayerSlot::CraftResult | PlayerSlot::CraftMatrix(_) => None,
+            PlayerSlot::CraftResult | PlayerSlot::CraftMatrix(_) | PlayerSlot::Chest(_) => None,
         };
         assert_eq!(got, expected, "slot {slot}");
     }

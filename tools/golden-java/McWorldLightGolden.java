@@ -15,11 +15,15 @@ import java.nio.file.Files;
 import java.util.*;
 
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockChest;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EnumCreatureType;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.CompressedStreamTools;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.util.ChunkCoordinates;
 import net.minecraft.util.IChatComponent;
 import net.minecraft.init.Bootstrap;
@@ -42,6 +46,7 @@ public class McWorldLightGolden {
     static final StringBuilder ops = new StringBuilder();
     static final StringBuilder snaps = new StringBuilder();
     static int snapshotCount = 0;
+    static String chestNbtHex = "";
 
     static class Provider implements IChunkProvider {
         final World world;
@@ -259,6 +264,11 @@ public class McWorldLightGolden {
                     z = Double.doubleToRawLongBits(e.posZ);
                 op("drop", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z,
                     Item.getIdFromItem(s.getItem()), s.stackSize, s.getMetadata(), item.delayBeforeCanPickup);
+                if (item.delayBeforeCanPickup == 0) {
+                    long mx = Double.doubleToRawLongBits(e.motionX), my = Double.doubleToRawLongBits(e.motionY),
+                        mz = Double.doubleToRawLongBits(e.motionZ);
+                    op("drop_motion", (int) (mx >>> 32), (int) mx, (int) (my >>> 32), (int) my, (int) (mz >>> 32), (int) mz);
+                }
                 return true;
             }
             return super.spawnEntityInWorld(e);
@@ -629,6 +639,30 @@ public class McWorldLightGolden {
     static void seed(long s) {
         op("seed", (int) s);
         world.rand.setSeed(s);
+    }
+
+    static void seedChest(int s) throws Exception {
+        seed(s);
+        Field f = BlockChest.class.getDeclaredField("rand");
+        f.setAccessible(true);
+        ((Random) f.get(Block.getBlockById(54))).setSeed(s);
+        ((Random) f.get(Block.getBlockById(146))).setSeed(s);
+    }
+
+    static void chestPut(int x, int y, int z, int slot, int item, int count, int dmg) {
+        op("chest_put", x, y, z, slot, item, count, dmg);
+        TileEntityChest te = (TileEntityChest) world.getTileEntity(x, y, z);
+        te.setInventorySlotContents(slot, new ItemStack(Item.getItemById(item), count, dmg));
+    }
+
+    static void chestOpen(int x, int y, int z) {
+        op("chest_open", x, y, z);
+        ((TileEntityChest) world.getTileEntity(x, y, z)).openChest();
+    }
+
+    static void chestClose(int x, int y, int z) {
+        op("chest_close", x, y, z);
+        ((TileEntityChest) world.getTileEntity(x, y, z)).closeChest();
     }
 
     static void ticks(int n) {
@@ -2013,13 +2047,102 @@ public class McWorldLightGolden {
         for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) tick(cx, cz);
         snapshot();
 
+        // Chests: single & double chest placement, facings, 3rd-chest refusal,
+        // lid block events & sounds, trapped chest power, and breakBlock drops.
+        fill(1, 50, 1, 14, 58, 14, 0, 0);
+        fill(1, 49, 1, 14, 49, 14, 1, 0); // stone floor
+        // Single chests in all 4 facings (yaws 0, 90, 180, 270)
+        use(54, 0, 2, 49, 2, 1, 8, 16, 8, 0.0f);
+        use(54, 0, 4, 49, 2, 1, 8, 16, 8, 90.0f);
+        use(54, 0, 6, 49, 2, 1, 8, 16, 8, 180.0f);
+        use(54, 0, 8, 49, 2, 1, 8, 16, 8, 270.0f);
+        // initMetadata next to an opaque stone wall and in open space
+        fill(11, 50, 2, 11, 50, 2, 1, 0);
+        setBlock(11, 50, 3, 54, 0);
+        setBlock(13, 50, 3, 54, 0);
+        // Double chest X-aligned (facing 2) and refuse 3rd chest in a row + L-shape
+        use(54, 0, 3, 49, 5, 1, 8, 16, 8, 0.0f);
+        use(54, 0, 4, 49, 5, 1, 8, 16, 8, 0.0f);
+        use(54, 0, 5, 49, 5, 1, 8, 16, 8, 0.0f); // refused (3rd in row)
+        use(54, 0, 3, 49, 6, 1, 8, 16, 8, 0.0f); // refused (adjacent to double chest)
+        // Double chest Z-aligned (facing 5) and refuse 3rd chest
+        use(54, 0, 7, 49, 5, 1, 8, 16, 8, 90.0f);
+        use(54, 0, 7, 49, 6, 1, 8, 16, 8, 90.0f);
+        use(54, 0, 7, 49, 7, 1, 8, 16, 8, 90.0f); // refused
+        // Corner between two single chests (count == 2, neither is double yet)
+        use(54, 0, 11, 49, 5, 1, 8, 16, 8, 0.0f);
+        use(54, 0, 12, 49, 6, 1, 8, 16, 8, 0.0f);
+        use(54, 0, 11, 49, 6, 1, 8, 16, 8, 0.0f); // refused (count > 1)
+        snapshot();
+
+        // Lid block events and open/close sounds
+        seed(123456L);
+        chestOpen(2, 50, 2);
+        ticks(12);
+        chestOpen(2, 50, 2);
+        ticks(2);
+        chestClose(2, 50, 2);
+        ticks(2);
+        chestClose(2, 50, 2);
+        ticks(12);
+        // Double chests: only the -x / -z half plays the sounds (from the
+        // middle of the pair); opening the other half alone stays silent.
+        for (int[] c : new int[][] {{4, 50, 5}, {3, 50, 5}, {7, 50, 6}, {7, 50, 5}}) {
+            chestOpen(c[0], c[1], c[2]);
+            ticks(12);
+            chestClose(c[0], c[1], c[2]);
+            ticks(12);
+        }
+
+        // Trapped chest weak/strong power (dust beside it and below a stone block)
+        use(146, 0, 10, 49, 10, 1, 8, 16, 8, 0.0f);
+        use(331, 0, 11, 49, 10, 1, 8, 16, 8, 0.0f); // redstone dust beside
+        fill(10, 48, 10, 10, 48, 10, 0, 0);
+        fill(10, 47, 10, 10, 47, 10, 1, 0);
+        use(331, 0, 10, 47, 10, 1, 8, 16, 8, 0.0f); // redstone dust below stone (strong power down)
+        chestOpen(10, 50, 10);
+        ticks(2);
+        snapshot();
+        chestOpen(10, 50, 10);
+        ticks(2);
+        snapshot();
+        chestClose(10, 50, 10);
+        chestClose(10, 50, 10);
+        ticks(2);
+        snapshot();
+
+        // Breaking a chest with contents: random stack splitting, position, motion
+        chestPut(2, 50, 2, 0, 4, 64, 0);   // 64 cobblestone
+        chestPut(2, 50, 2, 5, 5, 15, 2);   // 15 birch planks
+        chestPut(2, 50, 2, 26, 267, 1, 10); // damaged iron sword
+        seedChest(987654321);
+        harvest(2, 50, 2);
+        snapshot();
+
+        // Vanilla-written TileEntityChest NBT round-trip vector
+        TileEntityChest nbtChest = new TileEntityChest(0);
+        nbtChest.xCoord = 12; nbtChest.yCoord = 64; nbtChest.zCoord = -5;
+        nbtChest.setCustomName("Vault");
+        nbtChest.setInventorySlotContents(0, new ItemStack(Item.getItemById(4), 64, 0));
+        nbtChest.setInventorySlotContents(13, new ItemStack(Item.getItemById(264), 3, 0));
+        nbtChest.setInventorySlotContents(26, new ItemStack(Item.getItemById(267), 1, 15));
+        NBTTagCompound tag = new NBTTagCompound();
+        nbtChest.writeToNBT(tag);
+        ByteArrayOutputStream nbtBytes = new ByteArrayOutputStream();
+        CompressedStreamTools.write(tag, new DataOutputStream(nbtBytes));
+        StringBuilder hex = new StringBuilder();
+        for (byte b : nbtBytes.toByteArray()) hex.append(String.format("%02x", b & 0xff));
+        chestNbtHex = hex.toString();
+
         StringBuilder out = new StringBuilder();
         out.append("// Generated by tools/golden-java/McWorldLightGolden.java from the vanilla 1.7.10\n");
         out.append("// World/Chunk lighting code. Do not edit.\n\n");
         out.append("/// The script: operation name and up to 12 integer arguments.\n");
         out.append("pub const OPS: &[(&str, [i32; 12])] = &[\n").append(ops).append("];\n\n");
         out.append("/// Per snapshot, the state hash of chunks (-2..=2) x (-2..=2), x-major.\n");
-        out.append("pub const SNAPSHOTS: &[[u64; 25]] = &[\n").append(snaps).append("];\n");
+        out.append("pub const SNAPSHOTS: &[[u64; 25]] = &[\n").append(snaps).append("];\n\n");
+        out.append("/// Vanilla-written `TileEntityChest` NBT (uncompressed).\n");
+        out.append("pub const CHEST_NBT_HEX: &str = \"").append(chestNbtHex).append("\";\n");
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
         System.out.println("wrote " + args[0] + " (" + snapshotCount + " snapshots)");
     }

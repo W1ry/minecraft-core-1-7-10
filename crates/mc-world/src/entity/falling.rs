@@ -80,6 +80,7 @@ impl EntityFallingBlock {
         let [x, y, z] = self.base.pos;
         w.drops.push(BlockDrop {
             pos: (x, y, z),
+            motion: None,
             stack: ItemStack::new(item, 1, damage),
         });
     }

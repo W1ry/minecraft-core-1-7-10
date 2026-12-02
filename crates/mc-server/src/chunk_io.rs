@@ -15,7 +15,7 @@ use mc_storage::{ChunkBlob, RegionFileCache, SaveHandler};
 use mc_world::block::lookup::RegistryLookup;
 use mc_world::chunk::ChunkExtras;
 use mc_world::worldgen::flat::FlatGenerator;
-use mc_world::{BlockRegistry, Chunk};
+use mc_world::{BlockRegistry, Chunk, ItemRegistry};
 use rustc_hash::FxHashMap;
 use tracing::{error, warn};
 
@@ -36,12 +36,23 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
         biomes: Some(Box::new(*chunk.biomes())),
         entities: chunk.extras.entities.clone(),
         tile_entities: {
-            // The raw tile entities, then the pistons (TileEntityPiston).
+            // The raw tile entities, then the pistons and chests.
             let mut list = chunk.extras.tile_entities.clone();
             let mut keys: Vec<_> = chunk.pistons.keys().copied().collect();
             keys.sort_unstable();
             for k in keys {
                 let t = &chunk.pistons[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
+            let mut chest_keys: Vec<_> = chunk.chests.keys().copied().collect();
+            chest_keys.sort_unstable();
+            for k in chest_keys {
+                let t = &chunk.chests[&k];
                 let (x, y, z) = (
                     chunk.x * 16 + i32::from(k & 15),
                     i32::from(k >> 8),
@@ -58,7 +69,7 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
 /// `ChunkBlob` -> `Chunk` (`readChunkFromNBT`). A missing height map is
 /// recomputed (vanilla would fail on it later).
 #[must_use]
-pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry) -> Chunk {
+pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegistry) -> Chunk {
     let mut chunk = Chunk::new(blob.x, blob.z);
     chunk.set_sections(blob.sections);
     if let Some(biomes) = blob.biomes {
@@ -71,16 +82,19 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry) -> Chunk {
     chunk.terrain_populated = blob.terrain_populated;
     chunk.light_populated = blob.light_populated;
     chunk.inhabited_time = blob.inhabited_time;
-    // Piston tile entities are modelled; the others stay raw.
+    // Piston and chest tile entities are modelled; the others stay raw.
     let mut raw = Vec::new();
     for t in blob.tile_entities {
-        match mc_world::tile::PistonTile::from_nbt(&t) {
-            Some(((x, y, z), piston)) => {
-                chunk
-                    .pistons
-                    .insert(mc_world::tile::local_key(x, y, z), piston);
-            }
-            None => raw.push(t),
+        if let Some(((x, y, z), piston)) = mc_world::tile::PistonTile::from_nbt(&t) {
+            chunk
+                .pistons
+                .insert(mc_world::tile::local_key(x, y, z), piston);
+        } else if let Some(((x, y, z), chest)) = mc_world::tile::ChestTile::from_nbt(&t, items) {
+            chunk
+                .chests
+                .insert(mc_world::tile::local_key(x, y, z), chest);
+        } else {
+            raw.push(t);
         }
     }
     chunk.extras = ChunkExtras {
@@ -137,6 +151,8 @@ pub struct ChunkSource {
     pub save_handler: Arc<SaveHandler>,
     /// Block properties (reference counts, height maps).
     pub blocks: Arc<BlockRegistry>,
+    /// Item registry (chest NBT).
+    pub items: Arc<ItemRegistry>,
     /// Terrain generator for missing chunks.
     pub generator: FlatGenerator,
     /// Overworld has sky light.
@@ -233,7 +249,11 @@ fn worker(
                     None => Ok(regions.read_chunk_nbt(&source.world_dir, pos.0, pos.1)),
                 };
                 let loaded = match record {
-                    Err(blob) => Some(blob_to_chunk((*blob).clone(), &source.blocks)),
+                    Err(blob) => Some(blob_to_chunk(
+                        (*blob).clone(),
+                        &source.blocks,
+                        &source.items,
+                    )),
                     Ok(record) => match record {
                         Ok(Some(nbt)) => {
                             match ChunkBlob::from_nbt(&nbt, pos.0, pos.1, source.has_sky, &lookup) {
@@ -244,7 +264,7 @@ fn worker(
                                             pos.0, pos.1, pos.0, pos.1
                                         );
                                     }
-                                    Some(blob_to_chunk(l.blob, &source.blocks))
+                                    Some(blob_to_chunk(l.blob, &source.blocks, &source.items))
                                 }
                                 Err(e) => {
                                     error!("{e}");

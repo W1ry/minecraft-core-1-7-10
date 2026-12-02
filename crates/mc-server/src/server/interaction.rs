@@ -425,7 +425,7 @@ impl Server {
                     }
                     .into(),
                 );
-                self.players[index].sync_inventory_window(&self.items);
+                self.players[index].sync_inventory_window(&self.world, &self.items);
                 self.players[index].add_experience(value, &mut self.world);
                 continue;
             }
@@ -469,10 +469,10 @@ impl Server {
                 }
                 .into(),
             );
-            self.players[index].sync_inventory_window(&self.items);
             if stack.size <= 0 {
                 e.base.set_dead();
             }
+            self.players[index].sync_inventory_window(&self.world, &self.items);
         }
         for s in sounds {
             self.world.play_sound(s);
@@ -827,6 +827,17 @@ impl Server {
                             clicked,
                             &self.items,
                         );
+                    }
+                    if let Some((upper, lower)) = self.world.take_open_chest() {
+                        let dropped = self.players[index].display_gui_chest(
+                            &mut self.world,
+                            upper,
+                            lower,
+                            &self.items,
+                        );
+                        for stack in dropped {
+                            self.drop_item(index, Some(stack), false);
+                        }
                     }
                     if used {
                         return;

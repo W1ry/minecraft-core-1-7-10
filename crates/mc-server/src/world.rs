@@ -196,6 +196,8 @@ pub struct World {
     tile_list: mc_world::tile::TileList,
     /// The players' boxes (`getEntitiesWithinAABB` sees players too).
     pub player_boxes: Vec<mc_world::entity::EntityBox>,
+    /// Players' open chest containers, updated before each tick.
+    pub open_chests: Vec<mc_world::tile::OpenChestViewer>,
     /// `playerEntities`: each player's entity id and feet (orbs fly to
     /// them).
     pub player_positions: Vec<(i32, [f64; 3])>,
@@ -205,6 +207,8 @@ pub struct World {
     effects: Vec<mc_world::edit::AuxEffect>,
     /// Workbench GUI requested by `BlockWorkbench.onBlockActivated`.
     open_workbench: Option<(i32, i32, i32)>,
+    /// Chest GUI requested by `BlockChest.onBlockActivated`: `(upper, lower)`.
+    open_chest: Option<mc_world::tile::ChestCoords>,
     /// World spawn point (`SpawnX/Y/Z`).
     pub spawn: (i32, i32, i32),
 }
@@ -253,6 +257,7 @@ struct Recorded {
     block_events: Vec<mc_world::tile::BlockEvent>,
     tiles_added: mc_world::tile::TileList,
     open_workbench: Option<(i32, i32, i32)>,
+    open_chest: Option<mc_world::tile::ChestCoords>,
 }
 
 impl Recorded {
@@ -268,6 +273,7 @@ impl Recorded {
             block_events: std::mem::take(&mut view.block_events),
             tiles_added: std::mem::take(&mut view.tiles_added),
             open_workbench: view.open_workbench.take(),
+            open_chest: view.open_chest.take(),
         }
     }
 }
@@ -314,12 +320,14 @@ impl World {
             item_rand: JavaRandom::new_unseeded(),
             torch_toggles: Vec::new(),
             player_boxes: Vec::new(),
+            open_chests: Vec::new(),
             player_positions: Vec::new(),
             block_events: mc_world::tile::BlockEventQueue::default(),
             sent_block_events: Vec::new(),
             tile_list: Vec::new(),
             effects: Vec::new(),
             open_workbench: None,
+            open_chest: None,
             spawn: (0, 4, 0),
         }
     }
@@ -333,6 +341,171 @@ impl World {
     /// Consumes a workbench open request recorded by `BlockWorkbench.onBlockActivated`.
     pub fn take_open_workbench(&mut self) -> Option<(i32, i32, i32)> {
         self.open_workbench.take()
+    }
+
+    /// Consumes a chest open request recorded by `BlockChest.onBlockActivated`.
+    pub fn take_open_chest(&mut self) -> Option<mc_world::tile::ChestCoords> {
+        self.open_chest.take()
+    }
+
+    /// Whether a chest tile entity exists at `(x, y, z)`.
+    #[must_use]
+    pub fn chest_exists(&self, (x, y, z): (i32, i32, i32)) -> bool {
+        if !(0..256).contains(&y) {
+            return false;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        self.columns
+            .get(&(x >> 4, z >> 4))
+            .is_some_and(|c| c.chunk.chests.contains_key(&key))
+    }
+
+    /// Read-only view of a single or double chest's slots.
+    #[must_use]
+    pub fn chest_inv(
+        &self,
+        upper: (i32, i32, i32),
+        lower: Option<(i32, i32, i32)>,
+    ) -> Option<mc_world::inventory::ChestInv<'_>> {
+        let get = |(x, y, z): (i32, i32, i32)| {
+            if !(0..256).contains(&y) {
+                return None;
+            }
+            let key = mc_world::tile::local_key(x, y, z);
+            self.columns
+                .get(&(x >> 4, z >> 4))?
+                .chunk
+                .chests
+                .get(&key)
+                .map(|t| &t.contents)
+        };
+        let u = get(upper)?;
+        match lower {
+            Some(l) => Some(mc_world::inventory::ChestInv::Double(u, get(l)?)),
+            None => Some(mc_world::inventory::ChestInv::Single(u)),
+        }
+    }
+
+    /// Mutable view of a single or double chest's slots.
+    pub fn chest_inv_mut(
+        &mut self,
+        upper: (i32, i32, i32),
+        lower: Option<(i32, i32, i32)>,
+    ) -> Option<mc_world::inventory::ChestInvMut<'_>> {
+        let Some(lower_pos) = lower else {
+            if !(0..256).contains(&upper.1) {
+                return None;
+            }
+            let key = mc_world::tile::local_key(upper.0, upper.1, upper.2);
+            let tile = self
+                .columns
+                .get_mut(&(upper.0 >> 4, upper.2 >> 4))?
+                .chunk
+                .chests
+                .get_mut(&key)?;
+            return Some(mc_world::inventory::ChestInvMut::Single(&mut tile.contents));
+        };
+        if !(0..256).contains(&upper.1) || !(0..256).contains(&lower_pos.1) {
+            return None;
+        }
+        let cp1 = (upper.0 >> 4, upper.2 >> 4);
+        let cp2 = (lower_pos.0 >> 4, lower_pos.2 >> 4);
+        let k1 = mc_world::tile::local_key(upper.0, upper.1, upper.2);
+        let k2 = mc_world::tile::local_key(lower_pos.0, lower_pos.1, lower_pos.2);
+        if cp1 == cp2 {
+            let col = self.columns.get_mut(&cp1)?;
+            let mut first = None;
+            let mut second = None;
+            for (&k, t) in &mut col.chunk.chests {
+                if k == k1 {
+                    first = Some(&mut t.contents);
+                } else if k == k2 {
+                    second = Some(&mut t.contents);
+                }
+            }
+            Some(mc_world::inventory::ChestInvMut::Double(first?, second?))
+        } else {
+            let mut first = None;
+            let mut second = None;
+            for (&cp, col) in &mut self.columns.0 {
+                if cp == cp1 {
+                    first = col.chunk.chests.get_mut(&k1).map(|t| &mut t.contents);
+                } else if cp == cp2 {
+                    second = col.chunk.chests.get_mut(&k2).map(|t| &mut t.contents);
+                }
+            }
+            Some(mc_world::inventory::ChestInvMut::Double(first?, second?))
+        }
+    }
+
+    /// Marks the chunk(s) containing a chest modified (after `slotClick`).
+    pub fn mark_chest_modified(
+        &mut self,
+        upper: (i32, i32, i32),
+        lower: Option<(i32, i32, i32)>,
+    ) {
+        if let Some(col) = self.columns.get_mut(&(upper.0 >> 4, upper.2 >> 4)) {
+            col.chunk.modified = true;
+        }
+        if let Some(l) = lower
+            && let Some(col) = self.columns.get_mut(&(l.0 >> 4, l.2 >> 4))
+        {
+            col.chunk.modified = true;
+        }
+    }
+
+    /// `TileEntityChest.openChest()` on `upper` and optional `lower`,
+    /// returning `(inventory_name, is_custom_name, slot_count)`.
+    pub fn open_chest_tiles(
+        &mut self,
+        upper: (i32, i32, i32),
+        lower: Option<(i32, i32, i32)>,
+    ) -> Option<(String, bool, u8)> {
+        let (title, custom, slot_count) = {
+            let get = |(x, y, z): (i32, i32, i32)| {
+                let key = mc_world::tile::local_key(x, y, z);
+                self.columns
+                    .get(&(x >> 4, z >> 4))?
+                    .chunk
+                    .chests
+                    .get(&key)
+            };
+            let u = get(upper)?;
+            match lower {
+                Some(lp) => {
+                    let l = get(lp)?;
+                    if u.is_custom_name() {
+                        (u.inventory_name().to_owned(), true, 54)
+                    } else if l.is_custom_name() {
+                        (l.inventory_name().to_owned(), true, 54)
+                    } else {
+                        ("container.chestDouble".to_owned(), false, 54)
+                    }
+                }
+                None => (u.inventory_name().to_owned(), u.is_custom_name(), 27),
+            }
+        };
+        self.edit(|view| {
+            view.open_chest_tile(upper.0, upper.1, upper.2);
+            if let Some(l) = lower {
+                view.open_chest_tile(l.0, l.1, l.2);
+            }
+        });
+        Some((title, custom, slot_count))
+    }
+
+    /// `TileEntityChest.closeChest()` on `upper` and optional `lower`.
+    pub fn close_chest_tiles(
+        &mut self,
+        upper: (i32, i32, i32),
+        lower: Option<(i32, i32, i32)>,
+    ) {
+        self.edit(|view| {
+            view.close_chest_tile(upper.0, upper.1, upper.2);
+            if let Some(l) = lower {
+                view.close_chest_tile(l.0, l.1, l.2);
+            }
+        });
     }
 
     /// `Entity.nextEntityID++`.
@@ -397,7 +570,12 @@ impl World {
             view.players.clone_from(&self.player_positions);
             self.entities.update(&mut view, &self.items);
             // Then the tile entities.
-            view.tick_tiles(&mut self.entities, &self.items, &mut self.tile_list);
+            view.tick_tiles(
+                &mut self.entities,
+                &self.items,
+                &mut self.tile_list,
+                &self.open_chests,
+            );
             Recorded::take(&mut view)
         };
         self.finish_edit(recorded);
@@ -612,9 +790,13 @@ impl World {
             block_events,
             tiles_added,
             open_workbench,
+            open_chest,
         } = recorded;
         if open_workbench.is_some() {
             self.open_workbench = open_workbench;
+        }
+        if open_chest.is_some() {
+            self.open_chest = open_chest;
         }
         for e in block_events {
             self.block_events.add(e);
@@ -634,7 +816,11 @@ impl World {
         self.effects.extend(effects);
         for d in drops {
             let mut item = self.new_item(d.pos.0, d.pos.1, d.pos.2, d.stack);
-            item.pickup_delay = 10;
+            if let Some(motion) = d.motion {
+                item.base.motion = motion.into();
+            } else {
+                item.pickup_delay = 10;
+            }
             self.spawn_item(item);
         }
         for o in xp_orbs {
@@ -964,6 +1150,21 @@ impl World {
                     );
                     self.tile_list.push(((x, y, z), serial));
                 }
+                let mut chest_keys: Vec<_> = column
+                    .chunk
+                    .chests
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                chest_keys.sort_unstable();
+                for (k, serial) in chest_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
             }
         }
         while let Ok(done) = self.done_rx.try_recv() {
@@ -1074,16 +1275,18 @@ mod tests {
 
     fn world(dir: &std::path::Path) -> World {
         let blocks = Arc::new(BlockRegistry::vanilla());
+        let items = Arc::new(ItemRegistry::vanilla());
         let handler = Arc::new(SaveHandler::open(dir, "world").unwrap());
         let io = ChunkIo::start(ChunkSource {
             world_dir: handler.world_dir().to_path_buf(),
             save_handler: handler,
             blocks: Arc::clone(&blocks),
+            items: Arc::clone(&items),
             generator: FlatGenerator::new("", &blocks),
             has_sky: true,
         })
         .unwrap();
-        World::new(blocks, Arc::new(ItemRegistry::vanilla()), io)
+        World::new(blocks, items, io)
     }
 
     fn wait_ready(world: &mut World, pos: ChunkPos) -> ChunkPayload {

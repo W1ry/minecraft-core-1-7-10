@@ -129,6 +129,7 @@ fn lighting_matches_vanilla() {
     // Block drops: what vanilla spawned (recorded before the op that
     // dropped them) and what the port dropped, compared at the end.
     let mut expected_drops = Vec::new();
+    let mut expected_drop_motions = Vec::new();
     // Experience orbs: as recorded and as dropped.
     let mut expected_xp = Vec::new();
     let mut xp = Vec::new();
@@ -385,6 +386,17 @@ fn lighting_matches_vanilla() {
                 f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
             };
             expected_xp.push(((bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])), a[6]));
+            continue;
+        }
+        if name == "drop_motion" {
+            let bits = |hi: i32, lo: i32| {
+                f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
+            };
+            expected_drop_motions.push((
+                bits(a[0], a[1]).to_bits(),
+                bits(a[2], a[3]).to_bits(),
+                bits(a[4], a[5]).to_bits(),
+            ));
             continue;
         }
         if name == "drop" {
@@ -714,7 +726,7 @@ fn lighting_matches_vanilla() {
                     view.total_time = now;
                     entities.update(&mut view, &items);
                     view.entity_boxes = entities.boxes();
-                    view.tick_tiles(&mut entities, &items, &mut tiles);
+                    view.tick_tiles(&mut entities, &items, &mut tiles, &[]);
                     for e in view.block_events.drain(..) {
                         block_events.add(e);
                     }
@@ -756,6 +768,16 @@ fn lighting_matches_vanilla() {
                     .unwrap()
                     .terrain_populated = true;
             }
+            "chest_put" => {
+                let tile = light.chest_tile_mut(a[0], a[1], a[2]).expect("chest tile");
+                tile.contents[a[3] as usize] = Some(ItemStack::new(a[4] as u16, a[5], a[6]));
+            }
+            "chest_open" => {
+                light.open_chest_tile(a[0], a[1], a[2]);
+            }
+            "chest_close" => {
+                light.close_chest_tile(a[0], a[1], a[2]);
+            }
             "snapshot" => {
                 let expected = &vectors::SNAPSHOTS[a[0] as usize];
                 let mut i = 0;
@@ -787,8 +809,18 @@ fn lighting_matches_vanilla() {
         apply(&mut ticks, &chunks, &blocks, schedules, now);
     }
     assert_eq!(snapshots, vectors::SNAPSHOTS.len());
-    // Every drop spawns with the 10-tick pickup delay of dropBlockAsItem.
-    let got: Vec<_> = drops.into_iter().map(|d| (d.pos, d.stack, 10)).collect();
+    let got_motions: Vec<_> = drops
+        .iter()
+        .filter_map(|d| d.motion.map(|(x, y, z)| (x.to_bits(), y.to_bits(), z.to_bits())))
+        .collect();
+    assert_eq!(got_motions, expected_drop_motions, "chest drop motions");
+    let got: Vec<_> = drops
+        .into_iter()
+        .map(|d| {
+            let delay = if d.motion.is_some() { 0 } else { 10 };
+            (d.pos, d.stack, delay)
+        })
+        .collect();
     assert_eq!(got, expected_drops, "block drops");
     let got: Vec<_> = xp.into_iter().map(|d| (d.pos, d.value)).collect();
     assert_eq!(got, expected_xp, "experience orbs");
@@ -843,4 +875,24 @@ fn biome_temperatures_match_vanilla() {
             "biome {id} at ({x}, {y}, {z})"
         );
     }
+}
+
+#[test]
+fn chest_nbt_round_trip_matches_vanilla() {
+    let items = ItemRegistry::vanilla();
+    let hex = vectors::CHEST_NBT_HEX;
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let vanilla_tag = mc_core::nbt::read(bytes.as_slice()).unwrap();
+    let ((x, y, z), tile) =
+        mc_world::tile::ChestTile::from_nbt(&vanilla_tag, &items).expect("chest nbt");
+    assert_eq!((x, y, z), (12, 64, -5));
+    assert_eq!(tile.custom_name.as_deref(), Some("Vault"));
+    assert_eq!(tile.contents[0], Some(ItemStack::new(4, 64, 0)));
+    assert_eq!(tile.contents[13], Some(ItemStack::new(264, 3, 0)));
+    assert_eq!(tile.contents[26], Some(ItemStack::new(267, 1, 15)));
+    let round_tripped = tile.to_nbt(x, y, z);
+    assert_eq!(round_tripped, vanilla_tag);
 }

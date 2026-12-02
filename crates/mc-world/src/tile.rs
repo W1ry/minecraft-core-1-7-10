@@ -1,18 +1,20 @@
 //! Tile entities the simulation models: `TileEntityPiston` (a block in
-//! motion), block events (`addBlockEvent`, sent as `S24`) and the world's
-//! ticking list of tile entities (`loadedTileEntityList`).
+//! motion), `TileEntityChest` (27-slot chest inventory, lid angle and
+//! open/close events), block events (`addBlockEvent`, sent as `S24`) and
+//! the world's ticking list of tile entities (`loadedTileEntityList`).
 //!
-//! A piston tile entity lives in its chunk ([`crate::Chunk::pistons`]); the
-//! world keeps the order they tick in. Other tile entities (chests,
-//! furnaces...) are still kept as raw NBT and do not tick.
+//! Tile entities live in their chunk ([`crate::Chunk::pistons`],
+//! [`crate::Chunk::chests`]); the world keeps the order they tick in.
+//! Other tile entities (furnaces, signs...) are kept as raw NBT and do
+//! not tick.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mc_core::math::AxisAlignedBB;
-use mc_core::nbt::NbtCompound;
+use mc_core::nbt::{NbtCompound, NbtList, Tag, tag_id};
 
 use crate::entity::list::EntityList;
-use crate::item::ItemRegistry;
+use crate::item::{ItemRegistry, ItemStack};
 use crate::light::{ChunkMap, Lighting};
 
 static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
@@ -106,6 +108,129 @@ impl PistonTile {
         t.last_progress = t.progress;
         Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), t))
     }
+}
+
+/// Number of inventory slots in a single `TileEntityChest`.
+pub const CHEST_SLOTS: usize = 27;
+
+/// `TileEntityChest`: 27-slot chest inventory, optional custom name,
+/// `numPlayersUsing` and lid animation state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChestTile {
+    /// Identity in the ticking list.
+    pub serial: u64,
+    /// `chestContents` (27 slots).
+    pub contents: [Option<ItemStack>; CHEST_SLOTS],
+    /// `customName`.
+    pub custom_name: Option<String>,
+    /// `numPlayersUsing`.
+    pub num_players_using: i32,
+    /// `lidAngle`.
+    pub lid_angle: f32,
+    /// `prevLidAngle`.
+    pub prev_lid_angle: f32,
+    /// `ticksSinceSync`.
+    pub ticks_since_sync: i32,
+    /// `cachedChestType` (`-1` unknown, `0` normal, `1` trapped).
+    pub cached_chest_type: i32,
+    /// `adjacentChestChecked`.
+    pub adjacent_checked: bool,
+}
+
+impl ChestTile {
+    /// `new TileEntityChest(chestType)`.
+    #[must_use]
+    pub fn new(chest_type: i32) -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            contents: std::array::from_fn(|_| None),
+            custom_name: None,
+            num_players_using: 0,
+            lid_angle: 0.0,
+            prev_lid_angle: 0.0,
+            ticks_since_sync: 0,
+            cached_chest_type: chest_type,
+            adjacent_checked: false,
+        }
+    }
+
+    /// `isCustomInventoryName()`: non-empty custom name.
+    #[must_use]
+    pub fn is_custom_name(&self) -> bool {
+        self.custom_name.as_deref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// `getInventoryName()`.
+    #[must_use]
+    pub fn inventory_name(&self) -> &str {
+        if self.is_custom_name() {
+            self.custom_name.as_deref().unwrap_or("container.chest")
+        } else {
+            "container.chest"
+        }
+    }
+
+    /// `writeToNBT`: `id`, `x`, `y`, `z`, `Items`, and optional `CustomName`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "Chest");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        let mut list = NbtList::new();
+        for (i, stack) in self.contents.iter().enumerate() {
+            if let Some(s) = stack {
+                let mut item = NbtCompound::default();
+                item.set_byte("Slot", i as i8);
+                s.write_nbt(&mut item);
+                list.push(Tag::Compound(item));
+            }
+        }
+        c.set_list("Items", list);
+        if self.is_custom_name()
+            && let Some(name) = &self.custom_name
+        {
+            c.set_string("CustomName", name.clone());
+        }
+        c
+    }
+
+    /// `readFromNBT` of a `Chest` tile entity: its position and itself.
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound, items: &ItemRegistry) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "Chest" {
+            return None;
+        }
+        let mut t = Self::new(-1);
+        if let Some(Tag::String(name)) = c.get("CustomName") {
+            t.custom_name = Some(name.clone());
+        }
+        for tag in c.get_list("Items", tag_id::COMPOUND).iter() {
+            if let Tag::Compound(item) = tag {
+                let slot = usize::from(item.get_byte("Slot") as u8);
+                if slot < CHEST_SLOTS {
+                    t.contents[slot] = ItemStack::read_nbt(item, items);
+                }
+            }
+        }
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), t))
+    }
+}
+
+/// Coordinates of a single or double chest (`(upper, lower)`).
+pub type ChestCoords = ((i32, i32, i32), Option<(i32, i32, i32)>);
+
+/// A player currently viewing a chest container, for the 200-tick
+/// `TileEntityChest.updateEntity` resync.
+#[derive(Debug, Clone, Copy)]
+pub struct OpenChestViewer {
+    /// Player's bounding box (`EntityPlayer`).
+    pub box_bb: AxisAlignedBB,
+    /// Upper (or single) chest coordinates.
+    pub upper: (i32, i32, i32),
+    /// Lower chest coordinates if a double chest.
+    pub lower: Option<(i32, i32, i32)>,
 }
 
 /// The key of a block inside its chunk.
@@ -233,7 +358,69 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             .copied()
     }
 
-    /// `World.updateEntities`' tile entity part for the piston tile
+    /// The chest tile entity at a position.
+    #[must_use]
+    pub fn chest_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&ChestTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks.chunk(x >> 4, z >> 4)?.chests.get(&local_key(x, y, z))
+    }
+
+    /// Mutable access to the chest tile entity at a position.
+    pub fn chest_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut ChestTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.chests.get_mut(&local_key(x, y, z))
+    }
+
+    /// `TileEntityChest.openChest()`: increments `numPlayersUsing`, queues
+    /// block event 1, and notifies neighbours at `(x, y, z)` and `(x, y - 1, z)`.
+    pub fn open_chest_tile(&mut self, x: i32, y: i32, z: i32) {
+        let block = self.block_id(x, y, z);
+        let Some(t) = self.chest_tile_mut(x, y, z) else {
+            return;
+        };
+        if t.num_players_using < 0 {
+            t.num_players_using = 0;
+        }
+        t.num_players_using += 1;
+        let count = t.num_players_using;
+        self.block_events.push(BlockEvent {
+            pos: (x, y, z),
+            block,
+            id: 1,
+            param: count,
+        });
+        self.notify_neighbours(x, y, z, block);
+        self.notify_neighbours(x, y - 1, z, block);
+    }
+
+    /// `TileEntityChest.closeChest()`: decrements `numPlayersUsing`, queues
+    /// block event 1, and notifies neighbours at `(x, y, z)` and `(x, y - 1, z)`.
+    pub fn close_chest_tile(&mut self, x: i32, y: i32, z: i32) {
+        let block = self.block_id(x, y, z);
+        if self.blocks.def(block).is_none_or(|d| d.info.class != "BlockChest") {
+            return;
+        }
+        let Some(t) = self.chest_tile_mut(x, y, z) else {
+            return;
+        };
+        t.num_players_using -= 1;
+        let count = t.num_players_using;
+        self.block_events.push(BlockEvent {
+            pos: (x, y, z),
+            block,
+            id: 1,
+            param: count,
+        });
+        self.notify_neighbours(x, y, z, block);
+        self.notify_neighbours(x, y - 1, z, block);
+    }
+
+    /// `World.updateEntities`' tile entity part for piston and chest tile
     /// entities: each ticks in list order; removed ones leave the list and
     /// new ones join at its end.
     pub fn tick_tiles(
@@ -241,21 +428,30 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         entities: &mut EntityList,
         items: &ItemRegistry,
         list: &mut TileList,
+        open_chests: &[OpenChestViewer],
     ) {
         let mut i = 0;
         while i < list.len() {
             let (pos, serial) = list[i];
-            let live = self
+            if let Some(t) = self
                 .piston_tile_at(pos.0, pos.1, pos.2)
-                .filter(|t| t.serial == serial);
-            if let Some(t) = live
-                && self.piston_tile_ready(&t, pos)
+                .filter(|t| t.serial == serial)
             {
-                self.update_piston_tile(entities, items, pos);
+                if self.piston_tile_ready(&t, pos) {
+                    self.update_piston_tile(entities, items, pos);
+                }
+            } else if self
+                .chest_tile_at(pos.0, pos.1, pos.2)
+                .is_some_and(|t| t.serial == serial)
+            {
+                self.update_chest_tile(pos, open_chests);
             }
             let still = self
                 .piston_tile_at(pos.0, pos.1, pos.2)
-                .is_some_and(|t| t.serial == serial);
+                .is_some_and(|t| t.serial == serial)
+                || self
+                    .chest_tile_at(pos.0, pos.1, pos.2)
+                    .is_some_and(|t| t.serial == serial);
             if still {
                 i += 1;
             } else {
@@ -263,6 +459,79 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             }
         }
         list.append(&mut self.tiles_added);
+    }
+
+    /// `TileEntityChest.updateEntity`.
+    fn update_chest_tile(&mut self, (x, y, z): (i32, i32, i32), open_chests: &[OpenChestViewer]) {
+        use crate::block::behavior::BlockWorld;
+        let block = self.block_id(x, y, z);
+        let is_same = |nx: i32, nz: i32| {
+            self.blocks.def(self.block_id(nx, y, nz)).is_some_and(|d| d.info.class == "BlockChest")
+                && self.block_id(nx, y, nz) == block
+        };
+        let adj_x_neg = is_same(x - 1, z);
+        let adj_x_pos = is_same(x + 1, z);
+        let adj_z_neg = is_same(x, z - 1);
+        let adj_z_pos = is_same(x, z + 1);
+
+        let Some(mut t) = self.chest_tile_at(x, y, z).cloned() else {
+            return;
+        };
+        t.adjacent_checked = true;
+        t.ticks_since_sync = t.ticks_since_sync.wrapping_add(1);
+        if t.num_players_using != 0 && (t.ticks_since_sync + x + y + z) % 200 == 0 {
+            t.num_players_using = 0;
+            let r = 5.0_f64;
+            let box_bb = AxisAlignedBB::new(
+                f64::from(x) - r,
+                f64::from(y) - r,
+                f64::from(z) - r,
+                f64::from(x + 1) + r,
+                f64::from(y + 1) + r,
+                f64::from(z + 1) + r,
+            );
+            for viewer in open_chests {
+                if (viewer.upper == (x, y, z) || viewer.lower == Some((x, y, z)))
+                    && viewer.box_bb.intersects_with(&box_bb)
+                {
+                    t.num_players_using += 1;
+                }
+            }
+        }
+
+        t.prev_lid_angle = t.lid_angle;
+        let step = 0.1_f32;
+        if t.num_players_using > 0 && t.lid_angle == 0.0 && !adj_z_neg && !adj_x_neg {
+            let sx = f64::from(x) + 0.5 + if adj_x_pos { 0.5 } else { 0.0 };
+            let sz = f64::from(z) + 0.5 + if adj_z_pos { 0.5 } else { 0.0 };
+            let pitch = self.rand().next_float() * 0.1 + 0.9;
+            self.play_sound("random.chestopen", sx, f64::from(y) + 0.5, sz, 0.5, pitch);
+        }
+        if (t.num_players_using == 0 && t.lid_angle > 0.0)
+            || (t.num_players_using > 0 && t.lid_angle < 1.0)
+        {
+            let prev = t.lid_angle;
+            if t.num_players_using > 0 {
+                t.lid_angle += step;
+            } else {
+                t.lid_angle -= step;
+            }
+            if t.lid_angle > 1.0 {
+                t.lid_angle = 1.0;
+            }
+            if t.lid_angle < 0.5 && prev >= 0.5 && !adj_z_neg && !adj_x_neg {
+                let sx = f64::from(x) + 0.5 + if adj_x_pos { 0.5 } else { 0.0 };
+                let sz = f64::from(z) + 0.5 + if adj_z_pos { 0.5 } else { 0.0 };
+                let pitch = self.rand().next_float() * 0.1 + 0.9;
+                self.play_sound("random.chestclosed", sx, f64::from(y) + 0.5, sz, 0.5, pitch);
+            }
+            if t.lid_angle < 0.0 {
+                t.lid_angle = 0.0;
+            }
+        }
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.chests.insert(local_key(x, y, z), t);
+        }
     }
 
     /// Whether the tile entity's update can run here: when its block lands
@@ -438,6 +707,19 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
         c.modified = true;
         c.pistons.remove(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_chest_tile(&mut self, x: i32, y: i32, z: i32, t: ChestTile) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.chests.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_chest_tile(&mut self, x: i32, y: i32, z: i32) -> Option<ChestTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.chests.remove(&local_key(x, y, z))
     }
 }
 

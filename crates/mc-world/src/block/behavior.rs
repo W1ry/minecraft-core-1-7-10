@@ -84,11 +84,23 @@ pub trait BlockWorld {
     fn set_piston_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::PistonTile);
     /// `removeTileEntity`.
     fn remove_piston_tile(&mut self, x: i32, y: i32, z: i32);
+    /// The `TileEntityChest` at a position.
+    fn chest_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::ChestTile>;
+    /// Mutable access to the `TileEntityChest` at a position.
+    fn chest_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::tile::ChestTile>;
+    /// `setTileEntity` of a chest tile entity (it starts ticking).
+    fn set_chest_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::ChestTile);
+    /// `removeTileEntity` of a chest tile entity.
+    fn remove_chest_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::ChestTile>;
     /// `addBlockEvent(x, y, z, block, id, param)`.
     fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32);
     /// `EntityPlayer.displayGUIWorkbench(x, y, z)`.
     fn open_workbench(&mut self, x: i32, y: i32, z: i32) {
         let _ = (x, y, z);
+    }
+    /// `EntityPlayer.displayGUIChest(inv)`: `(upper, lower)`.
+    fn open_chest(&mut self, upper: (i32, i32, i32), lower: Option<(i32, i32, i32)>) {
+        let _ = (upper, lower);
     }
     /// How many entities' boxes intersect `bb` (`getEntitiesWithinAABB`;
     /// `living`: only `EntityLivingBase`).
@@ -125,6 +137,19 @@ pub trait BlockWorld {
     /// Spawns `stack` as an item entity at a position (`new EntityItem`,
     /// pickup delay 10, `spawnEntityInWorld`).
     fn drop_item(&mut self, x: f64, y: f64, z: f64, stack: crate::item::ItemStack);
+    /// Spawns `stack` as an item entity with explicit `motion` and
+    /// `delayBeforeCanPickup = 0` (`BlockChest.breakBlock`).
+    fn drop_item_with_motion(
+        &mut self,
+        x: f64,
+        y: f64,
+        z: f64,
+        motion: (f64, f64, f64),
+        stack: crate::item::ItemStack,
+    ) {
+        let _ = motion;
+        self.drop_item(x, y, z, stack);
+    }
     /// The `doTileDrops` game rule.
     fn tile_drops(&self) -> bool;
     /// `playAuxSFXAtEntity(player, id, x, y, z, data)` (`by_player`: the
@@ -409,6 +434,20 @@ pub trait BlockBehavior: Send + Sync + Debug {
     /// `onBlockPlacedBy(placer)`, after the block was set.
     fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
         let _ = (w, x, y, z, placer);
+    }
+
+    /// `onBlockPlacedBy` with the item stack's custom display name, if any.
+    fn on_block_placed_by_stack(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        placer: Placer,
+        display_name: Option<&str>,
+    ) {
+        let _ = display_name;
+        self.on_block_placed_by(w, x, y, z, placer);
     }
 
     /// Why `onBlockAdded` cannot run here yet (`None` = it can).
@@ -5836,6 +5875,342 @@ impl BlockBehavior for Workbench {
     }
 }
 
+/// `Container.calcRedstoneFromInventory(IInventory)`: comparator signal
+/// `0..=15` from inventory fullness.
+#[must_use]
+pub fn calc_redstone_from_inventory(
+    slots: &[Option<crate::item::ItemStack>],
+    stack_limit: i32,
+    items: &crate::item::ItemRegistry,
+) -> i32 {
+    if slots.is_empty() {
+        return 0;
+    }
+    let mut non_empty = 0;
+    let mut fill = 0.0_f32;
+    for stack in slots.iter().flatten() {
+        let max = stack_limit.min(stack.max_stack_size(items)).max(1);
+        fill += stack.size as f32 / max as f32;
+        non_empty += 1;
+    }
+    fill /= slots.len() as f32;
+    mc_core::math::floor_float(fill * 14.0) + i32::from(non_empty > 0)
+}
+
+/// `BlockChest`: normal (`chest_type == 0`) and trapped (`chest_type == 1`).
+#[derive(Debug)]
+struct Chest {
+    id: u16,
+    chest_type: i32,
+}
+
+impl Chest {
+    fn is_full(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        w.blocks()
+            .def(w.block(x, y, z))
+            .is_some_and(|d| d.info.full_block)
+    }
+
+    fn is_double_chest(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        w.block(x, y, z) == self.id
+            && (w.block(x - 1, y, z) == self.id
+                || w.block(x + 1, y, z) == self.id
+                || w.block(x, y, z - 1) == self.id
+                || w.block(x, y, z + 1) == self.id)
+    }
+
+    /// `BlockChest.func_149954_e` (`initMetadata`): updates the chest's
+    /// facing metadata from adjacent chests and opaque neighbours.
+    fn init_metadata(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let z_neg = w.block(x, y, z - 1);
+        let z_pos = w.block(x, y, z + 1);
+        let x_neg = w.block(x - 1, y, z);
+        let x_pos = w.block(x + 1, y, z);
+
+        let facing = if z_neg != self.id && z_pos != self.id {
+            if x_neg != self.id && x_pos != self.id {
+                let mut f = 3;
+                if self.is_full(w, x, y, z - 1) && !self.is_full(w, x, y, z + 1) {
+                    f = 3;
+                }
+                if self.is_full(w, x, y, z + 1) && !self.is_full(w, x, y, z - 1) {
+                    f = 2;
+                }
+                if self.is_full(w, x - 1, y, z) && !self.is_full(w, x + 1, y, z) {
+                    f = 5;
+                }
+                if self.is_full(w, x + 1, y, z) && !self.is_full(w, x - 1, y, z) {
+                    f = 4;
+                }
+                f
+            } else {
+                let adj_x = if x_neg == self.id { x - 1 } else { x + 1 };
+                let adj_z_neg_full = self.is_full(w, adj_x, y, z - 1);
+                let adj_z_pos_full = self.is_full(w, adj_x, y, z + 1);
+                let mut f = 3;
+                let adj_meta = w.metadata(adj_x, y, z);
+                if adj_meta == 2 {
+                    f = 2;
+                }
+                if (self.is_full(w, x, y, z - 1) || adj_z_neg_full)
+                    && !self.is_full(w, x, y, z + 1)
+                    && !adj_z_pos_full
+                {
+                    f = 3;
+                }
+                if (self.is_full(w, x, y, z + 1) || adj_z_pos_full)
+                    && !self.is_full(w, x, y, z - 1)
+                    && !adj_z_neg_full
+                {
+                    f = 2;
+                }
+                f
+            }
+        } else {
+            let adj_z = if z_neg == self.id { z - 1 } else { z + 1 };
+            let adj_x_neg_full = self.is_full(w, x - 1, y, adj_z);
+            let adj_x_pos_full = self.is_full(w, x + 1, y, adj_z);
+            let mut f = 5;
+            let adj_meta = w.metadata(x, y, adj_z);
+            if adj_meta == 4 {
+                f = 4;
+            }
+            if (self.is_full(w, x - 1, y, z) || adj_x_neg_full)
+                && !self.is_full(w, x + 1, y, z)
+                && !adj_x_pos_full
+            {
+                f = 5;
+            }
+            if (self.is_full(w, x + 1, y, z) || adj_x_pos_full)
+                && !self.is_full(w, x - 1, y, z)
+                && !adj_x_neg_full
+            {
+                f = 4;
+            }
+            f
+        };
+        w.set_metadata_with_notify(x, y, z, facing, 3);
+    }
+
+    /// `BlockChest.func_149951_m` (`getInventory`): returns `(upper, lower)`
+    /// if the chest is present and not blocked by a normal cube above either
+    /// half. Ocelot check (`isOcelotSittingOnTop`) is omitted until ocelots
+    /// are ported.
+    fn get_inventory_coords(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::ChestCoords> {
+        w.chest_tile(x, y, z)?;
+        let blocked_above = |bx: i32, bz: i32| w.blocks().fast(w.block(bx, y + 1, bz)).is_normal_cube;
+        if blocked_above(x, z) {
+            return None;
+        }
+        // Note: vanilla also checks `isOcelotSittingOnTop` here and on each
+        // adjacent half; ocelots are not ported yet.
+        if w.block(x - 1, y, z) == self.id && blocked_above(x - 1, z) {
+            return None;
+        }
+        if w.block(x + 1, y, z) == self.id && blocked_above(x + 1, z) {
+            return None;
+        }
+        if w.block(x, y, z - 1) == self.id && blocked_above(x, z - 1) {
+            return None;
+        }
+        if w.block(x, y, z + 1) == self.id && blocked_above(x, z + 1) {
+            return None;
+        }
+        if w.block(x - 1, y, z) == self.id {
+            Some(((x - 1, y, z), Some((x, y, z))))
+        } else if w.block(x + 1, y, z) == self.id {
+            Some(((x, y, z), Some((x + 1, y, z))))
+        } else if w.block(x, y, z - 1) == self.id {
+            Some(((x, y, z - 1), Some((x, y, z))))
+        } else if w.block(x, y, z + 1) == self.id {
+            Some(((x, y, z), Some((x, y, z + 1))))
+        } else {
+            Some(((x, y, z), None))
+        }
+    }
+}
+
+impl BlockBehavior for Chest {
+    fn ports(&self, method: &str) -> bool {
+        matches!(
+            method,
+            "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "canPlaceBlockAt"
+                | "onBlockActivated"
+                | "onBlockPlacedBy"
+                | "setBlockBoundsBasedOnState"
+                | "isProvidingWeakPower"
+                | "isProvidingStrongPower"
+                | "onBlockEventReceived"
+                | "createNewTileEntity"
+                | "getComparatorInputOverride"
+        )
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let mut count = 0;
+        if w.block(x - 1, y, z) == self.id {
+            count += 1;
+        }
+        if w.block(x + 1, y, z) == self.id {
+            count += 1;
+        }
+        if w.block(x, y, z - 1) == self.id {
+            count += 1;
+        }
+        if w.block(x, y, z + 1) == self.id {
+            count += 1;
+        }
+        if count > 1 {
+            return false;
+        }
+        !self.is_double_chest(w, x - 1, y, z)
+            && !self.is_double_chest(w, x + 1, y, z)
+            && !self.is_double_chest(w, x, y, z - 1)
+            && !self.is_double_chest(w, x, y, z + 1)
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        w.set_chest_tile(x, y, z, crate::tile::ChestTile::new(self.chest_type));
+        self.init_metadata(w, x, y, z);
+        for (nx, nz) in [(x, z - 1), (x, z + 1), (x - 1, z), (x + 1, z)] {
+            if w.block(nx, y, nz) == self.id {
+                self.init_metadata(w, nx, y, nz);
+            }
+        }
+    }
+
+    fn on_block_placed_by_stack(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        placer: Placer,
+        display_name: Option<&str>,
+    ) {
+        let z_neg = w.block(x, y, z - 1);
+        let z_pos = w.block(x, y, z + 1);
+        let x_neg = w.block(x - 1, y, z);
+        let x_pos = w.block(x + 1, y, z);
+        let dir = mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 3;
+        let facing = match dir {
+            0 => 2,
+            1 => 5,
+            2 => 3,
+            3 => 4,
+            _ => 0,
+        };
+        if z_neg != self.id && z_pos != self.id && x_neg != self.id && x_pos != self.id {
+            w.set_metadata_with_notify(x, y, z, facing, 3);
+        } else {
+            if (z_neg == self.id || z_pos == self.id) && (facing == 4 || facing == 5) {
+                if z_neg == self.id {
+                    w.set_metadata_with_notify(x, y, z - 1, facing, 3);
+                } else {
+                    w.set_metadata_with_notify(x, y, z + 1, facing, 3);
+                }
+                w.set_metadata_with_notify(x, y, z, facing, 3);
+            }
+            if (x_neg == self.id || x_pos == self.id) && (facing == 2 || facing == 3) {
+                if x_neg == self.id {
+                    w.set_metadata_with_notify(x - 1, y, z, facing, 3);
+                } else {
+                    w.set_metadata_with_notify(x + 1, y, z, facing, 3);
+                }
+                w.set_metadata_with_notify(x, y, z, facing, 3);
+            }
+        }
+        if let Some(name) = display_name
+            && let Some(tile) = w.chest_tile_mut(x, y, z)
+        {
+            tile.custom_name = Some(name.to_owned());
+        }
+    }
+
+    fn on_neighbor_block_change(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _: u16) {
+        if let Some(tile) = w.chest_tile_mut(x, y, z) {
+            tile.adjacent_checked = false;
+        }
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _meta: u8) {
+        let Some(tile) = w.remove_chest_tile(x, y, z) else {
+            return;
+        };
+        for slot in tile.contents {
+            let Some(mut stack) = slot else { continue };
+            let ox = w.rand().next_float() * 0.8 + 0.1;
+            let oy = w.rand().next_float() * 0.8 + 0.1;
+            let oz = w.rand().next_float() * 0.8 + 0.1;
+            while stack.size > 0 {
+                let split = (w.rand().next_int_bounded(21) + 10).min(stack.size);
+                let piece = stack.split(split);
+                let mx = f64::from((w.rand().next_gaussian() as f32) * 0.05);
+                let my = f64::from((w.rand().next_gaussian() as f32) * 0.05 + 0.2);
+                let mz = f64::from((w.rand().next_gaussian() as f32) * 0.05);
+                w.drop_item_with_motion(
+                    f64::from(x as f32 + ox),
+                    f64::from(y as f32 + oy),
+                    f64::from(z as f32 + oz),
+                    (mx, my, mz),
+                    piece,
+                );
+            }
+        }
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if let Some((upper, lower)) = self.get_inventory_coords(w, x, y, z) {
+            w.open_chest(upper, lower);
+        }
+        true
+    }
+
+    fn weak_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, _side: i32) -> i32 {
+        if self.chest_type != 1 {
+            return 0;
+        }
+        w.chest_tile(x, y, z)
+            .map_or(0, |t| t.num_players_using.clamp(0, 15))
+    }
+
+    fn strong_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        if side == 1 {
+            self.weak_power(w, x, y, z, side)
+        } else {
+            0
+        }
+    }
+
+    fn on_block_event(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        id: i32,
+        param: i32,
+    ) -> bool {
+        if id == 1 {
+            if let Some(t) = w.chest_tile_mut(x, y, z) {
+                t.num_players_using = param;
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Plain items `DropRule::Item` names (they have no block).
 const ITEM_NAMES: &[(&str, u16)] = &[("clay_ball", 337), ("book", 340), ("string", 287)];
 
@@ -5866,6 +6241,14 @@ pub(crate) fn vanilla_behavior(
         }),
         "BlockPumpkin" => Arc::new(Pumpkin),
         "BlockWorkbench" => Arc::new(Workbench),
+        "BlockChest" => Arc::new(Chest {
+            id,
+            chest_type: i32::from(
+                blocks
+                    .def(id)
+                    .is_some_and(|d| d.info.name == "minecraft:trapped_chest"),
+            ),
+        }),
         "BlockTorch" => Arc::new(Torch { id }),
         "BlockLadder" => Arc::new(Ladder { id }),
         "BlockFlower" => Arc::new(Plant {

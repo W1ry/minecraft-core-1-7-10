@@ -1988,7 +1988,8 @@ async fn mining_diamond_ore_gives_experience() {
         _ => None,
     })
     .await;
-    assert!((3..=7).contains(&orb.count), "diamond ore gives 3 to 7: {orb:?}");
+    // 3 to 7 experience, split into orbs (getXPSplit: 4 is 3 + 1, ...).
+    assert!(matches!(orb.count, 1 | 3), "an orb of a split size: {orb:?}");
     // The orb flies to Steve, who picks it up as he moves.
     let mut picked = None;
     for _ in 0..100 {
@@ -2004,7 +2005,7 @@ async fn mining_diamond_ore_gives_experience() {
         if let Ok(Some(xp)) = tokio::time::timeout(Duration::from_millis(50), async {
             loop {
                 match steve.recv_play().await {
-                    PlayClientbound::SetExperience(x) if x.total > 0 => return Some(x),
+                    PlayClientbound::SetExperience(x) if x.total >= 3 => return Some(x),
                     PlayClientbound::KeepAlive(k) => {
                         steve.play(serverbound::KeepAlive { key: k.key }).await;
                     }
@@ -2018,8 +2019,8 @@ async fn mining_diamond_ore_gives_experience() {
             break;
         }
     }
-    let xp = picked.expect("the orb was picked up");
-    assert_eq!(i32::from(xp.total), i32::from(orb.count));
+    let xp = picked.expect("the orbs were picked up");
+    assert!((3..=7).contains(&xp.total), "diamond ore gives 3 to 7: {xp:?}");
     drop(steve);
     drop(alex);
     server.stop().await;
@@ -2819,5 +2820,175 @@ async fn a_player_crafts_a_chest_on_a_workbench() {
 
     drop(steve);
     server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chest_open_store_lid_events_and_persist_across_restart() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-chest-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let mut alex = Client::login(addr_of(&server), "Alex").await;
+    let spawn = spawn_of(&mut steve).await;
+    let _ = spawn_of(&mut alex).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let (gx, gz) = (feet.0.floor() as i32 + 2, feet.2.floor() as i32);
+
+    let chest_stack = ItemStackWire {
+        item_id: 54,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    let diamonds = ItemStackWire {
+        item_id: 264,
+        count: 64,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(chest_stack.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 37,
+            stack: Some(diamonds.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 3,
+            z: gz,
+            direction: 1,
+            stack: Some(chest_stack),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, (gx, 4, gz)).await.block_id, 54);
+
+    // Open chest: Steve gets S2D (type 0, "container.chest", 27 slots, use_provided_title=false) + S30.
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 4,
+            z: gz,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let open = next_matching(&mut steve, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(open.window_id, 1);
+    assert_eq!(open.inventory_type, 0);
+    assert_eq!(open.window_title, "container.chest");
+    assert_eq!(open.slot_count, 27);
+    assert!(!open.use_provided_title);
+
+    let items = next_matching(&mut steve, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == 1 => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(items.len(), 63);
+    assert_eq!(items[55], Some(diamonds.clone()));
+
+    // Alex sees S24 lid-open block event (id 1, param 1).
+    let lid_open = next_matching(&mut alex, |p| match p {
+        PlayClientbound::BlockAction(a)
+            if (a.x, i32::from(a.y), a.z) == (gx, 4, gz) && a.block_id == 54 =>
+        {
+            Some((a.event_id, a.param))
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(lid_open, (1, 1));
+
+    // Shift-click diamonds from hotbar 1 (slot 55) into chest slot 0.
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 1,
+            slot: 55,
+            button: 0,
+            action_number: 1,
+            mode: 1,
+            clicked_item: Some(diamonds.clone()),
+        })
+        .await;
+    let ack = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(t) if t.window_id == 1 && t.action_number == 1 => {
+            Some(t.accepted)
+        }
+        _ => None,
+    })
+    .await;
+    assert!(ack);
+
+    // Close chest (C0D) -> Alex sees S24 lid-close block event (id 1, param 0).
+    steve.play(serverbound::CloseWindow { window_id: 1 }).await;
+    let lid_close = next_matching(&mut alex, |p| match p {
+        PlayClientbound::BlockAction(a)
+            if (a.x, i32::from(a.y), a.z) == (gx, 4, gz) && a.block_id == 54 && a.param == 0 =>
+        {
+            Some((a.event_id, a.param))
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(lid_close, (1, 0));
+
+    drop((steve, alex));
+    server.stop().await;
+
+    // Restart server and verify the diamonds are still in chest slot 0.
+    let server2 = start_server_in(dir.clone()).await;
+    let mut steve2 = Client::login(addr_of(&server2), "Steve").await;
+    let spawn2 = spawn_of(&mut steve2).await;
+    let _ = walk_east(&mut steve2, &spawn2, 0).await;
+    steve2
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 4,
+            z: gz,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let open2 = next_matching(&mut steve2, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(open2.slot_count, 27);
+    let items2 = next_matching(&mut steve2, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == open2.window_id => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(items2[0], Some(diamonds));
+
+    drop(steve2);
+    server2.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

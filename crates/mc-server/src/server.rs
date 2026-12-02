@@ -23,6 +23,7 @@ use crate::lists::ServerLists;
 
 pub(crate) mod health;
 pub(crate) mod interaction;
+use interaction::player_box;
 use crate::persistence::SaveWorker;
 use crate::player::Player;
 use crate::properties::ServerProperties;
@@ -345,6 +346,18 @@ impl Server {
         }
         self.world.tick_time();
         self.refresh_player_boxes();
+        self.world.open_chests.clear();
+        for p in &self.players {
+            if let Some(open) = &p.open_container
+                && let crate::inventory::OpenKind::Chest(ch) = &open.kind
+            {
+                self.world.open_chests.push(mc_world::tile::OpenChestViewer {
+                    box_bb: player_box(p.pos),
+                    upper: ch.upper,
+                    lower: ch.lower,
+                });
+            }
+        }
         // tickUpdates(false): scheduled block updates.
         self.world.tick_updates();
         let mut positions = std::mem::take(&mut self.positions);
@@ -380,15 +393,24 @@ impl Server {
             }
             self.update_block_removing(i);
             let player = &mut self.players[i];
-            player.sync_inventory_window(&self.items);
-            if let Some(ref open) = player.open_container {
-                let (wx, wy, wz) = open.workbench.pos;
-                let block = self.world.view().block_id(wx, wy, wz);
-                if !open.workbench.can_interact_with(block, player.pos) {
-                    let dropped = player.close_screen();
-                    for stack in dropped {
-                        self.drop_item(i, Some(stack), false);
-                    }
+            player.sync_inventory_window(&self.world, &self.items);
+            let can_interact = match player.open_container.as_ref().map(|o| &o.kind) {
+                Some(crate::inventory::OpenKind::Workbench(wb)) => {
+                    let (wx, wy, wz) = wb.pos;
+                    let block = self.world.view().block_id(wx, wy, wz);
+                    wb.can_interact_with(block, player.pos)
+                }
+                Some(crate::inventory::OpenKind::Chest(ch)) => {
+                    let upper_ok = self.world.chest_exists(ch.upper);
+                    let lower_ok = ch.lower.is_some_and(|l| self.world.chest_exists(l));
+                    ch.can_interact_with(upper_ok, lower_ok, player.pos)
+                }
+                None => true,
+            };
+            if !can_interact {
+                let dropped = player.close_screen(&mut self.world);
+                for stack in dropped {
+                    self.drop_item(i, Some(stack), false);
                 }
             }
             let player = &mut self.players[i];
@@ -595,7 +617,8 @@ impl Server {
             }
             PlayServerbound::HeldItemChange(p) => player.handle_held_item_change(p.slot),
             PlayServerbound::ClickWindow(p) => {
-                let dropped = player.handle_click_window(&p, &self.items, &self.recipes);
+                let dropped =
+                    player.handle_click_window(&mut self.world, &p, &self.items, &self.recipes);
                 if !dropped.is_empty() {
                     for (stack, thrower) in dropped {
                         self.drop_item(index, Some(stack), thrower);
@@ -603,7 +626,7 @@ impl Server {
                 }
             }
             PlayServerbound::CloseWindow(p) => {
-                let dropped = player.handle_close_window(&p);
+                let dropped = player.handle_close_window(&mut self.world, &p);
                 for stack in dropped {
                     self.drop_item(index, Some(stack), false);
                 }
@@ -807,7 +830,7 @@ impl Server {
     /// `NetHandlerPlayServer.onDisconnect` + `playerLoggedOut`.
     fn leave(&mut self, index: usize, reason: &ChatComponent) {
         // removeEntity -> setDead: what the containers hold falls out.
-        let dropped = self.players[index].close_on_set_dead();
+        let dropped = self.players[index].close_on_set_dead(&mut self.world);
         for stack in dropped {
             self.drop_item(index, Some(stack), false);
         }

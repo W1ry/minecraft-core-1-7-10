@@ -128,6 +128,9 @@ pub struct XpDrop {
 pub struct BlockDrop {
     /// Where the item entity spawns.
     pub pos: (f64, f64, f64),
+    /// Explicit motion (`None`: `EntityItem`'s default random motion and
+    /// 10-tick pickup delay).
+    pub motion: Option<(f64, f64, f64)>,
     /// The stack.
     pub stack: crate::item::ItemStack,
 }
@@ -414,6 +417,23 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn remove_piston_tile(&mut self, x: i32, y: i32, z: i32) {
         Lighting::remove_piston_tile(self, x, y, z);
     }
+    fn chest_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::ChestTile> {
+        self.chest_tile_at(x, y, z)
+    }
+    fn chest_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::tile::ChestTile> {
+        Lighting::chest_tile_mut(self, x, y, z)
+    }
+    fn set_chest_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::ChestTile) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        let serial = tile.serial;
+        self.store_chest_tile(x, y, z, tile);
+        self.tiles_added.push(((x, y, z), serial));
+    }
+    fn remove_chest_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::ChestTile> {
+        Lighting::remove_chest_tile(self, x, y, z)
+    }
     fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32) {
         self.block_events.push(crate::tile::BlockEvent {
             pos: (x, y, z),
@@ -424,6 +444,9 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn open_workbench(&mut self, x: i32, y: i32, z: i32) {
         self.open_workbench = Some((x, y, z));
+    }
+    fn open_chest(&mut self, upper: (i32, i32, i32), lower: Option<(i32, i32, i32)>) {
+        self.open_chest = Some((upper, lower));
     }
     fn entities_touching(&self, bb: &AxisAlignedBB, living: bool) -> usize {
         self.entity_boxes
@@ -484,6 +507,21 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn drop_item(&mut self, x: f64, y: f64, z: f64, stack: crate::item::ItemStack) {
         self.drops.push(BlockDrop {
             pos: (x, y, z),
+            motion: None,
+            stack,
+        });
+    }
+    fn drop_item_with_motion(
+        &mut self,
+        x: f64,
+        y: f64,
+        z: f64,
+        motion: (f64, f64, f64),
+        stack: crate::item::ItemStack,
+    ) {
+        self.drops.push(BlockDrop {
+            pos: (x, y, z),
+            motion: Some(motion),
             stack,
         });
     }
@@ -763,6 +801,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             .blocks
             .def(block)
             .is_some_and(|d| d.info.has_comparator_output)
+            && !self
+                .blocks
+                .behavior(block)
+                .is_some_and(|b| b.ports("getComparatorInputOverride"))
         {
             return Err(Unsupported {
                 block,
@@ -1438,7 +1480,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             if self.block_at(x, y, z) == block
                 && let Some(b) = &behavior
             {
-                b.on_block_placed_by(self, x, y, z, placer);
+                b.on_block_placed_by_stack(self, x, y, z, placer, stack.custom_display_name());
             }
             self.play_place_sound(block, x, y, z);
             stack.size -= 1;
@@ -1619,7 +1661,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             if self.block_at(x, y, z) == block
                 && let Some(b) = &behavior
             {
-                b.on_block_placed_by(self, x, y, z, placer);
+                b.on_block_placed_by_stack(self, x, y, z, placer, stack.custom_display_name());
             }
             self.play_place_sound(block, x, y, z);
             stack.size -= 1;

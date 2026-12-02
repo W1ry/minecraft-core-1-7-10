@@ -344,7 +344,7 @@ impl Server {
         }
         // setDead: the containers close and drop what they hold.
         if !self.players[index].removed {
-            let dropped = self.players[index].close_on_set_dead();
+            let dropped = self.players[index].close_on_set_dead(&mut self.world);
             for stack in dropped {
                 self.drop_item(index, Some(stack), false);
             }

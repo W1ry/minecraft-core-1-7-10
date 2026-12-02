@@ -70,6 +70,21 @@ impl ItemStack {
         self.item == other.item && self.damage == other.damage
     }
 
+    /// `hasDisplayName()` / `getDisplayName()`: returns `tag.display.Name`
+    /// when `display` is a compound and `Name` is a string.
+    #[must_use]
+    pub fn custom_display_name(&self) -> Option<&str> {
+        let tag = self.tag.as_ref()?;
+        let display = match tag.get("display") {
+            Some(mc_core::nbt::Tag::Compound(c)) => c,
+            _ => return None,
+        };
+        match display.get("Name") {
+            Some(mc_core::nbt::Tag::String(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
     /// `EnchantmentHelper.getEnchantmentLevel(id, stack)`: the level of the
     /// first entry of `ench` with that id (0 when there is none).
     #[must_use]

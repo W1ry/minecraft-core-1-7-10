@@ -20,9 +20,12 @@ import net.minecraft.init.Blocks;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.ContainerPlayer;
 import net.minecraft.inventory.ContainerWorkbench;
+import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.InventoryCrafting;
+import net.minecraft.inventory.InventoryLargeChest;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -476,6 +479,78 @@ public class McCraftingGolden {
         for (ItemStack d : p4.dropped) {
             line("    " + fmtStack(d) + ",");
         }
+        line("];");
+        line("");
+
+        // Sequence 5: ContainerChest (single chest, 27 + 36 = 63 slots)
+        TestPlayer p5 = new TestPlayer(world, "SingleChestTest");
+        InventoryBasic singleChest = new InventoryBasic("container.chest", false, 27);
+        singleChest.setInventorySlotContents(0, st(Blocks.stone, 10, 0));
+        singleChest.setInventorySlotContents(1, st(Blocks.planks, 5, 0));
+        singleChest.setInventorySlotContents(26, st(Items.diamond, 3, 0));
+        p5.inventory.setInventorySlotContents(0, st(Blocks.stone, 12, 0));  // slot 54 (hotbar 0)
+        p5.inventory.setInventorySlotContents(1, st(Blocks.dirt, 20, 0));   // slot 55 (hotbar 1)
+        p5.inventory.setInventorySlotContents(9, st(Blocks.planks, 7, 0));  // slot 27 (main 9)
+        p5.inventory.setInventorySlotContents(10, st(Items.apple, 4, 0));  // slot 28 (main 10)
+        ContainerChest cc1 = new ContainerChest(p5.inventory, singleChest);
+        line("pub const SINGLE_CHEST_CLICKS: &[ClickStep] = &[");
+        // Shift-click from hotbar (55 = dirt) -> chest slot 2 (forward)
+        emitClickStep(cc1, p5, 55, 0, 1);
+        // Shift-click from main (28 = apple) -> chest slot 3 (forward)
+        emitClickStep(cc1, p5, 28, 0, 1);
+        // Shift-click from chest (26 = diamond) -> hotbar end (slot 62, reverse!)
+        emitClickStep(cc1, p5, 26, 0, 1);
+        // Shift-click from chest (0 = stone 10) -> merges into hotbar 0 (slot 54 = stone 12)
+        emitClickStep(cc1, p5, 0, 0, 1);
+        // Drag-paint (mode 5) across chest slots 4, 5, 6 and player slot 29
+        emitClickStep(cc1, p5, 2, 0, 0);   // pick 20 dirt from slot 2
+        emitClickStep(cc1, p5, -999, 0, 5); // start left drag
+        emitClickStep(cc1, p5, 4, 1, 5);
+        emitClickStep(cc1, p5, 5, 1, 5);
+        emitClickStep(cc1, p5, 6, 1, 5);
+        emitClickStep(cc1, p5, 29, 1, 5);
+        emitClickStep(cc1, p5, -999, 2, 5); // end drag
+        emitClickStep(cc1, p5, 2, 0, 0);   // put remaining dirt back
+        // Double-click (mode 6) collect planks across chest (slot 1) and player (slot 27)
+        emitClickStep(cc1, p5, 1, 0, 0);   // pick 5 planks
+        emitClickStep(cc1, p5, 10, 0, 6);  // double-click on empty chest slot 10 -> collects from 27 too!
+        // Mode 2 hotbar swap on chest slot 3 (apple) with occupied hotbar 0 (stone 22)
+        emitClickStep(cc1, p5, 3, 0, 2);
+        // Leave cursor non-empty for close test
+        line("];");
+        line("");
+
+        p5.dropped.clear();
+        cc1.onContainerClosed(p5);
+        line("pub const SINGLE_CHEST_CLOSE_DROPS: &[RawStack] = &[");
+        for (ItemStack d : p5.dropped) {
+            line("    " + fmtStack(d) + ",");
+        }
+        line("];");
+        line("");
+
+        // Sequence 6: ContainerChest (double chest, 54 + 36 = 90 slots)
+        TestPlayer p6 = new TestPlayer(world, "DoubleChestTest");
+        InventoryBasic upperHalf = new InventoryBasic("container.chest", false, 27);
+        InventoryBasic lowerHalf = new InventoryBasic("container.chest", false, 27);
+        InventoryLargeChest largeChest = new InventoryLargeChest("container.chestDouble", upperHalf, lowerHalf);
+        largeChest.setInventorySlotContents(0, st(Blocks.cobblestone, 16, 0));
+        largeChest.setInventorySlotContents(30, st(Blocks.cobblestone, 32, 0)); // in lower half!
+        largeChest.setInventorySlotContents(53, st(Items.gold_ingot, 8, 0));   // last chest slot
+        p6.inventory.setInventorySlotContents(0, st(Blocks.cobblestone, 4, 0)); // slot 81 (hotbar 0)
+        p6.inventory.setInventorySlotContents(9, st(Items.iron_ingot, 10, 0)); // slot 54 (main 9)
+        ContainerChest cc2 = new ContainerChest(p6.inventory, largeChest);
+        line("pub const DOUBLE_CHEST_CLICKS: &[ClickStep] = &[");
+        // Shift-click iron from player main (54) -> upper chest slot 1
+        emitClickStep(cc2, p6, 54, 0, 1);
+        // Shift-click gold from lower chest (53) -> hotbar end (slot 89, reverse!)
+        emitClickStep(cc2, p6, 53, 0, 1);
+        // Double-click cobble across upper (0), lower (30), and hotbar (81)
+        emitClickStep(cc2, p6, 0, 0, 0);
+        emitClickStep(cc2, p6, 28, 0, 6);
+        emitClickStep(cc2, p6, 28, 0, 0);
+        // Mode 2 hotbar swap on lower chest slot 1 (iron) with empty hotbar 2
+        emitClickStep(cc2, p6, 1, 2, 2);
         line("];");
 
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {

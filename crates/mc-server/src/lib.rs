@@ -162,14 +162,16 @@ fn open_world(
         }
     };
     let generator = mc_world::worldgen::flat::FlatGenerator::new(&preset(&info), &blocks);
+    let items = Arc::new(mc_world::ItemRegistry::vanilla());
     let io = chunk_io::ChunkIo::start(chunk_io::ChunkSource {
         world_dir: handler.world_dir().to_path_buf(),
         save_handler: Arc::clone(&handler),
         blocks: Arc::clone(&blocks),
+        items: Arc::clone(&items),
         generator,
         has_sky: true,
     })?;
-    let world = world::World::new(blocks, Arc::new(mc_world::ItemRegistry::vanilla()), io);
+    let world = world::World::new(blocks, items, io);
     let mut profile_cache =
         mc_storage::ProfileCache::new(universe.join(mc_storage::profile_cache::USERCACHE_FILE));
     if let Err(e) = profile_cache.load(mc_core::java_date::now_millis()) {

@@ -136,6 +136,8 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub block_events: Vec<crate::tile::BlockEvent>,
     /// Workbench GUI requested by `BlockWorkbench.onBlockActivated`.
     pub open_workbench: Option<(i32, i32, i32)>,
+    /// Chest GUI requested by `BlockChest.onBlockActivated`: `(upper, lower)`.
+    pub open_chest: Option<crate::tile::ChestCoords>,
     /// The entities' boxes as `getEntitiesWithinAABB` sees them now.
     pub entity_boxes: Vec<crate::entity::EntityBox>,
     /// `playerEntities`: each player's entity id and feet.
@@ -195,6 +197,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             tiles_added: Vec::new(),
             block_events: Vec::new(),
             open_workbench: None,
+            open_chest: None,
             entity_boxes: Vec::new(),
             players: Vec::new(),
             xp_orbs: Vec::new(),

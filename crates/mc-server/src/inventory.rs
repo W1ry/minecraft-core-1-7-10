@@ -9,19 +9,29 @@ use mc_protocol::packets::play::serverbound::{
     ClickWindow, CloseWindow, ConfirmTransaction, CreativeInventoryAction,
 };
 use mc_protocol::types::{GameType, ItemStackWire};
-use mc_world::inventory::{Container, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow};
+use mc_world::inventory::{ChestWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow};
 use mc_world::{CraftingContext, CraftingManager, ItemRegistry, ItemStack};
 use tracing::warn;
 
 use crate::player::Player;
+use crate::world::World;
+
+/// Which non-0 container is open (`EntityPlayerMP.openContainer`).
+#[derive(Debug, Clone)]
+pub enum OpenKind {
+    /// `ContainerWorkbench`.
+    Workbench(WorkbenchWindow),
+    /// `ContainerChest` (27 or 54 slots).
+    Chest(ChestWindow),
+}
 
 /// An open non-0 container window (`EntityPlayerMP.openContainer`).
 #[derive(Debug, Clone)]
 pub struct OpenContainer {
     /// Window id (`1..=100`).
     pub window_id: u8,
-    /// The open workbench window.
-    pub workbench: WorkbenchWindow,
+    /// The open container.
+    pub kind: OpenKind,
 }
 
 /// `writeItemStackToBuffer` fields of `stack`.
@@ -66,17 +76,23 @@ impl Player {
         self.open_container.as_ref().map_or(0, |c| c.window_id)
     }
 
-    fn active_container(&self) -> &dyn Container {
+    fn active_can_craft(&self) -> bool {
         match &self.open_container {
-            Some(c) => &c.workbench,
-            None => &self.window,
+            Some(c) => match &c.kind {
+                OpenKind::Workbench(w) => w.can_craft,
+                OpenKind::Chest(ch) => ch.can_craft,
+            },
+            None => self.window.can_craft,
         }
     }
 
-    fn active_container_mut(&mut self) -> &mut dyn Container {
+    fn set_active_can_craft(&mut self, can_craft: bool) {
         match &mut self.open_container {
-            Some(c) => &mut c.workbench,
-            None => &mut self.window,
+            Some(c) => match &mut c.kind {
+                OpenKind::Workbench(w) => w.can_craft = can_craft,
+                OpenKind::Chest(ch) => ch.can_craft = can_craft,
+            },
+            None => self.window.can_craft = can_craft,
         }
     }
 
@@ -108,7 +124,7 @@ impl Player {
             .collect();
         self.open_container = Some(OpenContainer {
             window_id,
-            workbench: wb,
+            kind: OpenKind::Workbench(wb),
         });
         self.connection.send(clientbound::WindowItems { window_id, stacks });
         self.connection.send(clientbound::SetSlot {
@@ -116,33 +132,100 @@ impl Player {
             slot: -1,
             stack: wire_stack(self.inventory.cursor.as_ref(), items),
         });
-        self.sync_inventory_window(items);
+        self.sync_inventory_window_inner(None, items);
+    }
+
+    /// `EntityPlayerMP.displayGUIChest(inv)`: sends `S2D` (type 0,
+    /// `inventory_name`, `27` or `54` slots, `use_provided_title`), opens
+    /// `ContainerChest`, increments `numPlayersUsing`, and runs `onCraftGuiOpened`.
+    pub fn display_gui_chest(
+        &mut self,
+        world: &mut World,
+        upper: (i32, i32, i32),
+        lower: Option<(i32, i32, i32)>,
+        items: &ItemRegistry,
+    ) -> Vec<ItemStack> {
+        let mut dropped = Vec::new();
+        if self.open_container.is_some() {
+            dropped = self.close_screen(world);
+        }
+        let Some((window_title, use_provided_title, slot_count)) =
+            world.open_chest_tiles(upper, lower)
+        else {
+            return dropped;
+        };
+        let window_id = self.next_window_id();
+        self.connection.send(clientbound::OpenWindow {
+            window_id,
+            inventory_type: 0,
+            window_title,
+            slot_count,
+            use_provided_title,
+            entity_id: None,
+        });
+        let chest_win = ChestWindow::new(upper, lower);
+        let stacks = world
+            .chest_inv(upper, lower)
+            .map(|inv| {
+                chest_win
+                    .contents(&self.inventory, inv)
+                    .into_iter()
+                    .map(|s| wire_stack(s.as_ref(), items))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.open_container = Some(OpenContainer {
+            window_id,
+            kind: OpenKind::Chest(chest_win),
+        });
+        self.connection.send(clientbound::WindowItems { window_id, stacks });
+        self.connection.send(clientbound::SetSlot {
+            window_id: -1,
+            slot: -1,
+            stack: wire_stack(self.inventory.cursor.as_ref(), items),
+        });
+        self.sync_inventory_window(world, items);
+        dropped
     }
 
     /// `EntityPlayerMP.closeScreen()`: sends `S2EPacketCloseWindow` and
     /// closes the container, returning any dropped items.
-    pub fn close_screen(&mut self) -> Vec<ItemStack> {
+    pub fn close_screen(&mut self, world: &mut World) -> Vec<ItemStack> {
         let window_id = self.active_window_id();
         self.connection.send(clientbound::CloseWindow { window_id });
-        self.close_container()
+        self.close_container(world)
     }
 
     /// `EntityPlayerMP.closeContainer()`: closes the open container (or
     /// window 0), drops its crafting grid and cursor, and resets `openContainer`.
-    pub fn close_container(&mut self) -> Vec<ItemStack> {
-        if let Some(mut open) = self.open_container.take() {
-            open.workbench.on_container_closed(&mut self.inventory)
-        } else {
-            self.window.on_container_closed(&mut self.inventory)
+    pub fn close_container(&mut self, world: &mut World) -> Vec<ItemStack> {
+        match self.open_container.take() {
+            Some(mut open) => match &mut open.kind {
+                OpenKind::Workbench(wb) => wb.on_container_closed(&mut self.inventory),
+                OpenKind::Chest(ch) => {
+                    let dropped = ch.on_container_closed(&mut self.inventory);
+                    world.close_chest_tiles(ch.upper, ch.lower);
+                    dropped
+                }
+            },
+            None => self.window.on_container_closed(&mut self.inventory),
         }
     }
 
     /// `EntityPlayer.setDead`: the inventory window closes (the cursor and
-    /// the 2x2 grid fall out), then the open container (its grid).
-    pub fn close_on_set_dead(&mut self) -> Vec<ItemStack> {
+    /// the 2x2 grid fall out), then the open container (its grid / chest).
+    pub fn close_on_set_dead(&mut self, world: &mut World) -> Vec<ItemStack> {
         let mut dropped = self.window.on_container_closed(&mut self.inventory);
         if let Some(mut open) = self.open_container.take() {
-            dropped.extend(open.workbench.on_container_closed(&mut self.inventory));
+            match &mut open.kind {
+                OpenKind::Workbench(wb) => {
+                    dropped.extend(wb.on_container_closed(&mut self.inventory));
+                }
+                OpenKind::Chest(ch) => {
+                    dropped.extend(ch.on_container_closed(&mut self.inventory));
+                    world.close_chest_tiles(ch.upper, ch.lower);
+                }
+            }
         }
         dropped
     }
@@ -165,14 +248,27 @@ impl Player {
             slot: -1,
             stack: wire_stack(self.inventory.cursor.as_ref(), items),
         });
-        self.sync_inventory_window(items);
+        self.sync_inventory_window_inner(None, items);
     }
 
     /// `Container.detectAndSendChanges` (from `EntityPlayerMP.onUpdate`).
-    pub fn sync_inventory_window(&mut self, items: &ItemRegistry) {
+    pub fn sync_inventory_window(&mut self, world: &World, items: &ItemRegistry) {
+        self.sync_inventory_window_inner(Some(world), items);
+    }
+
+    fn sync_inventory_window_inner(&mut self, world: Option<&World>, items: &ItemRegistry) {
         let window_id = self.active_window_id();
         let changes = match &mut self.open_container {
-            Some(c) => c.workbench.detect_changes(&self.inventory),
+            Some(c) => match &mut c.kind {
+                OpenKind::Workbench(wb) => wb.detect_changes(&self.inventory),
+                OpenKind::Chest(ch) => {
+                    if let Some(inv) = world.and_then(|w| w.chest_inv(ch.upper, ch.lower)) {
+                        ch.detect_changes(&self.inventory, inv)
+                    } else {
+                        Vec::new()
+                    }
+                }
+            },
             None => self.window.detect_changes(&self.inventory),
         };
         for (slot, stack) in changes {
@@ -197,12 +293,13 @@ impl Player {
     /// Returns any items dropped into the world (`(stack, drop_around)`).
     pub fn handle_click_window(
         &mut self,
+        world: &mut World,
         packet: &ClickWindow,
         items: &ItemRegistry,
         recipes: &CraftingManager,
     ) -> Vec<(ItemStack, bool)> {
         let window_id = self.active_window_id();
-        if packet.window_id != window_id as i8 || !self.active_container().can_craft() {
+        if packet.window_id != window_id as i8 || !self.active_can_craft() {
             return Vec::new();
         }
         let expected = match &packet.clicked_item {
@@ -213,16 +310,34 @@ impl Player {
         let creative = self.game_type == GameType::Creative;
         let ctx = CraftingContext::default();
         let result = match &mut self.open_container {
-            Some(c) => c.workbench.slot_click(
-                &mut self.inventory,
-                i32::from(packet.slot),
-                i32::from(packet.button),
-                i32::from(packet.mode),
-                creative,
-                items,
-                recipes,
-                &ctx,
-            ),
+            Some(c) => match &mut c.kind {
+                OpenKind::Workbench(wb) => wb.slot_click(
+                    &mut self.inventory,
+                    i32::from(packet.slot),
+                    i32::from(packet.button),
+                    i32::from(packet.mode),
+                    creative,
+                    items,
+                    recipes,
+                    &ctx,
+                ),
+                OpenKind::Chest(ch) => {
+                    let Some(chest_inv) = world.chest_inv_mut(ch.upper, ch.lower) else {
+                        return Vec::new();
+                    };
+                    let res = ch.slot_click(
+                        &mut self.inventory,
+                        chest_inv,
+                        i32::from(packet.slot),
+                        i32::from(packet.button),
+                        i32::from(packet.mode),
+                        creative,
+                        items,
+                    );
+                    world.mark_chest_modified(ch.upper, ch.lower);
+                    res
+                }
+            },
             None => self.window.slot_click(
                 &mut self.inventory,
                 i32::from(packet.slot),
@@ -242,7 +357,14 @@ impl Player {
                 accepted: true,
             });
             match &mut self.open_container {
-                Some(c) => c.workbench.sync_sent(&self.inventory),
+                Some(c) => match &mut c.kind {
+                    OpenKind::Workbench(wb) => wb.sync_sent(&self.inventory),
+                    OpenKind::Chest(ch) => {
+                        if let Some(inv) = world.chest_inv(ch.upper, ch.lower) {
+                            ch.sync_sent(&self.inventory, inv);
+                        }
+                    }
+                },
                 None => self.window.sync_sent(&self.inventory),
             }
         } else {
@@ -253,14 +375,27 @@ impl Player {
                 accepted: false,
             });
             let stacks = match &mut self.open_container {
-                Some(c) => {
-                    c.workbench.can_craft = false;
-                    c.workbench
-                        .contents(&self.inventory)
-                        .iter()
-                        .map(|s| wire_stack(s.as_ref(), items))
-                        .collect()
-                }
+                Some(c) => match &mut c.kind {
+                    OpenKind::Workbench(wb) => {
+                        wb.can_craft = false;
+                        wb.contents(&self.inventory)
+                            .iter()
+                            .map(|s| wire_stack(s.as_ref(), items))
+                            .collect()
+                    }
+                    OpenKind::Chest(ch) => {
+                        ch.can_craft = false;
+                        world
+                            .chest_inv(ch.upper, ch.lower)
+                            .map(|inv| {
+                                ch.contents(&self.inventory, inv)
+                                    .iter()
+                                    .map(|s| wire_stack(s.as_ref(), items))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    }
+                },
                 None => {
                     self.window.can_craft = false;
                     self.window
@@ -283,8 +418,12 @@ impl Player {
 
     /// `processCloseWindow`: closes the container and returns any dropped
     /// items (crafting grid + cursor).
-    pub fn handle_close_window(&mut self, _packet: &CloseWindow) -> Vec<ItemStack> {
-        self.close_container()
+    pub fn handle_close_window(
+        &mut self,
+        world: &mut World,
+        _packet: &CloseWindow,
+    ) -> Vec<ItemStack> {
+        self.close_container(world)
     }
 
     /// `processConfirmTransaction`: re-enables crafting after a rejected
@@ -293,9 +432,9 @@ impl Player {
         let window_id = self.active_window_id();
         if packet.window_id as u8 == window_id
             && self.pending_transaction == Some((window_id, packet.uid))
-            && !self.active_container().can_craft()
+            && !self.active_can_craft()
         {
-            self.active_container_mut().set_can_craft(true);
+            self.set_active_can_craft(true);
         }
     }
 

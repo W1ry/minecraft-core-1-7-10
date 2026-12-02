@@ -242,3 +242,91 @@ fn workbench_slot_clicks_and_close_match_vanilla() {
     assert!(!window.can_interact_with(0, (0.5, 64.5, 0.5)));
     assert!(!window.can_interact_with(1, (0.5, 64.5, 0.5)));
 }
+
+#[test]
+fn single_chest_slot_clicks_and_close_match_vanilla() {
+    use mc_world::inventory::{ChestInv, ChestInvMut, ChestWindow};
+    let items = ItemRegistry::vanilla();
+    let id = |n: &str| items.id_of(n).unwrap();
+    let mut chest: [Option<ItemStack>; 27] = std::array::from_fn(|_| None);
+    chest[0] = Some(ItemStack::new(id("minecraft:stone"), 10, 0));
+    chest[1] = Some(ItemStack::new(id("minecraft:planks"), 5, 0));
+    chest[26] = Some(ItemStack::new(id("minecraft:diamond"), 3, 0));
+    let mut inv = PlayerInventory::default();
+    inv.set(0, Some(ItemStack::new(id("minecraft:stone"), 12, 0)));
+    inv.set(1, Some(ItemStack::new(id("minecraft:dirt"), 20, 0)));
+    inv.set(9, Some(ItemStack::new(id("minecraft:planks"), 7, 0)));
+    inv.set(10, Some(ItemStack::new(id("minecraft:apple"), 4, 0)));
+    let mut window = ChestWindow::new((0, 64, 0), None);
+    for (i, step) in v::SINGLE_CHEST_CLICKS.iter().enumerate() {
+        let res = window.slot_click(
+            &mut inv,
+            ChestInvMut::Single(&mut chest),
+            step.slot,
+            step.button,
+            step.mode,
+            false,
+            &items,
+        );
+        assert_eq!(res.clicked_item, decode_stack(step.ret), "single chest step {i} ret");
+        let got = window.contents(&inv, ChestInv::Single(&chest));
+        let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
+        assert_eq!(got, exp, "single chest step {i} slots");
+        assert_eq!(
+            inv.cursor,
+            decode_stack(step.cursor),
+            "single chest step {i} cursor"
+        );
+    }
+    let dropped = window.on_container_closed(&mut inv);
+    let expected_drops: Vec<_> = v::SINGLE_CHEST_CLOSE_DROPS
+        .iter()
+        .copied()
+        .filter_map(decode_stack)
+        .collect();
+    assert_eq!(dropped, expected_drops, "single chest close drops");
+    assert!(inv.cursor.is_none());
+
+    assert!(window.can_interact_with(true, false, (8.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(true, false, (8.5001, 64.5, 0.5)));
+    assert!(!window.can_interact_with(false, false, (0.5, 64.5, 0.5)));
+}
+
+#[test]
+fn double_chest_slot_clicks_match_vanilla() {
+    use mc_world::inventory::{ChestInv, ChestInvMut, ChestWindow};
+    let items = ItemRegistry::vanilla();
+    let id = |n: &str| items.id_of(n).unwrap();
+    let mut upper: [Option<ItemStack>; 27] = std::array::from_fn(|_| None);
+    let mut lower: [Option<ItemStack>; 27] = std::array::from_fn(|_| None);
+    upper[0] = Some(ItemStack::new(id("minecraft:cobblestone"), 16, 0));
+    lower[3] = Some(ItemStack::new(id("minecraft:cobblestone"), 32, 0));
+    lower[26] = Some(ItemStack::new(id("minecraft:gold_ingot"), 8, 0));
+    let mut inv = PlayerInventory::default();
+    inv.set(0, Some(ItemStack::new(id("minecraft:cobblestone"), 4, 0)));
+    inv.set(9, Some(ItemStack::new(id("minecraft:iron_ingot"), 10, 0)));
+    let mut window = ChestWindow::new((0, 64, 0), Some((1, 64, 0)));
+    for (i, step) in v::DOUBLE_CHEST_CLICKS.iter().enumerate() {
+        let res = window.slot_click(
+            &mut inv,
+            ChestInvMut::Double(&mut upper, &mut lower),
+            step.slot,
+            step.button,
+            step.mode,
+            false,
+            &items,
+        );
+        assert_eq!(res.clicked_item, decode_stack(step.ret), "double chest step {i} ret");
+        let got = window.contents(&inv, ChestInv::Double(&upper, &lower));
+        let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
+        assert_eq!(got, exp, "double chest step {i} slots");
+        assert_eq!(
+            inv.cursor,
+            decode_stack(step.cursor),
+            "double chest step {i} cursor"
+        );
+    }
+    assert!(window.can_interact_with(true, true, (1.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(true, false, (1.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(true, true, (9.6, 64.5, 0.5)));
+}

@@ -260,6 +260,8 @@ pub enum PlayerSlot {
     CraftMatrix(usize),
     /// An `InventoryPlayer` index.
     Inventory(usize),
+    /// A chest inventory index (`0..27` or `0..54`).
+    Chest(usize),
 }
 
 /// `ContainerPlayer` slot layout: 0 result, 1..=4 grid, 5..=8 armor
@@ -287,6 +289,22 @@ pub fn workbench_window_slot(slot: usize) -> Option<PlayerSlot> {
         37..=45 => PlayerSlot::Inventory(slot - 37),
         _ => return None,
     })
+}
+
+/// `ContainerChest` slot layout for `chest_slots` (27 or 54):
+/// `0..chest_slots` chest, `chest_slots..chest_slots+27` main `9..=35`,
+/// `chest_slots+27..chest_slots+36` hotbar `0..=8`.
+#[must_use]
+pub fn chest_window_slot(chest_slots: usize, slot: usize) -> Option<PlayerSlot> {
+    if slot < chest_slots {
+        Some(PlayerSlot::Chest(slot))
+    } else if slot < chest_slots + 27 {
+        Some(PlayerSlot::Inventory(slot - chest_slots + 9))
+    } else if slot < chest_slots + 36 {
+        Some(PlayerSlot::Inventory(slot - chest_slots - 27))
+    } else {
+        None
+    }
 }
 
 /// Result of `ContainerPlayer.slotClick`.
@@ -681,10 +699,23 @@ trait CraftingWindowOps {
     fn is_item_valid(&self, slot: usize, stack: &ItemStack, items: &ItemRegistry) -> bool;
     fn slot_stack_limit(&self, slot: usize) -> i32;
     fn is_inventory_slot(&self, slot: usize) -> bool;
-    fn craft_matrix(&self) -> &CraftingGrid;
-    fn craft_matrix_mut(&mut self) -> &mut CraftingGrid;
+    fn has_craft_result(&self) -> bool {
+        true
+    }
+    fn is_craft_result(&self, slot: usize) -> bool {
+        self.has_craft_result() && slot == 0
+    }
+    fn chest_get(&self, _index: usize) -> Option<&ItemStack> {
+        None
+    }
+    fn chest_set(&mut self, _index: usize, _stack: Option<ItemStack>) {}
+    fn chest_decr(&mut self, _index: usize, _count: i32) -> Option<ItemStack> {
+        None
+    }
+    fn craft_matrix(&self) -> Option<&CraftingGrid>;
+    fn craft_matrix_mut(&mut self) -> Option<&mut CraftingGrid>;
     fn craft_result(&self) -> Option<&ItemStack>;
-    fn craft_result_mut(&mut self) -> &mut Option<ItemStack>;
+    fn craft_result_mut(&mut self) -> Option<&mut Option<ItemStack>>;
     fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>>;
     fn drag_mut(&mut self) -> &mut DragState;
 
@@ -703,8 +734,9 @@ trait CraftingWindowOps {
     fn stack<'a>(&'a self, inv: &'a PlayerInventory, slot: usize) -> Option<&'a ItemStack> {
         match self.map_slot(slot)? {
             PlayerSlot::CraftResult => self.craft_result(),
-            PlayerSlot::CraftMatrix(i) => self.craft_matrix().get(i),
+            PlayerSlot::CraftMatrix(i) => self.craft_matrix()?.get(i),
             PlayerSlot::Inventory(i) => inv.get(i),
+            PlayerSlot::Chest(i) => self.chest_get(i),
         }
     }
 
@@ -714,7 +746,12 @@ trait CraftingWindowOps {
         recipes: &CraftingManager,
         ctx: &CraftingContext<'_>,
     ) {
-        *self.craft_result_mut() = recipes.find_matching_recipe(self.craft_matrix(), items, ctx);
+        let result = self
+            .craft_matrix()
+            .and_then(|grid| recipes.find_matching_recipe(grid, items, ctx));
+        if let Some(res) = self.craft_result_mut() {
+            *res = result;
+        }
     }
 
     fn put(
@@ -728,16 +765,24 @@ trait CraftingWindowOps {
     ) -> bool {
         match self.map_slot(slot) {
             Some(PlayerSlot::CraftResult) => {
-                *self.craft_result_mut() = stack;
+                if let Some(res) = self.craft_result_mut() {
+                    *res = stack;
+                }
                 true
             }
             Some(PlayerSlot::CraftMatrix(i)) => {
-                self.craft_matrix_mut().set(i, stack);
+                if let Some(grid) = self.craft_matrix_mut() {
+                    grid.set(i, stack);
+                }
                 self.on_craft_matrix_changed(items, recipes, ctx);
                 true
             }
             Some(PlayerSlot::Inventory(i)) => {
                 inv.set(i, stack);
+                true
+            }
+            Some(PlayerSlot::Chest(i)) => {
+                self.chest_set(i, stack);
                 true
             }
             None => false,
@@ -757,7 +802,7 @@ trait CraftingWindowOps {
             let current = self.stack(inv, slot).cloned();
             if self.sent_mut()[slot] != current {
                 self.sent_mut()[slot] = current.clone();
-                if slot != 0 {
+                if !self.is_craft_result(slot) {
                     changed.push((slot as i16, current));
                 }
             }
@@ -777,13 +822,17 @@ trait CraftingWindowOps {
         if let Some(cursor) = inv.cursor.take() {
             dropped.push(cursor);
         }
-        let grid_len = self.craft_matrix().len();
-        for i in 0..grid_len {
-            if let Some(stack) = self.craft_matrix_mut().take(i) {
-                dropped.push(stack);
+        if let Some(grid) = self.craft_matrix_mut() {
+            let grid_len = grid.len();
+            for i in 0..grid_len {
+                if let Some(stack) = grid.take(i) {
+                    dropped.push(stack);
+                }
             }
         }
-        *self.craft_result_mut() = None;
+        if let Some(res) = self.craft_result_mut() {
+            *res = None;
+        }
         dropped
     }
 
@@ -797,15 +846,16 @@ trait CraftingWindowOps {
         ctx: &CraftingContext<'_>,
     ) -> Option<ItemStack> {
         match self.map_slot(slot)? {
-            PlayerSlot::CraftResult => self.craft_result_mut().take(),
+            PlayerSlot::CraftResult => self.craft_result_mut().and_then(Option::take),
             PlayerSlot::CraftMatrix(i) => {
-                let taken = self.craft_matrix_mut().decr_stack_size(i, count);
+                let taken = self.craft_matrix_mut()?.decr_stack_size(i, count);
                 if taken.is_some() {
                     self.on_craft_matrix_changed(items, recipes, ctx);
                 }
                 taken
             }
             PlayerSlot::Inventory(i) => inv.decr_stack_size(i, count),
+            PlayerSlot::Chest(i) => self.chest_decr(i, count),
         }
     }
 
@@ -820,15 +870,19 @@ trait CraftingWindowOps {
         ctx: &CraftingContext<'_>,
         dropped: &mut Vec<(ItemStack, bool)>,
     ) {
-        if slot != 0 {
+        if !self.is_craft_result(slot) {
             return;
         }
-        let grid_len = self.craft_matrix().len();
+        let Some(grid_len) = self.craft_matrix().map(CraftingGrid::len) else {
+            return;
+        };
         for i in 0..grid_len {
-            let Some(ingredient) = self.craft_matrix().get(i).cloned() else {
+            let Some(ingredient) = self.craft_matrix().and_then(|g| g.get(i)).cloned() else {
                 continue;
             };
-            let _ = self.craft_matrix_mut().decr_stack_size(i, 1);
+            if let Some(g) = self.craft_matrix_mut() {
+                let _ = g.decr_stack_size(i, 1);
+            }
             self.on_craft_matrix_changed(items, recipes, ctx);
             if let Some(container_id) = items
                 .get(i32::from(ingredient.item))
@@ -836,8 +890,10 @@ trait CraftingWindowOps {
             {
                 let mut container_stack = ItemStack::new(container_id, 1, 0);
                 if !inv.add_item_stack(&mut container_stack, items, creative) {
-                    if self.craft_matrix().get(i).is_none() {
-                        self.craft_matrix_mut().set(i, Some(container_stack));
+                    if self.craft_matrix().and_then(|g| g.get(i)).is_none() {
+                        if let Some(g) = self.craft_matrix_mut() {
+                            g.set(i, Some(container_stack));
+                        }
                         self.on_craft_matrix_changed(items, recipes, ctx);
                     } else {
                         dropped.push((container_stack, false));
@@ -1239,7 +1295,7 @@ trait CraftingWindowOps {
                     && cursor.size < max_stack
                 {
                     let s_idx = i as usize;
-                    if s_idx != 0
+                    if !self.is_craft_result(s_idx)
                         && let Some(s) = self.stack(inv, s_idx).cloned()
                         && can_add_item_to_slot(Some(&s), &cursor)
                         && (pass != 0 || s.size != s.max_stack_size(items))
@@ -1281,17 +1337,17 @@ impl CraftingWindowOps for PlayerWindow {
     fn is_inventory_slot(&self, slot: usize) -> bool {
         (5..PLAYER_WINDOW_SLOTS).contains(&slot)
     }
-    fn craft_matrix(&self) -> &CraftingGrid {
-        &self.craft_matrix
+    fn craft_matrix(&self) -> Option<&CraftingGrid> {
+        Some(&self.craft_matrix)
     }
-    fn craft_matrix_mut(&mut self) -> &mut CraftingGrid {
-        &mut self.craft_matrix
+    fn craft_matrix_mut(&mut self) -> Option<&mut CraftingGrid> {
+        Some(&mut self.craft_matrix)
     }
     fn craft_result(&self) -> Option<&ItemStack> {
         self.craft_result.as_ref()
     }
-    fn craft_result_mut(&mut self) -> &mut Option<ItemStack> {
-        &mut self.craft_result
+    fn craft_result_mut(&mut self) -> Option<&mut Option<ItemStack>> {
+        Some(&mut self.craft_result)
     }
     fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
         &mut self.sent
@@ -1372,17 +1428,17 @@ impl CraftingWindowOps for WorkbenchWindow {
     fn is_inventory_slot(&self, slot: usize) -> bool {
         (10..WORKBENCH_WINDOW_SLOTS).contains(&slot)
     }
-    fn craft_matrix(&self) -> &CraftingGrid {
-        &self.craft_matrix
+    fn craft_matrix(&self) -> Option<&CraftingGrid> {
+        Some(&self.craft_matrix)
     }
-    fn craft_matrix_mut(&mut self) -> &mut CraftingGrid {
-        &mut self.craft_matrix
+    fn craft_matrix_mut(&mut self) -> Option<&mut CraftingGrid> {
+        Some(&mut self.craft_matrix)
     }
     fn craft_result(&self) -> Option<&ItemStack> {
         self.craft_result.as_ref()
     }
-    fn craft_result_mut(&mut self) -> &mut Option<ItemStack> {
-        &mut self.craft_result
+    fn craft_result_mut(&mut self) -> Option<&mut Option<ItemStack>> {
+        Some(&mut self.craft_result)
     }
     fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
         &mut self.sent
@@ -1416,6 +1472,324 @@ impl CraftingWindowOps for WorkbenchWindow {
                 return None;
             }
         } else if !self.merge_item_stack(inv, &mut stack, 10, 46, false, items, recipes, ctx) {
+            return None;
+        }
+
+        if stack.size == 0 {
+            self.put(inv, index, None, items, recipes, ctx);
+        } else {
+            self.put(inv, index, Some(stack.clone()), items, recipes, ctx);
+        }
+
+        if stack.size == orig.size {
+            return None;
+        }
+
+        self.on_pickup_from_slot(inv, index, creative, items, recipes, ctx, dropped);
+        Some(orig)
+    }
+}
+
+/// Read-only view of a single or double chest's 27 or 54 slots.
+#[derive(Debug)]
+pub enum ChestInv<'a> {
+    /// Single chest (27 slots).
+    Single(&'a [Option<ItemStack>; 27]),
+    /// Double chest (54 slots: `upper` then `lower`).
+    Double(&'a [Option<ItemStack>; 27], &'a [Option<ItemStack>; 27]),
+}
+
+impl ChestInv<'_> {
+    fn get(&self, index: usize) -> Option<&ItemStack> {
+        match self {
+            Self::Single(a) => a.get(index).and_then(Option::as_ref),
+            Self::Double(a, b) => {
+                if index < 27 {
+                    a[index].as_ref()
+                } else {
+                    b.get(index - 27).and_then(Option::as_ref)
+                }
+            }
+        }
+    }
+}
+
+/// Mutable view of a single or double chest's 27 or 54 slots.
+#[derive(Debug)]
+pub enum ChestInvMut<'a> {
+    /// Single chest (27 slots).
+    Single(&'a mut [Option<ItemStack>; 27]),
+    /// Double chest (54 slots: `upper` then `lower`).
+    Double(&'a mut [Option<ItemStack>; 27], &'a mut [Option<ItemStack>; 27]),
+}
+
+impl ChestInvMut<'_> {
+    fn slot_mut(&mut self, index: usize) -> Option<&mut Option<ItemStack>> {
+        match self {
+            Self::Single(a) => a.get_mut(index),
+            Self::Double(a, b) => {
+                if index < 27 {
+                    a.get_mut(index)
+                } else {
+                    b.get_mut(index - 27)
+                }
+            }
+        }
+    }
+
+    fn set(&mut self, index: usize, stack: Option<ItemStack>) {
+        if let Some(slot) = self.slot_mut(index) {
+            *slot = stack;
+        }
+    }
+
+    fn decr(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        let slot = self.slot_mut(index)?;
+        let existing = slot.as_mut()?;
+        if existing.size <= count {
+            slot.take()
+        } else {
+            let taken = existing.split(count);
+            if existing.size == 0 {
+                *slot = None;
+            }
+            Some(taken)
+        }
+    }
+}
+
+/// `ContainerChest`: 27-slot single or 54-slot double chest window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChestWindow {
+    /// Upper (or only) chest coordinates.
+    pub upper: (i32, i32, i32),
+    /// Lower chest coordinates if a double chest.
+    pub lower: Option<(i32, i32, i32)>,
+    /// Last stacks sent to the player (`inventoryItemStacks`).
+    sent: Vec<Option<ItemStack>>,
+    /// Drag state for mode 5.
+    drag: DragState,
+    /// `Container.getCanCraft(player)`.
+    pub can_craft: bool,
+}
+
+impl ChestWindow {
+    /// Creates a new `ContainerChest` for `upper` and optional `lower`.
+    #[must_use]
+    pub fn new(upper: (i32, i32, i32), lower: Option<(i32, i32, i32)>) -> Self {
+        let chest_slots = if lower.is_some() { 54 } else { 27 };
+        Self {
+            upper,
+            lower,
+            sent: vec![None; chest_slots + 36],
+            drag: DragState::default(),
+            can_craft: true,
+        }
+    }
+
+    /// Number of chest slots (`27` or `54`).
+    #[must_use]
+    pub fn chest_slots(&self) -> usize {
+        if self.lower.is_some() { 54 } else { 27 }
+    }
+
+    /// `ContainerChest.canInteractWith`: each chest half is still present
+    /// and within 8 blocks of the player (`distSq <= 64.0`).
+    #[must_use]
+    pub fn can_interact_with(
+        &self,
+        upper_exists: bool,
+        lower_exists: bool,
+        player_pos: (f64, f64, f64),
+    ) -> bool {
+        let within = |pos: (i32, i32, i32)| {
+            let dx = player_pos.0 - (f64::from(pos.0) + 0.5);
+            let dy = player_pos.1 - (f64::from(pos.1) + 0.5);
+            let dz = player_pos.2 - (f64::from(pos.2) + 0.5);
+            dx * dx + dy * dy + dz * dz <= 64.0
+        };
+        if !upper_exists || !within(self.upper) {
+            return false;
+        }
+        if let Some(l) = self.lower
+            && (!lower_exists || !within(l))
+        {
+            return false;
+        }
+        true
+    }
+
+    /// `getInventory()`: every slot, in window order.
+    #[must_use]
+    pub fn contents(&self, inv: &PlayerInventory, chest: ChestInv<'_>) -> Vec<Option<ItemStack>> {
+        let chest_slots = self.chest_slots();
+        let total = chest_slots + 36;
+        (0..total)
+            .map(|slot| match chest_window_slot(chest_slots, slot)? {
+                PlayerSlot::Chest(i) => chest.get(i).cloned(),
+                PlayerSlot::Inventory(i) => inv.get(i).cloned(),
+                PlayerSlot::CraftResult | PlayerSlot::CraftMatrix(_) => None,
+            })
+            .collect()
+    }
+
+    /// `detectAndSendChanges`.
+    pub fn detect_changes(
+        &mut self,
+        inv: &PlayerInventory,
+        chest: ChestInv<'_>,
+    ) -> Vec<(i16, Option<ItemStack>)> {
+        let chest_slots = self.chest_slots();
+        let mut changed = Vec::new();
+        for slot in 0..self.sent.len() {
+            let current = match chest_window_slot(chest_slots, slot) {
+                Some(PlayerSlot::Chest(i)) => chest.get(i).cloned(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+            if self.sent[slot] != current {
+                self.sent[slot] = current.clone();
+                changed.push((slot as i16, current));
+            }
+        }
+        changed
+    }
+
+    /// Updates `sent` without emitting `S2F` packets.
+    pub fn sync_sent(&mut self, inv: &PlayerInventory, chest: ChestInv<'_>) {
+        let chest_slots = self.chest_slots();
+        for slot in 0..self.sent.len() {
+            self.sent[slot] = match chest_window_slot(chest_slots, slot) {
+                Some(PlayerSlot::Chest(i)) => chest.get(i).cloned(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+        }
+    }
+
+    /// `Container.slotClick(slotId, clickedButton, mode, player)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        chest: ChestInvMut<'_>,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+    ) -> SlotClickResult {
+        let recipes = CraftingManager::default();
+        let ctx = CraftingContext::default();
+        let mut container = ChestContainer {
+            window: self,
+            chest,
+        };
+        container.slot_click(
+            inv,
+            slot_id,
+            clicked_button,
+            mode,
+            creative,
+            items,
+            &recipes,
+            &ctx,
+        )
+    }
+
+    /// `ContainerChest.onContainerClosed`: drops the cursor stack (the caller
+    /// also closes the chest tile entity in the world).
+    pub fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        let mut dropped = Vec::new();
+        if let Some(cursor) = inv.cursor.take() {
+            dropped.push(cursor);
+        }
+        dropped
+    }
+}
+
+struct ChestContainer<'a, 'b> {
+    window: &'a mut ChestWindow,
+    chest: ChestInvMut<'b>,
+}
+
+impl CraftingWindowOps for ChestContainer<'_, '_> {
+    fn slot_count(&self) -> usize {
+        self.window.chest_slots() + 36
+    }
+    fn map_slot(&self, slot: usize) -> Option<PlayerSlot> {
+        chest_window_slot(self.window.chest_slots(), slot)
+    }
+    fn is_item_valid(&self, _slot: usize, _stack: &ItemStack, _items: &ItemRegistry) -> bool {
+        true
+    }
+    fn slot_stack_limit(&self, _slot: usize) -> i32 {
+        STACK_LIMIT
+    }
+    fn is_inventory_slot(&self, slot: usize) -> bool {
+        (self.window.chest_slots()..self.slot_count()).contains(&slot)
+    }
+    fn has_craft_result(&self) -> bool {
+        false
+    }
+    fn chest_get(&self, index: usize) -> Option<&ItemStack> {
+        match &self.chest {
+            ChestInvMut::Single(a) => a.get(index).and_then(Option::as_ref),
+            ChestInvMut::Double(a, b) => {
+                if index < 27 {
+                    a[index].as_ref()
+                } else {
+                    b.get(index - 27).and_then(Option::as_ref)
+                }
+            }
+        }
+    }
+    fn chest_set(&mut self, index: usize, stack: Option<ItemStack>) {
+        self.chest.set(index, stack);
+    }
+    fn chest_decr(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        self.chest.decr(index, count)
+    }
+    fn craft_matrix(&self) -> Option<&CraftingGrid> {
+        None
+    }
+    fn craft_matrix_mut(&mut self) -> Option<&mut CraftingGrid> {
+        None
+    }
+    fn craft_result(&self) -> Option<&ItemStack> {
+        None
+    }
+    fn craft_result_mut(&mut self) -> Option<&mut Option<ItemStack>> {
+        None
+    }
+    fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
+        &mut self.window.sent
+    }
+    fn drag_mut(&mut self) -> &mut DragState {
+        &mut self.window.drag
+    }
+    fn transfer_stack_in_slot(
+        &mut self,
+        inv: &mut PlayerInventory,
+        index: usize,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+        dropped: &mut Vec<(ItemStack, bool)>,
+    ) -> Option<ItemStack> {
+        let mut stack = self.stack(inv, index)?.clone();
+        let orig = stack.clone();
+        let chest_slots = self.window.chest_slots();
+        let total = self.slot_count();
+
+        if index < chest_slots {
+            if !self.merge_item_stack(inv, &mut stack, chest_slots, total, true, items, recipes, ctx)
+            {
+                return None;
+            }
+        } else if !self.merge_item_stack(inv, &mut stack, 0, chest_slots, false, items, recipes, ctx)
+        {
             return None;
         }
 
