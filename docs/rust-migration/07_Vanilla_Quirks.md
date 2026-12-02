@@ -1,0 +1,82 @@
+# 07 — Known Bugs and Quirks in the Vanilla 1.7.10 Code
+
+Bugs, oddities and dead code found in the vanilla 1.7.10 server while porting it. Each entry says what this rewrite does about it.
+
+- **Kept:** reproduced on purpose. A vanilla client or save can observe the difference, so 1-to-1 parity wins over the cleaner behaviour.
+- **Fixed:** the vanilla behaviour corrupts data, crashes, or lets untrusted input through. It is replaced, and the deviation is also noted in [[06_Migration_Checklist]].
+
+Add an entry whenever a port turns up a new one. Cite the Java class and method, as in the entries below.
+
+---
+
+## Network and protocol
+
+| Quirk | Where | Status |
+|---|---|---|
+| `S3F` payloads over 65535 bytes: the length is written as a `short` and truncated, so the client desynchronises. | `S3FPacketCustomPayload` | **Fixed:** such payloads are rejected. |
+| `NetHandlerPlayServer.processPlayer` checks `Math.abs(x) > 3.2E7`. That comparison is false for NaN, so NaN and infinite positions get through. | `NetHandlerPlayServer` | **Fixed:** non-finite coordinates kick with "Illegal position". |
+| The tracker uses Java `int` arithmetic. A client can send infinite rotations, after which `Math.abs(Integer.MIN_VALUE)` stays negative and the deltas wrap. | `EntityTrackerEntry.updatePlayerList` | **Kept:** wrapping arithmetic, so the same packets come out. |
+| The tracker's range check divides first: `(double) (encodedPosX / 32)`. Integer division truncates toward zero, not down. | `EntityTrackerEntry.updatePlayerEntity` | **Kept.** |
+| `S0C` truncates the rotation (`(byte) (int) (yaw * 256 / 360)`), while the move packets floor it (`floor_float`). | `S0CPacketSpawnPlayer` vs `EntityTrackerEntry` | **Kept.** |
+| `DataWatcher` objects start as *watched*. The first `getChanged` after any update therefore also carries every object never sent that way. | `DataWatcher.addObject` | **Kept.** |
+| `DataWatcher` writes objects in `HashMap` iteration order (by bucket), not by id. | `DataWatcher` | **Kept.** |
+| `DataWatcher.updateObject` compares with `equals`. `ItemStack` does not override it, so setting any stack always counts as a change. | `DataWatcher` | **Kept.** |
+| A stack whose size changes in place (pickup) is not re-sent. The watcher holds the same object, and nothing marks it changed. | `EntityItem.onCollideWithPlayer` | **Kept:** the new size goes out with the next metadata update. |
+
+## Server loop and players
+
+| Quirk | Where | Status |
+|---|---|---|
+| The 2000 ms catch-up clamp only applies together with the rate-limited "Can't keep up" warning (every 15 s). | `MinecraftServer.run` | **Kept.** |
+| A second login reads the player file *before* the old session is saved and removed. The new session can see stale data, and the old session's later save can overwrite the new one. | `ServerConfigurationManager.createPlayerForUser` | **Fixed:** the old session is saved and removed first. |
+| `onUpdateEntity` (item pickup and similar) runs at the position from *before* the movement packet applies, so pickup happens one packet late. | `NetHandlerPlayServer.processPlayer` | **Kept.** |
+| `InventoryPlayer.decrStackSize` throws `ArrayIndexOutOfBoundsException` for an index past the armour, and so do Q drops with an out-of-range `currentItem` loaded from a save. | `InventoryPlayer` | **Fixed:** the action is ignored instead of crashing. |
+
+## Storage
+
+| Quirk | Where | Status |
+|---|---|---|
+| When a region file's length is not a multiple of 4 KiB, the padding zeros are written at the *start* of the file, over the offset table. | `RegionFile` constructor | **Fixed:** padding goes at the end. |
+| A chunk record stored at the wrong location gets its fix written into the wrong compound. | `AnvilChunkLoader.checkedReadChunkFromNBT` | **Fixed:** the record is relocated properly. |
+| Banned IPs keyed by socket text are cut at the first `:`, which breaks IPv6 addresses. | `ServerConfigurationManager` / `BanList` | **Fixed:** the full IP text is the key. |
+| A renamed player keeps the old name in the by-id map of the profile cache. | `PlayerProfileCache` | **Fixed:** both maps are updated. |
+| An item entity whose stack fails to load (unknown item id) is never removed. `getEntityItem()` substitutes a stone, so the `null` checks in `onUpdate` and `readEntityFromNBT` are dead code. The entity lives on as one stone, and picking it up gives stone. | `EntityItem` | **Kept.** |
+
+## World
+
+| Quirk | Where | Status |
+|---|---|---|
+| `queuedLightChecks` starts at 4096 and only the Nether generator resets it, so overworld chunks never run the gradual relight. | `Chunk.func_150804_b` | **Kept.** |
+| Superflat chunks: the `yBase` offset of the layer list is applied in a way that differs from the preset's meaning. | `ChunkProviderFlat` / `FlatGeneratorInfo` | **Kept:** same terrain and spawn as vanilla for a given seed. |
+| Blocks keep their bounds in mutable fields of the *shared* block instance. A collision box or `isBlockFullCube` can read bounds left there by an unrelated block of the same type: chests, anvils, fences, slabs, panes, stairs, hoppers, cauldrons, piston heads, brewing stands, end portal frames, and ladders with metadata outside 2..5. The result depends on call history. | `Block.getCollisionBoundingBoxFromPool` | **Kept where deterministic:** each class uses the bounds its own `addCollisionBoxesToList` leaves (or its constructor bounds), which is what a server that never ray-traces those blocks holds. |
+| `BlockEndPortal` has an empty `addCollisionBoxesToList` but full-cube bounds, so `isBlockFullCube` says true for a block you fall through. | `BlockEndPortal` | **Kept.** |
+| `updateNeighborsAboutBlockChange` only tells comparators, not repeaters, despite the name of the helper it uses. | `World.updateNeighborsAboutBlockChange` | **Kept.** |
+| `pushOutOfBlocks` computes whether the side below is open, but never chooses it. Its starting choice is "up". | `Entity.pushOutOfBlocks` | **Kept.** |
+| `field_70135_K` is set to true in the `Entity` constructor and never changed. The branches of `moveEntity` that zero the whole move when it is false are dead code. | `Entity.moveEntity` | Not ported (dead). |
+| A fresh entity has `fire = 0`, so its first tick in fire only sets `fire` to 1 instead of setting it alight for 8 seconds. That only happens once `fire` has dropped to -1 after a tick out of fire. | `Entity.moveEntity` | **Kept.** |
+| `chunkCoordY` is stored clamped to 0..15 but compared unclamped. An entity below y=0 or above y=255 is removed and re-added to its chunk list every tick, which moves it to the end of the list (and changes merge and pickup order). | `World.updateEntityWithOptionalForce` / `Chunk.addEntity` | **Kept.** |
+| `getEntitiesWithinAABB(EntityItem.class, ...)` includes the item itself; `combineItems` relies on its `this == other` check. | `EntityItem.searchForOtherItemsNearby` | **Kept** (same result). |
+| `EntityItem.handleWaterMovement` never sets `inWater`, so for items `isWet()` only sees rain. | `EntityItem` | **Kept.** |
+| `dropBlockAsItemWithChance` draws `rand.nextFloat()` for every stack even at chance 1, so every drop advances `World.rand` once more than needed. | `Block.dropBlockAsItemWithChance` | **Kept.** |
+| `BlockAir` overrides `dropBlockAsItemWithChance` with an empty method, so water flowing into air draws nothing from `World.rand`, while washing any other block away does. | `BlockAir`, `BlockDynamicLiquid.func_149813_h` | **Kept.** |
+| A torch's `canPlaceBlockAt` uses `isBlockNormalCubeDefault(..., true)`: next to an unloaded chunk it counts as supported and never drops. | `BlockTorch` | **Kept.** |
+| Breaking a door's upper half in creative removes the lower half first (`onBlockHarvested`), which already removes the upper one, so `removeBlock` reports that nothing was removed. | `BlockDoor.onBlockHarvested` | **Kept.** |
+| Breaking a door's lower half by hand drops nothing through its neighbour reaction: the upper half only checks the block below and is removed without a drop (survival drops come from `harvestBlock`). | `BlockDoor.onNeighborBlockChange` | **Kept.** |
+| `ItemDoor` places a door inside players and mobs: unlike `ItemBlock` it never checks for entities in the way, and it plays no place sound. | `ItemDoor.onItemUse` | **Kept.** |
+| `EntityFallingBlock.onUpdate` never calls `super.onUpdate()`: a falling block is not pushed by water, does not burn or count fire down, and is not killed below y = -64 (it drops after 100 ticks outside 1..256 instead). | `EntityFallingBlock` | **Kept.** |
+| A falling block loaded from a save keeps `Entity`'s default 0.6 x 1.8 box and `yOffset` 0: only the spawning constructor calls `setSize(0.98, 0.98)`. | `EntityFallingBlock(World)` | **Kept.** |
+| A falling block removes its block on its first tick, not when it spawns, so for one tick both exist. | `EntityFallingBlock.onUpdate` | **Kept.** |
+| A plant that loses its ground is cleared with flag 2: its neighbours are not told, so a plant on top of it (or anything else around) does not react until something else changes. | `BlockBush.checkAndDropBlock` | **Kept.** |
+| A sapling placed with item damage above 7 keeps the high bits in its metadata; it drops `clamp(meta & 7, 0, 5)`. | `BlockSapling.damageDropped` | **Kept.** |
+| The random-tick pass visits the active chunks in `HashSet<ChunkCoordIntPair>` order, which depends on the table's size, and the table never shrinks: the order (and so where `updateLCG` lands) depends on how many chunks were ever active at once. | `World.activeChunkSet` | **Kept.** |
+| Flowing water and lava are random-ticked as well as scheduled, so they keep moving now and then even with no update pending. | `BlockDynamicLiquid.updateTick` | **Kept.** |
+| The lightning roll `rand.nextInt(100000)` runs for every active chunk every tick, even when it is not raining. | `WorldServer.func_147456_g` | **Kept.** |
+| `BiomeGenBase.getBiome` checks `id <= biomeList.length` instead of `<`, so id 256 would throw (stored biome bytes never reach it). | `BiomeGenBase.getBiome` | **Kept** (unreachable). |
+| The leaf-decay distance grid is one array per leaf block class, shared by every decay check; a check near unloaded chunks skips filling it and decides from what the previous check left there. | `BlockLeaves.field_150128_a` | **Kept.** |
+| Leaves replace `dropBlockAsItemWithChance` and ignore the chance argument (and their own `quantityDropped`). | `BlockLeaves.dropBlockAsItemWithChance` | **Kept.** |
+| A snow block (opaque) never holds block light above 0, so it only melts if light reaches it some other way; only snow layers melt next to a light. | `BlockSnowBlock.updateTick` | **Kept.** |
+| Grass and mycelium spread down to three blocks below themselves but only one above. | `BlockGrass.updateTick` | **Kept.** |
+| Crops and stems check the light one block above themselves, not at their own position. | `BlockCrops.updateTick`, `BlockStem.updateTick` | **Kept.** |
+| Farmland only sees water at its own level or one above, never below. | `BlockFarmland.func_149821_m` | **Kept.** |
+| Sugar cane on top of sugar cane never checks its water; only the bottom block drops when the water goes, and the ones above follow through their own neighbour checks. | `BlockReed.updateTick` | **Kept.** |
+| A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

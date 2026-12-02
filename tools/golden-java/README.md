@@ -1,0 +1,109 @@
+# Golden-vector generators
+
+| Generator | Output | Covers |
+|---|---|---|
+| `McCoreGolden.java` | `crates/mc-core/tests/golden/vectors.rs` | Random, math, NBT, chat, crypto |
+| `McProtocolGolden.java` | `crates/mc-protocol/tests/golden/vectors.rs` | VarInt, strings, frame splitter/prepender, packet bytes (incl. entity packets S04/S0B/S0C/S13..S19/S1C/S20 and S22/S23/S28/S29/S2F/S30), decoder errors, chunk packets, legacy ping, AES stream |
+| `McStorageGolden.java` | `crates/mc-storage/tests/golden/vectors.rs` | `NibbleArray`, `ExtendedBlockStorage` reference counts, `RegionFile` sector allocator (byte-exact file), reading a vanilla-written chunk |
+| `McWorldLightGolden.java` | `crates/mc-world/tests/golden/vectors.rs` | lighting engine, `World.setBlock`, block behaviours, scheduled updates and liquids (`ItemStack.tryPlaceItemIntoWorld` by a player, `removeBlock`): a script run on a real `World` (5x5 in-memory chunks), with per-chunk hashes of block ids, metadata, height maps, light arrays and lighting flags |
+| `McWorldItems.java` | `crates/mc-world/src/item/vanilla.rs` (source data, not a test) | the registered item table: stack limit, durability, subtypes, tag sharing, placed block, armor type, container item, overridden behaviour hooks |
+| `McWorldInventoryGolden.java` | `crates/mc-server/tests/inventory_golden/vectors.rs` | `InventoryPlayer` NBT edge cases, the `ContainerPlayer` slot layout, and the S30/S2F packets its listener receives |
+| `McEntityGolden.java` | `crates/mc-server/tests/entity_golden/vectors.rs` | `S0C`/`S1C`/`S20` built from a real `EntityPlayer` (watcher order, first-change quirk, sprint modifier) and `multiplyBy32AndRound` for every size class |
+| `McWorldBlocks.java` | `crates/mc-world/src/block/vanilla.rs` (source data, not a test) | the registered block table: properties, materials, sounds, item forms, overridden behaviour hooks |
+
+`McCoreGolden.java` produces the expected values for the `mc-core` parity tests. It is compiled against the
+decompiled vanilla 1.7.10 sources, so every value comes from the original
+classes (`MathHelper`, `NBT*`, `CompressedStreamTools`, `IChatComponent`,
+`CryptManager`, …) running on a real JVM. The Rust tests never compare against
+hand-written expectations.
+
+## Requirements
+
+- JDK 17+ (vectors were generated on Eclipse Adoptium 21.0.13.1; number
+  formatting follows the JDK 19+ `Double.toString` specification).
+- The MCP 9.08 workspace from `CLAUDE.md` §4 (`C:\Users\User\Desktop\1710`):
+  decompiled sources in `src/minecraft` and the libraries in `jars/libraries`.
+- `assets/minecraft/lang/en_US.lang` extracted from `jars/versions/1.7.10/1.7.10.jar`
+  (`StringTranslate` loads it during static initialisation).
+
+## Regenerating (Git Bash)
+
+```sh
+MCP=/c/Users/User/Desktop/1710
+OUT=$(cygpath -m "$(mktemp -d)")   # Windows-style path the JVM can read
+CP="$(find $MCP/jars/libraries -name '*.jar' | xargs -n1 cygpath -m | tr '\n' ';')"
+(cd "$OUT" && unzip -q "$MCP/jars/versions/1.7.10/1.7.10.jar" 'assets/minecraft/lang/en_US.lang')
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)" \
+      -d "$OUT/classes" tools/golden-java/McCoreGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McCoreGolden crates/mc-core/tests/golden/vectors.rs
+cargo test -p mc-core --test golden
+
+# mc-protocol (same $OUT/$CP; Bootstrap.register() needs the full class graph)
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McProtocolGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McProtocolGolden crates/mc-protocol/tests/golden/vectors.rs
+cargo test -p mc-protocol --test golden
+
+# mc-storage
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McStorageGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McStorageGolden crates/mc-storage/tests/golden/vectors.rs
+cargo test -p mc-storage --test golden
+
+# mc-world block table
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)" \
+      -d "$OUT/classes" tools/golden-java/McWorldBlocks.java
+java -cp "$OUT/classes;$OUT;$CP" McWorldBlocks crates/mc-world/src/block/vanilla.rs
+cargo test -p mc-world
+
+# mc-world item table
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McWorldItems.java
+java -cp "$OUT/classes;$OUT;$CP" McWorldItems crates/mc-world/src/item/vanilla.rs
+
+# inventory (test in mc-server: it needs the protocol codecs)
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McWorldInventoryGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McWorldInventoryGolden crates/mc-server/tests/inventory_golden/vectors.rs
+cargo test -p mc-server --test inventory_golden
+
+# player entity packets (test in mc-server)
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)" \
+      -d "$OUT/classes" tools/golden-java/McEntityGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McEntityGolden crates/mc-server/tests/entity_golden/vectors.rs
+cargo test -p mc-server --test entity_golden
+
+# mc-world lighting
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McWorldLightGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McWorldLightGolden crates/mc-world/tests/golden/vectors.rs
+cargo test -p mc-world --test golden
+
+# mc-world collision boxes (World.getCollidingBoundingBoxes)
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McCollisionGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McCollisionGolden crates/mc-world/tests/golden/collision_vectors.rs
+cargo test -p mc-world --test golden collision
+
+# mc-world biomes (table + getFloatTemperature samples)
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McWorldBiomes.java
+java -cp "$OUT/classes;$OUT;$CP" McWorldBiomes crates/mc-world/src/biome/vanilla.rs crates/mc-world/tests/golden/biome_vectors.rs
+cargo test -p mc-world --test golden biome
+
+# mc-world item entities (EntityItem, World.updateEntities)
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McEntityItemGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McEntityItemGolden crates/mc-world/tests/golden/entity_item_vectors.rs
+cargo test -p mc-world --test golden entity_item
+```
+
+`javac` prints deprecation/unchecked notes for the vanilla sources; they are
+expected. On Linux/macOS use `:` as the classpath separator and drop `cygpath`.
+
+## Notes
+
+- `javac -sourcepath` compiles only the vanilla classes the generator reaches
+  (roughly the NBT, chat, math and crypto packages plus their dependencies).
+- The RSA vectors use a freshly generated key pair and random PKCS#1 padding, so
+  those constants change on every run; the test only requires that Rust decrypts
+  Java's ciphertext and re-encodes Java's public key byte-for-byte.
+- `McProtocolGolden` is fully deterministic. Packets whose constructors need a
+  live world or entity (`S21`, `S26`, `C02`, `C0A`, `C0B`, `C01EncryptionResponse`)
+  are built with the no-arg constructor and their fields set by reflection.
+  Tagged item stacks are compared by decoding only, because the GZIP deflate
+  stream differs between zlib implementations.
+- Everything else is deterministic, so a regeneration that changes any other
+  constant indicates a behaviour difference in the reference sources or JDK.

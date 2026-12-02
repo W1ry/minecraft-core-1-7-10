@@ -1,0 +1,201 @@
+# CLAUDE.md — Minecraft 1.7.10 Headless Core Rewrite (Rust)
+
+This repository is a **from-scratch Rust rewrite of the Minecraft 1.7.10 server/game core**, designed to achieve **1-to-1 behavioral parity** with the vanilla 1.7.10 server (protocol version `5`) while maintaining **full wire & save compatibility with unmodified vanilla 1.7.10 clients** and providing clean extension points for **future modding support**.
+
+The complete reverse-engineered specification lives in [`docs/rust-migration/`](docs/rust-migration/00_Index.md). Treat it as your single source of truth.
+
+---
+
+## 1. Non-Negotiable Rules
+
+1. **Headless Core Only (No Client Code):**
+   - Do **not** implement rendering, OpenGL, shaders, models, particles, client audio, GUI screens, Twitch, or Realms.
+   - Strip all client-only hooks (`IIconRegister`, `IconFlipped`, `SideOnly`) from blocks and items.
+2. **100% Vanilla 1.7.10 Client Compatibility:**
+   - Protocol version is **`5`**, version string **`"1.7.10"`**.
+   - Match exact VarInt framing (max 3-byte length header), big-endian primitives, `AES/CFB8/NoPadding` encryption (IV = 16-byte shared secret), Mojang Yggdrasil SHA-1 two's-complement hex hash (`BigInteger.toString(16)`), GZIP-compressed NBT inside packets, `DataWatcher` bit-packed headers, and `S21`/`S26` chunk zlib layout.
+   - Match exact Anvil `.mca` region file format, `level.dat`, `playerdata/<uuid>.dat`, and `ops.json`/`whitelist.json`/`banned-players.json`/`banned-ips.json`/`usercache.json`.
+   - Match the **20 TPS (50 ms/tick)** simulation loop, tick order, catch-up clamping (`2000 ms` max), and deterministic `GenLayer` / Java `Random` LCG (`6364136223846793005 * seed + 1442695040888963407` and `java.util.Random` 48-bit LCG).
+3. **Mod-Ready Architecture (No Closed Enums + Hot-Path Fast Table):**
+   - Never hardcode closed `enum BlockId` or `enum ItemId` `match` statements in core simulation loops.
+   - Register all vanilla blocks (`0..175`), items (`256..2267`), entities, tile entities, biomes, recipes, enchantments, and commands into **dynamic string+numeric registries** (`mc-core::collections` + `mc-mod-api`), preserving vanilla numeric IDs while allowing mods to register new IDs and subscribe to `EventBus` hooks and `CustomPayload` (`C17`/`S3F`) channels.
+   - Store hot-path block properties in a flat `Vec<BlockFastProps>` indexed directly by numeric `BlockId` (`u16`) inside `BlockRegistry` so collision/AABB, lighting, chunk sending, and random ticks read properties in $O(1)$ without vtable indirection; invoke `dyn BlockBehavior` only on cold/event paths.
+4. **Strict Acyclic Crate Boundaries:**
+   - Never introduce circular dependencies between crates.
+   - `mc-network` must **never** depend on `mc-world` or `mc-server`.
+   - `mc-storage` must **never** depend on `mc-world` entity/block implementations (use DTOs + `NBTTagCompound`).
+   - `mc-world` must **never** touch sockets, files, or `std::thread::sleep`.
+5. **Rust-Native Performance Architecture & Parity Guardrails:**
+   - **Zero-Alloc Network & Chunk Compression:** Use `tokio` + reusable `bytes::BytesMut` per connection; compress `S21`/`S26` with `libdeflater` or `zlib-rs` on a `rayon` worker pool off the 20 TPS thread, and cache dirty-flagged compressed `bytes::Bytes` on each `Chunk`.
+   - **Data-Oriented Chunks & Storage:** Store `ExtendedBlockStorage` as `Option<Box<ChunkSection>>` (lazy alloc for empty air sections) with flat `Box<[u8; 4096]>` + nibble arrays; run `.mca` I/O asynchronously off-tick using fast/zero-copy NBT (`fastnbt` / `simdnbt`).
+   - **Stack Math, ECS/SoA & Fast Maps:** `AxisAlignedBB`, `Vec3`, `BlockPos`, and `ChunkCoordinates` MUST be `#[derive(Copy, Clone)]` stack structs. Use a lightweight ECS (`hecs` / `bevy_ecs`) or SoA layout for hot entity components + `glam` SIMD broadphase for distance/AABB checks, and `FxHashMap` (`rustc-hash`) / `AHashMap` for integer/coordinate keys.
+   - **Iterative Lighting Engine:** Replace Java's recursive BFS with an iterative Starlight-style engine using a pre-allocated ring buffer / `VecDeque` and `u64`-packed coordinates + light level.
+   - **Off-Tick & Parallel Read-Only Phases:** Keep worldgen, `.mca` I/O, Mojang auth HTTP, and chunk compression off-tick. Parallelize `EntityTracker` visibility/delta checks and mob A* pathfinding over read-only snapshots with `rayon`, then apply mutations sequentially in deterministic order.
+   - **Mandatory Math & RNG Parity:** Keep the exact 65536-entry `MathHelper::SIN_TABLE` + `f32` rounding for movement, and exact 48-bit `JavaRandom` LCG for worldgen/loot/mobs (never substitute `StdRng`).
+
+---
+
+## 2. Target Workspace Structure & Vertical Slice Build Order
+
+Convert the root `Cargo.toml` into a Cargo workspace with these 7 crates, but **do not** try to build all 659 files of `mc-world` before running the server. Build in **two phases** so a live vanilla 1.7.10 client can connect as early as possible:
+
+### Workspace Crates
+1. `crates/mc-core` — Math, Java `Random` / `GenLayer` LCG, registries, binary & JSON NBT, `IChatComponent`, RSA/AES/SHA-1 crypto, profiler, crash reports.
+2. `crates/mc-protocol` — Packet framing (`VarInt` <= 3 bytes), `EnumConnectionState` FSM, `DataWatcher` wire codec, `ServerStatusResponse` JSON, Legacy 1.6 Ping, and all **99 wire packets** (`Handshake`, `Status`, `Login`, `Play C00..C17` + `S00..S40`).
+3. `crates/mc-network` — Tokio TCP listener (`IP_TOS=24`, `30s` read timeout), per-connection async read/write tasks, encryption activation, Mojang `hasJoined` HTTP verifier, RCON/HTTP utilities.
+4. `crates/mc-storage` — Anvil `.mca` `RegionFile` + `RegionFileCache`, `AnvilChunkLoader` DTOs, `NibbleArray`, `WorldInfo` (`level.dat`), `playerdata/<uuid>.dat`, `MapData`, `UserList*` JSON, `PlayerProfileCache`, `StatisticsFile`.
+5. `crates/mc-world` — `Bootstrap` registration order, 138 blocks + flat `Vec<BlockFastProps>`, 22 tile entities, dispenser behaviors, 70 items, crafting/smelting, 20 enchantments, 7 potions, 28 containers, 174 entity/AI/pathfinding classes, `World`/`Chunk` tick & lighting, `WorldGen`/`GenLayer`/structures, villages, scoreboard, stats.
+6. `crates/mc-mod-api` — Modding hooks: dynamic registry traits, cancellable `EventBus`, `CustomPayload` router, and `ExtraDataMap` attachments on entities/chunks/tile entities/worlds.
+7. `crates/mc-server` — Standalone server binary (`server.properties`, CLI, graceful `SIGTERM`/`SIGINT` shutdown), `MinecraftServer` 20 TPS loop, `WorldServer`/`ChunkProviderServer`, `PlayerManager`/`ServerConfigurationManager`/`ItemInWorldManager`, `NetHandlerPlayServer`, and 64 commands.
+
+### Build Phases (Vertical Slice MVP First)
+- **Phase A (Vertical Slice MVP — First Client Login):**
+  1. `mc-core` (minimal types, `PacketBuffer` primitives support, NBT, `CryptManager`, `IChatComponent`)
+  2. `mc-protocol` (framing, FSM, Handshake, Status, Login, + minimum Play packets to spawn & walk: `S00`, `S01`, `S03`, `S05`, `S08`, `S21`/`S26`, `S38`, `S39`, `S3F`, `S40`, `C00`, `C03..C06`, `C15`, `C17`)
+  3. `mc-network` (Tokio TCP, encryption, Status/Login/auth)
+  4. Minimal `mc-server` (20 TPS loop + hardcoded flat spawn chunk) -> **verify an unmodified vanilla 1.7.10 client can ping, log in, spawn, and walk around.**
+- **Phase B (Incremental Expansion):**
+  5. Complete `mc-core` (`JavaRandom`, `MathHelper`, `JsonToNBT`, registries) & `mc-protocol` (remaining Play packets)
+  6. `mc-storage` (Anvil `.mca`, `level.dat`, `playerdata`, `UserList*`)
+  7. `mc-mod-api` (open registries, `BlockFastProps`, `EventBus`, `CustomPayloadRouter`, `ExtraDataMap`)
+  8. `mc-world` incrementally (`Bootstrap` + blocks/items -> inventories -> `GenLayer`/worldgen -> entities/AI -> full world tick/lighting)
+  9. Full `mc-server` (`WorldServer`, `PlayerManager` spiral/batching, `ItemInWorldManager`, full `NetHandlerPlayServer`, 64 commands)
+
+### Current Status & Gameplay Order (agreed with the user)
+Done:
+- Phase A, verified with a real client.
+- Storage: region files, `level.dat`, `playerdata`, lists.
+- Lighting.
+- Block and item registries and the player inventory.
+- Creative breaking and placing of plain blocks, plus the first block behaviours: logs, hay, quartz, leaves, stairs, slabs (incl. double), pumpkins, fences, panes.
+- Scheduled block updates (`TileTicks` saved) and liquids: water and lava flow and harden like vanilla.
+- Player visibility: entity tracker, `DataWatcher`, spawn/move/look/metadata/attribute/equipment/animation packets.
+- Collision boxes of every block, entity physics (`moveEntity`, currents, lava, fire) and item entities: Q / ctrl-Q and creative drops, merging, pickup, despawn, saving with the chunk.
+- Block drops (`dropBlockAsItem`), torches, ladders, doors, falling sand and gravel, flowers, saplings, tall grass, dead bushes, mushrooms.
+- Random ticks (`func_147456_g`): mushrooms spread, flowing water and lava move on, still water freezes in cold biomes, cave ambience, grass and mycelium spread and die, leaves decay, ice and snow melt.
+- Farming: hoes and farmland, wheat, carrots and potatoes, cactus and sugar cane.
+
+Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
+
+Take the remaining work in this order, highest visible gameplay value first. Each one is split into checklist-sized steps:
+1. **Core block behaviours** — the framework, the orientation-only blocks, scheduled ticks, liquids and dropped items (`EntityItem`), torches, ladders, doors, falling sand/gravel and plants (flowers, saplings, grass, dead bushes, mushrooms) are done; next come the remaining blocks, lifting `edit::Unsupported` refusals one block class at a time.
+2. **Survival** — digging with hardness and tools, `S25` break progress, `EntityItem` drops and pickup, health/damage/food, death and respawn, experience.
+3. **Crafting & containers** — `CraftingManager`, `FurnaceRecipes`, `C0E`/`C0D`/`C0F` window handling, tile-entity containers (chest, furnace, workbench).
+4. **World generation** — biomes, `GenLayer`, `ChunkProviderGenerate`, caves, ores, structures, population; then Nether/End and portals.
+5. **Mobs** — AI tasks, pathfinding, `SpawnerAnimals`.
+6. Remaining world simulation, items, enchantments, potions, redstone, commands, `mc-mod-api`, and the remaining storage files.
+
+---
+
+## 3. Strict Anti-Stub & Session Workflow Rules
+
+1. **Zero Silent Stubs:**
+   - **Never** leave `// TODO: implement remaining...`, `unimplemented!()`, `todo!()`, or simplified placeholder logic in any completed checklist item.
+   - If a sub-task is too large for one session/turn (e.g., all 138 blocks or all 65 Play S->C packets), **split it explicitly** into smaller checklist items rather than truncating or stubbing.
+2. **Small Atomic Steps:**
+   - Work strictly on **one focused sub-module per session** (e.g., `mc-core::nbt` only, or `mc-protocol::packets::login` only).
+   - Before coding that unit, read `docs/rust-migration/00_Index.md`, `01_Architecture_and_Stack.md`, `02_Data_Models_and_Storage.md`, `03_External_Contracts.md`, and the corresponding `04_Modules/<Module>.md` (paying close attention to every `> [!warning] Rust Migration Note`).
+3. **Verify Before Done:**
+   - Golden test vectors from `docs/rust-migration/05_Testing_and_Verification.md` (generated from the Java classes) are the main proof of parity. Add unit tests only where internal logic has no direct Java reference.
+   - Follow the check cycle in §5: quick checks while working, the full Definition of Done once before the final commit.
+   - Never proceed to a dependent crate or phase while tests or clippy checks are failing.
+
+---
+
+## 4. Reference Source Location
+
+The original MCP v9.08 decompiled Java 1.7.10 source tree used to derive this specification is located at:
+`c:\Users\User\Desktop\1710\src\minecraft\net\minecraft\` (and `c:\Users\User\Desktop\1710\jars\server.properties`).
+If any obscure block/item/entity subclass detail needs extra verification during implementation, inspect the exact original `.java` file cited in `04_Modules/`.
+
+---
+
+## 5. Check Cycle & Finishing a Task
+
+### While working (intermediate steps)
+- Run only fast local checks: `cargo check` and targeted tests (`cargo test -p <crate>`, or a single test).
+- Do **not** run `clippy -D warnings` on intermediate iterations. Do not spend cycles cleaning up `dead_code` or temporary variables while the feature is unfinished.
+- Do **not** write separate unit tests for simple structs, getters and wrappers whose behaviour is already covered by golden or e2e tests. Unit tests are for complex internal logic with no direct Java reference.
+
+### Before finishing a feature (Definition of Done)
+Run the full pass **once**, before the final commit:
+1. **Golden tests and crate suites:** `cargo test --workspace`. This includes the golden tests against Java 1.7.10, the network tests, e2e, and the `crate_dag.rs` dependency check.
+2. **Lint:** `cargo clippy --workspace --all-targets -- -D warnings`.
+3. **Update the plan:** check off finished items in `docs/rust-migration/06_Migration_Checklist.md`. Always take the current work order from that file, not from session memory.
+4. **Record vanilla quirks:** add any bug or oddity in the vanilla code found while porting to `docs/rust-migration/07_Vanilla_Quirks.md`, marked kept or fixed.
+
+### External review (Antigravity)
+- Do **not** run it on every step or small commit.
+- Run it only when the user explicitly asks, or when closing a major milestone: player visibility, block behaviours, survival, crafting, world generation, mobs.
+- The command is read-only and runs in print mode:
+  ```bash
+  git diff <milestone-base>..HEAD -- . ':!**/vectors.rs' > .tmp_review.diff
+  antigravity --mode plan --print-timeout 900s -p "Review .tmp_review.diff against docs/rust-migration/ for Minecraft 1.7.10 (protocol 5) 1-to-1 parity, wire-format bugs, panics on untrusted input, and Rust performance issues. Do not modify files. List only concrete CRITICAL and WARNING issues with file:line."
+  rm .tmp_review.diff
+  ```
+- **Acting on findings:** verify each reported issue against the code and the Java sources before acting on it. Fix every confirmed CRITICAL issue before checking the milestone off.
+- **Files:** `.tmp_review.diff` is git-ignored. Generated vector files are excluded from the diff.
+- **Model:** the CLI uses its default model from `~/.gemini/antigravity-cli/settings.json` (currently `Gemini 4 Hydrogen (Medium)`). Pass `--model` only if the user asks for another.
+- **If the review cannot run:** when `antigravity` is not installed or its quota is exhausted (`RESOURCE_EXHAUSTED`), self-review the same points, say so in the report, and re-run the review once it is available.
+
+---
+
+## 6. Verification Inventory
+
+### Automated (run by `cargo test --workspace`)
+- **Golden vectors from the real Java classes** (`tools/golden-java/`, commands in its `README.md`):
+  - `McCoreGolden` -> `mc-core/tests/golden`: Random, math, NBT, chat, crypto.
+  - `McProtocolGolden` -> `mc-protocol/tests/golden`: packet bytes, VarInt, framing, AES, legacy ping, chunk packets.
+  - `McStorageGolden` -> `mc-storage/tests/golden`: NibbleArray, sections, region files, a vanilla-written chunk, lists.
+  - `McWorldLightGolden` -> `mc-world/tests/golden`: lighting, `World.setBlock`, block behaviours, ticks, entities and random ticks replayed on a real vanilla `World`.
+  - `McWorldBiomes` -> `mc-world/src/biome/vanilla.rs` (the biome table) and `mc-world/tests/golden`: `getFloatTemperature`.
+  - `McWorldInventoryGolden` -> `mc-server/tests/inventory_golden`: inventory NBT, `ContainerPlayer` layout, S30/S2F.
+  - `McEntityGolden` -> `mc-server/tests/entity_golden`: S0C/S1C/S20 from a real `EntityPlayer`, `multiplyBy32AndRound`.
+  - `McCollisionGolden` -> `mc-world/tests/golden`: `getCollidingBoundingBoxes` and `isBlockFullCube` for every block and metadata value.
+  - `McEntityItemGolden` -> `mc-world/tests/golden`: real `EntityItem`s ticked by `World.updateEntities` (physics, merging, liquids, fire, NBT).
+  - `McWorldBlocks` / `McWorldItems` generate the block and item tables (source data, not tests).
+- **Unit tests** in every crate.
+- **`mc-server/tests/e2e.rs`**: a real server and protocol-5 test clients. It covers:
+  - login and join order, chunks, walking, keep-alive;
+  - relog/restart persistence, unmodelled player data, duplicate login;
+  - bans/whitelist/ops;
+  - creative inventory;
+  - placing and breaking blocks with two players;
+  - players seeing each other: spawn, sneak metadata, movement, arm swing, leave;
+  - item entities: Q drop seen by another player, pickup, and a dropped stack surviving a restart;
+  - a torch dropping when its block is broken, a door placed and opened, sand falling.
+- **`mc-network/tests/connection.rs`**: transport, encryption, status.
+- **`mc-server/tests/crate_dag.rs`**: fails on any forbidden crate dependency (dev-dependencies included).
+- `cargo clippy --workspace --all-targets -- -D warnings` as part of the Definition of Done (§5). There is no CI; run both locally.
+
+### Manual check with an unmodified 1.7.10 client
+Start the server with `start-server.bat` (git-ignored, at the repo root). It builds the release binary and uses `server/` as the server directory; stop it with Ctrl+C so the world is saved. The saved `playerGameType` wins over `server.properties`, and there is no `/gamemode` yet: for creative tests set `gamemode=1` and log in with a new name (offline mode).
+
+Expected to work:
+1. Creative breaking (grass, dirt, stone, bedrock) is instant and permanent.
+2. Placing stone, dirt, planks, cobblestone, glass, coloured wool, leaves and glowstone with the right variant and place sound; logs and quartz pillars along the clicked axis; stairs facing the player (upside down from a high click); slabs top/bottom and merging into double slabs; pumpkins facing the player (only on solid tops); fences and panes.
+3. Lighting: shade under a roof and in a pit, light around glowstone.
+4. A block at y=255 gives the red "Height limit for building is 256".
+5. Inventory items and the selected hotbar slot survive a relog.
+6. Builds survive a restart.
+7. A second client sees block changes and break particles.
+8. Two clients see each other: walking, looking around, sneaking, sprinting, arm swing, the held item and armour, and disappearing on logout.
+9. Torches stand on blocks, glass, fences and walls and hang on walls; ladders hang on walls. Both drop as items when their block is broken, and water washes torches away.
+10. Wooden and iron doors are placed facing away from the player with the hinge on the vanilla side; right-click opens and closes a wooden door (others hear it), an iron door does not move; breaking either half removes the whole door and drops one door.
+11. Sand and gravel fall when nothing holds them, land on the ground (or on water's floor), and drop as an item when they land on a torch.
+12. Grass spreads onto nearby dirt in daylight and dies under a block; leaves of a tree whose logs were broken decay over a few minutes, dropping saplings (and apples from oak); ice and snow melt next to glowstone or torches.
+13. Flowers, saplings, tall grass and ferns go on grass and dirt, dead bushes on sand, clay and dirt, mushrooms on mycelium or podzol (or in the dark). Breaking the ground pops them off as items (tall grass sometimes gives seeds); water washes them away.
+14. Q drops one item, ctrl+Q the stack, and dragging an item out of the creative inventory throws it. Items fall, bounce, slide further on ice, float along water currents, burn in lava and fire, merge into stacks, and are picked up after 2 seconds with the pop sound. Thrown items stay after a restart and vanish after 5 minutes (1 minute for creative drops).
+15. A hoe turns grass and dirt into farmland (a survival hoe wears out); farmland near water darkens and stays, far from it dries back to dirt unless planted. Seeds, carrots and potatoes go on farmland and grow over time in the light, dropping their crop and seeds when grown. Cactus goes on sand and breaks when a block is put beside it; sugar cane goes on grass, dirt or sand next to water and drops when the water goes. Both grow three high.
+
+Expected limitations (not bugs at the current stage):
+- Chests, melon and pumpkin seeds, water and lava pop back after placing.
+- Edits that would make a door react near a redstone source (lever, button, redstone torch...) are refused.
+- Edits next to blocks that are not ported yet (stems, vines, redstone, chests...) are refused; water and lava wait at such blocks instead of flowing past them.
+- Saplings do not grow (tree generation), stems and vines do not grow, fire does not exist: their random ticks are not ported yet. Bone meal does nothing, farmland is not trampled and cactus does not hurt.
+- Water and lava cannot be placed yet (buckets are not ported); they flow in worlds that already contain them.
+- Damage, death and knockback between players do nothing.
+- Survival digging does not break blocks.
+- Right-clicking workbenches and levers does nothing.
+
+When the user reports a problem, ask for what they did, what they saw, and the server window output (`ERROR`/`WARN` lines, or everything after a crash).

@@ -1,0 +1,720 @@
+//! Breaking and placing blocks: `NetHandlerPlayServer.processPlayerDigging`
+//! (`C07`), `processPlayerBlockPlacement` (`C08`) and `processEntityAction`
+//! (`C0B`, sneaking), with the `ItemInWorldManager` parts they reach and the
+//! effects/sounds `WorldManager` sends to nearby players.
+//!
+//! What is ported:
+//! - creative breaking (`onBlockClicked` -> `extinguishFire` /
+//!   `tryHarvestBlock`), with the `2001` break effect for other players;
+//! - placing blocks from `ItemBlock`-family items in every game mode, with
+//!   the place sound and the stack bookkeeping;
+//! - reach, build-height and spawn-protection checks, and every resync
+//!   `S23`/`S2F` vanilla sends.
+//!
+//! What is not (each leaves the world unchanged and lets the resync packets
+//! restore the client): survival/adventure digging (hardness, tools, drops),
+//! blocks or neighbours whose Java callbacks are not ported
+//! ([`mc_world::edit::Unsupported`]), activating blocks
+//! (`onBlockActivated`), items with their own `onItemUse` /
+//! `onItemRightClick`, and dropped item entities.
+
+use mc_core::chat::{ChatComponent, ChatFormatting, TranslationArg};
+use mc_core::math::{self, AxisAlignedBB};
+use mc_protocol::packets::play::clientbound::{
+    self, BlockChange, CollectItem, Effect, SoundEffect,
+};
+use mc_protocol::packets::play::serverbound::{PlayerBlockPlacement, PlayerDigging};
+use mc_protocol::types::GameType;
+use mc_world::ItemStack;
+use mc_world::block::behavior::Placer;
+use mc_world::edit::{PlaceOutcome, User, WorldSound, places_blocks};
+use mc_world::entity::item as entity_item;
+use mc_world::inventory::{HOTBAR_SIZE, MAIN_SIZE, PLAYER_WINDOW_SLOTS};
+use tracing::debug;
+
+use super::Server;
+use crate::inventory::wire_stack;
+
+/// `EntityPlayer` size (`setSize(0.6F, 1.8F)`).
+const PLAYER_WIDTH: f32 = 0.6;
+const PLAYER_HEIGHT: f32 = 1.8;
+
+/// The face offset vanilla applies for `side` (none for other values).
+/// Java `int` arithmetic wraps; coordinates here come straight from the
+/// client, before any reach check.
+fn offset(x: i32, y: i32, z: i32, side: i32) -> (i32, i32, i32) {
+    match side {
+        0 => (x, y.wrapping_sub(1), z),
+        1 => (x, y.wrapping_add(1), z),
+        2 => (x, y, z.wrapping_sub(1)),
+        3 => (x, y, z.wrapping_add(1)),
+        4 => (x.wrapping_sub(1), y, z),
+        5 => (x.wrapping_add(1), y, z),
+        _ => (x, y, z),
+    }
+}
+
+/// `Entity.setPosition` bounding box of a player (`yOffset` 0 on the server).
+fn player_box(pos: (f64, f64, f64)) -> AxisAlignedBB {
+    let half = f64::from(PLAYER_WIDTH / 2.0);
+    let height = f64::from(PLAYER_HEIGHT);
+    AxisAlignedBB::new(
+        pos.0 - half,
+        pos.1,
+        pos.2 - half,
+        pos.0 + half,
+        pos.1 + height,
+        pos.2 + half,
+    )
+}
+
+/// `Container.getSlotFromInventory(inventory, index).slotNumber` for the
+/// player window.
+fn window_slot_of_inventory(index: usize) -> Option<i16> {
+    let slot = match index {
+        0..HOTBAR_SIZE => index + 36,
+        HOTBAR_SIZE..MAIN_SIZE => index,
+        MAIN_SIZE..40 => 44 - index,
+        _ => return None,
+    };
+    (slot < PLAYER_WINDOW_SLOTS).then_some(slot as i16)
+}
+
+impl Server {
+    /// `DedicatedServer.getBuildLimit()`: `max-build-height` rounded to a
+    /// multiple of 16 and clamped to `64..=256`.
+    fn build_limit(&self) -> i32 {
+        ((self.props.max_build_height + 8) / 16 * 16).clamp(64, 256)
+    }
+
+    /// `DedicatedServer.isBlockProtected`: the spawn square, unless no one
+    /// is an operator, the player is one, or protection is off.
+    fn is_block_protected(&self, index: usize, x: i32, z: i32) -> bool {
+        let lists = self.status.lists();
+        if lists.ops.is_empty() {
+            return false;
+        }
+        if self.players[index]
+            .profile
+            .id
+            .is_some_and(|id| lists.ops.contains_id(id))
+        {
+            return false;
+        }
+        let size = self.props.spawn_protection;
+        if size <= 0 {
+            return false;
+        }
+        let (sx, _, sz) = self.world.spawn;
+        (x - sx).abs().max((z - sz).abs()) <= size
+    }
+
+    /// `sendToAllNearExcept(except, x, y, z, range, packet)`.
+    fn send_to_all_near(
+        &self,
+        except: Option<usize>,
+        (x, y, z): (f64, f64, f64),
+        range: f64,
+        packet: &(impl Into<mc_protocol::packets::play::PlayClientbound> + Clone),
+    ) {
+        for (i, p) in self.players.iter().enumerate() {
+            if Some(i) == except {
+                continue;
+            }
+            let (dx, dy, dz) = (x - p.pos.0, y - p.pos.1, z - p.pos.2);
+            if dx * dx + dy * dy + dz * dz < range * range {
+                p.connection.send(packet.clone());
+            }
+        }
+    }
+
+    /// `WorldManager.playAuxSFX` (`playAuxSFXAtEntity`): an `S28` within 64
+    /// blocks, except to `except`.
+    fn play_aux_sfx(
+        &self,
+        except: Option<usize>,
+        effect_id: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        data: i32,
+    ) {
+        let packet = Effect {
+            effect_id,
+            x,
+            y: y as u8,
+            z,
+            data,
+            broadcast: false,
+        };
+        let at = (f64::from(x), f64::from(y), f64::from(z));
+        self.send_to_all_near(except, at, 64.0, &packet);
+    }
+
+    /// The current state of a block for one player.
+    fn send_block(&mut self, index: usize, x: i32, y: i32, z: i32) {
+        let change: BlockChange = self.world.block_change(x, y, z);
+        self.players[index].connection.send(change);
+    }
+
+    /// `processEntityAction`: sneaking and sprinting (watched flags, and
+    /// the sprint speed modifier).
+    pub(super) fn handle_entity_action(&mut self, index: usize, action: i8) {
+        let entity = &mut self.players[index].entity;
+        match action {
+            1 => entity.set_sneaking(true),
+            2 => entity.set_sneaking(false),
+            4 => entity.set_sprinting(true),
+            5 => entity.set_sprinting(false),
+            // Leaving a bed and horse jumps need beds and horses.
+            _ => {}
+        }
+    }
+
+    /// `processPlayerDigging`.
+    pub(super) fn handle_digging(&mut self, index: usize, p: &PlayerDigging) {
+        match p.status {
+            4 => self.drop_held_item(index, false),
+            3 => self.drop_held_item(index, true),
+            // stopUsingItem: no item is ever in use (right-click use is not
+            // ported), so there is nothing to stop.
+            5 => {}
+            status @ 0..=2 => {
+                let (x, y, z) = (p.x, i32::from(p.y), p.z);
+                let pos = self.players[index].pos;
+                let dx = pos.0 - (f64::from(x) + 0.5);
+                let dy = pos.1 - (f64::from(y) + 0.5) + 1.5;
+                let dz = pos.2 - (f64::from(z) + 0.5);
+                if dx * dx + dy * dy + dz * dz > 36.0 || y >= self.build_limit() {
+                    return;
+                }
+                if status == 0 {
+                    if self.is_block_protected(index, x, z) {
+                        self.send_block(index, x, y, z);
+                    } else {
+                        self.on_block_clicked(index, x, y, z, i32::from(p.face));
+                    }
+                } else {
+                    // blockRemoving / cancelDestroyingBlock: survival digging
+                    // is not ported, so no dig is ever in progress; vanilla
+                    // then just re-sends a block that is still there.
+                    let block = self.world.view().block_id(x, y, z);
+                    if !self.world.blocks().fast(block).is_air {
+                        self.send_block(index, x, y, z);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `ItemStack.damageItem(amount, player)` for a survival player: wear
+    /// on a damageable stack, less with Unbreaking (the player's `rand`);
+    /// past its durability it breaks with `random.break`.
+    pub(super) fn damage_item(&mut self, index: usize, stack: &mut ItemStack, amount: i32) {
+        if !stack.is_damageable(&self.items) {
+            return;
+        }
+        let Some(item) = self.items.get(i32::from(stack.item)) else {
+            return;
+        };
+        let armor = item.class == "ItemArmor";
+        let max = item.max_damage;
+        // EnchantmentHelper.getEnchantmentLevel(unbreaking (34), stack).
+        let level = stack.tag.as_ref().map_or(0, |t| {
+            let list = t.get_list("ench", mc_core::nbt::tag_id::COMPOUND);
+            (0..list.len())
+                .map(|i| list.get_compound_at(i))
+                .find(|e| e.get_short("id") == 34)
+                .map_or(0, |e| i32::from(e.get_short("lvl")))
+        });
+        let mut amount = amount;
+        let rand = &mut self.players[index].rand;
+        if amount > 0 {
+            let mut negated = 0;
+            for _ in 0..amount {
+                if level <= 0 {
+                    break;
+                }
+                // EnchantmentDurability.negateDamage.
+                let kept = if armor && rand.next_float() < 0.6 {
+                    false
+                } else {
+                    rand.next_int_bounded(level + 1) > 0
+                };
+                if kept {
+                    negated += 1;
+                }
+            }
+            amount -= negated;
+            if amount <= 0 {
+                return;
+            }
+        }
+        stack.set_damage(stack.damage() + amount);
+        if stack.damage() > max {
+            // renderBrokenItemStack: the sound (World.rand), then five
+            // particles from the player's own rand.
+            let pos = self.players[index].pos;
+            let pitch = 0.8 + self.world.rand().next_float() * 0.4;
+            self.world.play_sound(WorldSound {
+                name: "random.break",
+                pos,
+                volume: 0.8,
+                pitch,
+            });
+            let rand = &mut self.players[index].rand;
+            for _ in 0..5 {
+                for _ in 0..3 {
+                    rand.next_float();
+                }
+            }
+            stack.size = (stack.size - 1).max(0);
+            stack.set_damage(0);
+        }
+    }
+
+    /// `EntityPlayer.dropOneItem(all)`: throws one item (or the stack)
+    /// from the selected slot.
+    fn drop_held_item(&mut self, index: usize, all: bool) {
+        let player = &mut self.players[index];
+        // decrStackSize(currentItem, ...): vanilla fails on a selection
+        // outside the inventory.
+        let Ok(slot) = usize::try_from(player.inventory.current_item) else {
+            return;
+        };
+        if slot >= 40 {
+            return;
+        }
+        let count = match player.inventory.current_stack() {
+            Some(s) if all => s.size,
+            _ => 1,
+        };
+        let stack = player.inventory.decr_stack_size(slot, count);
+        self.drop_item(index, stack, true);
+    }
+
+    /// `EntityPlayer.func_146097_a(stack, false, thrower)`: an item entity
+    /// thrown from the player's eyes along its look, with a little random
+    /// spread from the player's `rand`. Returns its id when it spawned.
+    pub(super) fn drop_item(
+        &mut self,
+        index: usize,
+        stack: Option<ItemStack>,
+        thrower: bool,
+    ) -> Option<i32> {
+        let stack = stack.filter(|s| s.size != 0)?;
+        let p = &self.players[index];
+        let (x, y, z) = p.pos;
+        let (yaw, pitch) = p.rotation;
+        let name = p.name().to_owned();
+        // posY - 0.3 + getEyeHeight() (1.62 for EntityPlayerMP).
+        let mut e = self.world.new_item(
+            x,
+            y - 0.300_000_011_920_928_96 + f64::from(1.62_f32),
+            z,
+            stack,
+        );
+        e.pickup_delay = 40;
+        if thrower {
+            e.thrower = Some(name);
+        }
+        let pi = std::f32::consts::PI;
+        let (ry, rp) = (yaw / 180.0 * pi, pitch / 180.0 * pi);
+        let v = 0.3_f32;
+        let m = &mut e.base.motion;
+        m[0] = f64::from(-math::sin(ry) * math::cos(rp) * v);
+        m[2] = f64::from(math::cos(ry) * math::cos(rp) * v);
+        m[1] = f64::from(-math::sin(rp) * v + 0.1);
+        let rand = &mut self.players[index].rand;
+        let angle = rand.next_float() * pi * 2.0;
+        let spread = 0.02_f32 * rand.next_float();
+        m[0] += f64::from(angle).cos() * f64::from(spread);
+        m[1] += f64::from((rand.next_float() - rand.next_float()) * 0.1);
+        m[2] += f64::from(angle).sin() * f64::from(spread);
+        let id = e.base.id;
+        let spawned = self.world.spawn_item(e);
+        self.sync_entity_events();
+        spawned.then_some(id)
+    }
+
+    /// `EntityPlayer.onLivingUpdate`'s `collideWithPlayer` with the item
+    /// entities near the box the player had at `pos`
+    /// (`EntityItem.onCollideWithPlayer`). Achievements are not ported.
+    pub(super) fn pickup_items(&mut self, index: usize, pos: (f64, f64, f64)) {
+        let p = &self.players[index];
+        if p.health <= 0.0 {
+            return;
+        }
+        let half = f64::from(0.6_f32 / 2.0);
+        let bb = AxisAlignedBB::new(
+            pos.0 - half,
+            pos.1,
+            pos.2 - half,
+            pos.0 + half,
+            pos.1 + f64::from(1.8_f32),
+            pos.2 + half,
+        )
+        .expand(1.0, 0.5, 1.0);
+        let creative = p.game_type == GameType::Creative;
+        let name = p.name().to_owned();
+        let collector = p.entity_id;
+        let mut sounds = Vec::new();
+        for id in self.world.entities.items_within(&bb) {
+            let Some(e) = self.world.entities.get_item_mut(id) else {
+                continue;
+            };
+            if e.base.dead {
+                continue;
+            }
+            let mut stack = e.stack();
+            let owner_ok = e
+                .owner
+                .as_deref()
+                .is_none_or(|o| entity_item::LIFESPAN - e.age <= 200 || o == name);
+            let taken = e.pickup_delay == 0
+                && owner_ok
+                && self.players[index]
+                    .inventory
+                    .add_item_stack(&mut stack, &self.items, creative);
+            // The watched stack itself changed size.
+            e.change_stack_in_place(stack.clone(), &self.items);
+            if !taken {
+                continue;
+            }
+            let r = &mut e.base.rand;
+            let pitch = ((r.next_float() - r.next_float()) * 0.7 + 1.0) * 2.0;
+            sounds.push(WorldSound {
+                name: "random.pop",
+                pos,
+                volume: 0.2,
+                pitch,
+            });
+            // onItemPickup: S0D to the item's watchers, then
+            // detectAndSendChanges.
+            self.tracker.send_to_tracking(
+                &self.players,
+                id,
+                &CollectItem {
+                    collected_id: id,
+                    collector_id: collector,
+                }
+                .into(),
+            );
+            self.players[index].sync_inventory_window(&self.items);
+            if stack.size <= 0 {
+                e.base.set_dead();
+            }
+        }
+        for s in sounds {
+            self.world.play_sound(s);
+        }
+    }
+
+    /// `ItemInWorldManager.onBlockClicked`.
+    fn on_block_clicked(&mut self, index: usize, x: i32, y: i32, z: i32, face: i32) {
+        let game_type = self.players[index].game_type;
+        if game_type == GameType::Adventure && !self.adventure_exempt(x, y, z) {
+            return;
+        }
+        if game_type == GameType::Creative {
+            if !self.extinguish_fire(index, x, y, z, face) {
+                self.try_harvest_block(index, x, y, z);
+            }
+        } else {
+            self.extinguish_fire(index, x, y, z, face);
+            // Survival digging (onBlockClicked hook, hardness, break
+            // progress) is not ported: the block stays.
+        }
+    }
+
+    /// `EntityPlayer.isCurrentToolAdventureModeExempt`: the block's material
+    /// is exempt, or the held tool can harvest it. Tools are not ported, so
+    /// a held item with its own harvest rules counts as not exempt.
+    fn adventure_exempt(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let block = self.world.view().block_id(x, y, z);
+        self.world
+            .blocks()
+            .def(block)
+            .is_some_and(|d| d.material.adventure_exempt)
+    }
+
+    /// `World.extinguishFire(null, x, y, z, side)`.
+    fn extinguish_fire(&mut self, index: usize, x: i32, y: i32, z: i32, side: i32) -> bool {
+        let (x, y, z) = offset(x, y, z, side);
+        let fire = self.world.blocks().id_from_name("fire");
+        if Some(self.world.view().block_id(x, y, z)) != fire {
+            return false;
+        }
+        if let Err(u) = self.world.view().check_set_block(x, y, z, 0) {
+            debug!("not extinguishing fire at ({x}, {y}, {z}): {u:?}");
+            self.send_block(index, x, y, z);
+            return true;
+        }
+        self.play_aux_sfx(None, 1004, x, y, z, 0);
+        self.world.edit(|w| w.set_block(x, y, z, 0, 0));
+        true
+    }
+
+    /// `ItemInWorldManager.tryHarvestBlock` in creative mode.
+    fn try_harvest_block(&mut self, index: usize, x: i32, y: i32, z: i32) {
+        let player = &self.players[index];
+        let sword = player
+            .inventory
+            .current_stack()
+            .and_then(|s| self.items.get(i32::from(s.item)))
+            .is_some_and(|i| i.class == "ItemSword");
+        if sword {
+            return;
+        }
+        if let Err(u) = self.world.view().check_harvest(x, y, z) {
+            debug!("not breaking the block at ({x}, {y}, {z}): {u:?}");
+            self.send_block(index, x, y, z);
+            return;
+        }
+        let change = self.world.block_change(x, y, z);
+        let data = change.block_id + (i32::from(change.metadata) << 12);
+        self.play_aux_sfx(Some(index), 2001, x, y, z, data);
+        // check_harvest passed above, so this cannot be refused.
+        let _ = self.world.edit(|w| w.harvest_block(x, y, z, true));
+        self.send_block(index, x, y, z);
+    }
+
+    /// `processPlayerBlockPlacement`.
+    pub(super) fn handle_placement(&mut self, index: usize, p: &PlayerBlockPlacement) {
+        let (x, y, z) = (p.x, i32::from(p.y), p.z);
+        let side = i32::from(p.direction);
+        let held = self.players[index].inventory.current_stack().cloned();
+        let build_limit = self.build_limit();
+        let mut resync = false;
+        if p.direction == 255 {
+            // tryUseItem: items without their own onItemRightClick do
+            // nothing; the others are not ported.
+            if held.is_none() {
+                return;
+            }
+        } else if y >= build_limit - 1 && (side == 1 || y >= build_limit) {
+            let message = ChatComponent::translation(
+                "build.tooHigh",
+                vec![TranslationArg::Text(build_limit.to_string())],
+            )
+            .with_color(ChatFormatting::Red);
+            self.players[index]
+                .connection
+                .send(clientbound::Chat { message });
+            resync = true;
+        } else {
+            let player = &self.players[index];
+            let (dx, dy, dz) = (
+                player.pos.0 - (f64::from(x) + 0.5),
+                player.pos.1 - (f64::from(y) + 0.5),
+                player.pos.2 - (f64::from(z) + 0.5),
+            );
+            if player.has_moved()
+                && dx * dx + dy * dy + dz * dz < 64.0
+                && !self.is_block_protected(index, x, z)
+            {
+                self.activate_block_or_use_item(
+                    index,
+                    held,
+                    x,
+                    y,
+                    z,
+                    side,
+                    (p.facing_x, p.facing_y, p.facing_z),
+                );
+            }
+            resync = true;
+        }
+        if resync {
+            self.send_block(index, x, y, z);
+            let (ox, oy, oz) = offset(x, y, z, side);
+            self.send_block(index, ox, oy, oz);
+        }
+
+        // Stack bookkeeping after the use.
+        let player = &mut self.players[index];
+        let slot = usize::try_from(player.inventory.current_item).ok();
+        let mut current = player.inventory.current_stack().cloned();
+        if let (Some(s), Some(slot)) = (&current, slot)
+            && s.size == 0
+        {
+            player.inventory.set(slot, None);
+            current = None;
+        }
+        let use_duration = current
+            .as_ref()
+            .and_then(|s| self.items.get(i32::from(s.item)))
+            .map_or(0, |i| i.max_use_duration);
+        if current.is_none() || use_duration == 0 {
+            // isChangingQuantityOnly: the changes are remembered, not sent.
+            player.window.detect_changes(&player.inventory);
+            let echoed = match (&current, &p.stack) {
+                (None, None) => true,
+                (Some(c), Some(w)) => {
+                    ItemStack::from_wire(w.item_id, w.count, w.damage, w.tag.clone(), &self.items)
+                        .is_some_and(|s| &s == c)
+                }
+                _ => false,
+            };
+            if !echoed && let Some(window_slot) = slot.and_then(window_slot_of_inventory) {
+                player.connection.send(clientbound::SetSlot {
+                    window_id: 0,
+                    slot: window_slot,
+                    stack: wire_stack(current.as_ref(), &self.items),
+                });
+            }
+        }
+    }
+
+    /// `ItemInWorldManager.activateBlockOrUseItem`.
+    #[allow(clippy::too_many_arguments)]
+    fn activate_block_or_use_item(
+        &mut self,
+        index: usize,
+        held: Option<ItemStack>,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        hit: (f32, f32, f32),
+    ) {
+        let player = &self.players[index];
+        let clicked = self.world.view().block_id(x, y, z);
+        if !player.entity.sneaking() || held.is_none() {
+            let blocks = self.world.blocks();
+            let overrides = blocks
+                .def(clicked)
+                .is_some_and(|d| d.info.overrides("onBlockActivated"));
+            match blocks.behavior(clicked).cloned() {
+                Some(b) if b.ports("onBlockActivated") => {
+                    // Its effects go out after the packet, without this player.
+                    let used = self.world.edit(|w| b.on_block_activated(w, x, y, z));
+                    if used {
+                        return;
+                    }
+                }
+                _ if overrides => {
+                    debug!("onBlockActivated of block {clicked} is not ported");
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let Some(mut stack) = held else { return };
+        let Some(item) = self.items.get(i32::from(stack.item)) else {
+            return;
+        };
+        if !places_blocks(item) {
+            // Item.onItemUse is a no-op unless the item overrides it; those
+            // overrides are not ported.
+            return;
+        }
+        let creative = player.game_type == GameType::Creative;
+        let entities: Vec<AxisAlignedBB> = self
+            .players
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != index)
+            .map(|(_, p)| player_box(p.pos))
+            .collect();
+        let (damage, size) = (stack.damage(), stack.size);
+        let user = User {
+            placer: Placer {
+                yaw: player.rotation.0,
+                pitch: player.rotation.1,
+            },
+            bounding_box: player_box(player.pos),
+        };
+        let (outcome, wear) = self.world.edit(|w| {
+            let o = w.use_item(item, &mut stack, (x, y, z), side, hit, user, &entities);
+            (o, std::mem::take(&mut w.tool_damage))
+        });
+        if creative {
+            // Creative placement keeps the stack as it was.
+            stack.set_damage(damage);
+            stack.size = size;
+        } else if wear > 0 {
+            self.damage_item(index, &mut stack, wear);
+        }
+        match outcome {
+            PlaceOutcome::Unsupported(u) => debug!("not placing at ({x}, {y}, {z}): {u:?}"),
+            // The place sound is a world sound of the edit.
+            PlaceOutcome::Used(_) | PlaceOutcome::Refused => {}
+        }
+        if !creative && let Ok(slot) = usize::try_from(self.players[index].inventory.current_item) {
+            self.players[index].inventory.set(slot, Some(stack));
+        }
+    }
+
+    /// `WorldManager.playAuxSFX`: the effects edits played, to the players
+    /// within 64 blocks; `actor` (the player the edit ran for) is left out
+    /// of the effects played on its behalf.
+    pub(super) fn send_world_effects(&mut self, actor: Option<usize>) {
+        for e in self.world.take_effects() {
+            let except = if e.by_player { actor } else { None };
+            let (x, y, z) = e.pos;
+            self.play_aux_sfx(except, e.effect_id, x, y, z, e.data);
+        }
+    }
+
+    /// `WorldManager.playSound`: the sounds block edits played, to the
+    /// players within `16` blocks (`16 * volume` for loud sounds).
+    pub(super) fn send_world_sounds(&mut self) {
+        for s in self.world.take_sounds() {
+            let packet = SoundEffect::new(s.name, s.pos.0, s.pos.1, s.pos.2, s.volume, s.pitch);
+            let range = if s.volume > 1.0 {
+                f64::from(16.0 * s.volume)
+            } else {
+                16.0
+            };
+            self.send_to_all_near(None, s.pos, range, &packet);
+        }
+    }
+
+    /// `PlayerManager.updatePlayerInstances`: each flagged chunk's packet to
+    /// the players that already have the chunk.
+    pub(super) fn send_block_updates(&mut self) {
+        for (pos, update) in self.world.take_block_updates() {
+            for p in &self.players {
+                if !p.watching.contains(&pos) || p.chunk_queue.contains(&pos) {
+                    continue;
+                }
+                match &update {
+                    crate::world::BlockUpdate::Single(c) => p.connection.send(*c),
+                    crate::world::BlockUpdate::Multi(m) => p.connection.send(m.clone()),
+                    crate::world::BlockUpdate::Sections(s) => p.connection.send(s.clone()),
+                };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_slots_follow_container_player() {
+        assert_eq!(window_slot_of_inventory(0), Some(36));
+        assert_eq!(window_slot_of_inventory(8), Some(44));
+        assert_eq!(window_slot_of_inventory(9), Some(9));
+        assert_eq!(window_slot_of_inventory(36), Some(8));
+        assert_eq!(window_slot_of_inventory(39), Some(5));
+        assert_eq!(window_slot_of_inventory(40), None);
+    }
+
+    #[test]
+    fn offsets_wrap_like_java() {
+        assert_eq!(offset(i32::MAX, 0, 0, 5), (i32::MIN, 0, 0));
+        assert_eq!(offset(0, 0, i32::MIN, 2), (0, 0, i32::MAX));
+        assert_eq!(offset(1, 2, 3, 255), (1, 2, 3));
+    }
+
+    #[test]
+    fn player_box_matches_set_position() {
+        let b = player_box((0.5, 4.0, 0.5));
+        assert_eq!(b.min_x, 0.5 - f64::from(0.3_f32));
+        assert_eq!(b.max_y, 4.0 + f64::from(1.8_f32));
+    }
+}

@@ -1,0 +1,1028 @@
+//! The overworld on the server side (`WorldServer` + `ChunkProviderServer`
+//! subset): loaded chunks, world time, and a compressed-payload cache per
+//! chunk for `S21`.
+//!
+//! Chunks come from the [`ChunkIo`] worker (read from `.mca` or generated)
+//! and are saved back through it: on unload, on auto-save and at shutdown.
+//! Each loaded chunk caches its zlib-compressed `S21` payload as [`Bytes`],
+//! compressed on the `rayon` pool; a chunk that is still loading or
+//! compressing simply stays in a player's send queue (vanilla skips chunks
+//! that are not ready the same way). A chunk whose blocks or light changed
+//! since its payload was snapshotted drops the payload and is recompressed
+//! on next demand.
+//!
+//! Each tick the chunks around players are ticked for lighting
+//! (`setActivePlayerChunksAndCheckLight` + `Chunk.func_150804_b`).
+//!
+//! Block edits go through [`World::view`]; changed positions are collected
+//! per chunk (`PlayerInstance.flagChunkForUpdate`) and turned into
+//! `S23`/`S22`/`S21` packets once per tick by [`World::take_block_updates`].
+
+use std::sync::{Arc, mpsc};
+
+use bytes::Bytes;
+use mc_core::JavaRandom;
+use mc_protocol::chunk::{BIOMES_LEN, SECTIONS, SectionView, compress, extract_chunk};
+use mc_protocol::packets::play::clientbound::{BlockChange, ChunkData, MultiBlockChange};
+use mc_world::edit::{TickRun, WorldSound};
+use mc_world::entity::falling::{self as entity_falling, EntityFallingBlock};
+use mc_world::entity::item::{self as entity_item, EntityItem};
+use mc_world::entity::list::EntityList;
+use mc_world::entity::{Entity, WorldEntity};
+use mc_world::random_tick::RandomTicks;
+use mc_world::tick::TickList;
+use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, Lighting};
+use mc_world::{ItemRegistry, ItemStack};
+use rustc_hash::{FxHashMap, FxHashSet};
+use tracing::error;
+
+use crate::chunk_io::{ChunkIo, chunk_to_blob};
+
+/// Chunk column coordinates.
+pub type ChunkPos = (i32, i32);
+
+/// A loaded chunk and its cached network payload.
+#[derive(Debug)]
+pub struct Column {
+    chunk: Chunk,
+    /// Compressed full-chunk payload, valid while not dirty.
+    cached: Option<ChunkPayload>,
+    /// A compression job for the current generation is in flight.
+    compressing: bool,
+    /// Bumped on every change; results for older generations are discarded.
+    generation: u64,
+    /// `chunk.revision()` the current payload generation was taken from.
+    revision: u64,
+}
+
+/// The loaded columns; as a [`ChunkMap`] they are the world the lighting
+/// engine and block edits work on.
+#[derive(Debug, Default)]
+pub struct Columns(FxHashMap<ChunkPos, Column>);
+
+impl std::ops::Deref for Columns {
+    type Target = FxHashMap<ChunkPos, Column>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Columns {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl ChunkMap for Columns {
+    fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
+        self.0.get(&(x, z)).map(|c| &c.chunk)
+    }
+
+    fn chunk_mut(&mut self, x: i32, z: i32) -> Option<&mut Chunk> {
+        self.0.get_mut(&(x, z)).map(|c| &mut c.chunk)
+    }
+}
+
+/// `PlayerInstance` update state: up to 64 changed positions
+/// (`x << 12 | z << 8 | y`) and the sections they touch.
+#[derive(Debug, Default)]
+struct PendingUpdate {
+    tiles: Vec<u16>,
+    sections: u16,
+}
+
+/// The packet `PlayerInstance.sendChunkUpdate` sends for one chunk.
+#[derive(Debug, Clone)]
+pub enum BlockUpdate {
+    /// One block: `S23`.
+    Single(BlockChange),
+    /// 2..=63 blocks: `S22`.
+    Multi(MultiBlockChange),
+    /// 64 or more: the touched sections as a non-continuous `S21`.
+    Sections(ChunkData),
+}
+
+/// A ready `S21` payload (primary mask + compressed bytes).
+#[derive(Debug, Clone)]
+pub struct ChunkPayload {
+    primary_bit_mask: u16,
+    add_bit_mask: u16,
+    compressed: Bytes,
+}
+
+impl ChunkPayload {
+    /// `S21PacketChunkData(chunk, true, 65535)` for `pos`; the bytes are
+    /// shared, not copied.
+    #[must_use]
+    pub fn packet(&self, pos: ChunkPos) -> ChunkData {
+        ChunkData {
+            x: pos.0,
+            z: pos.1,
+            ground_up_continuous: true,
+            primary_bit_mask: self.primary_bit_mask,
+            add_bit_mask: self.add_bit_mask,
+            compressed: self.compressed.clone(),
+        }
+    }
+}
+
+struct Compressed {
+    pos: ChunkPos,
+    generation: u64,
+    payload: Result<ChunkPayload, mc_protocol::ProtocolError>,
+}
+
+/// The overworld.
+pub struct World {
+    blocks: Arc<BlockRegistry>,
+    items: Arc<ItemRegistry>,
+    /// The loaded entities (item entities; players live in the server).
+    pub entities: EntityList,
+    /// `updateLCG`, `ambientTickCountdown` and the active chunk set.
+    random_ticks: RandomTicks,
+    /// `Entity.nextEntityID`, shared by players and other entities.
+    next_entity_id: i32,
+    /// `Math.random()`'s generator.
+    math_random: JavaRandom,
+    io: ChunkIo,
+    columns: Columns,
+    /// Chunks with block changes this tick, in flagging order
+    /// (`chunkWatcherWithPlayers`).
+    pending_updates: Vec<(ChunkPos, PendingUpdate)>,
+    /// Scheduled block updates (`NextTickListEntry`).
+    ticks: TickList,
+    /// Sounds edits played, for the server to send.
+    sounds: Vec<WorldSound>,
+    loading: FxHashSet<ChunkPos>,
+    done_tx: mpsc::Sender<Compressed>,
+    done_rx: mpsc::Receiver<Compressed>,
+    /// Source of payload generations, unique across reloads of a position.
+    next_generation: u64,
+    has_sky: bool,
+    /// `lightUpdateBlockList`.
+    light_queue: LightQueue,
+    /// `World.rand` (unseeded in vanilla).
+    rand: JavaRandom,
+    /// `getTotalWorldTime()`.
+    pub total_time: i64,
+    /// `getWorldTime()` (time of day).
+    pub world_time: i64,
+    /// `doDaylightCycle` game rule.
+    pub do_daylight_cycle: bool,
+    /// The `doTileDrops` game rule.
+    pub tile_drops: bool,
+    /// `skylightSubtracted`: the time of day's dimming of sky light.
+    skylight_subtracted: i32,
+    /// `playAuxSFXAtEntity` calls of edits, for the server to send.
+    effects: Vec<mc_world::edit::AuxEffect>,
+    /// World spawn point (`SpawnX/Y/Z`).
+    pub spawn: (i32, i32, i32),
+}
+
+impl std::fmt::Debug for World {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("World")
+            .field("columns", &self.columns.len())
+            .field("loading", &self.loading.len())
+            .field("total_time", &self.total_time)
+            .field("world_time", &self.world_time)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Section arrays as the `S21` extractor wants them.
+fn section_view(s: &mc_core::chunk::ChunkSection, has_sky: bool) -> SectionView<'_> {
+    static EMPTY: [u8; 2048] = [0; 2048];
+    // Sections hold 2048-byte nibble arrays (validated when loaded).
+    fn as_nibbles(a: &[u8]) -> &[u8; 2048] {
+        a.try_into().unwrap_or(&EMPTY)
+    }
+    SectionView {
+        blocks: s.blocks_lsb(),
+        metadata: as_nibbles(s.metadata_array().as_bytes()),
+        block_light: as_nibbles(s.block_light_array().as_bytes()),
+        sky_light: if has_sky {
+            s.sky_light_array()
+                .map_or(&EMPTY, |a| as_nibbles(a.as_bytes()))
+        } else {
+            &EMPTY
+        },
+        add: s.blocks_msb().map(|a| as_nibbles(a.as_bytes())),
+    }
+}
+
+/// What one world view recorded for the server to act on.
+struct Recorded {
+    marks: Vec<(i32, i32, i32)>,
+    schedules: Vec<mc_world::edit::Scheduled>,
+    sounds: Vec<WorldSound>,
+    drops: Vec<mc_world::edit::BlockDrop>,
+    effects: Vec<mc_world::edit::AuxEffect>,
+    falling: Vec<mc_world::edit::FallingSpawn>,
+}
+
+impl Recorded {
+    fn take(view: &mut Lighting<'_, Columns>) -> Self {
+        Self {
+            marks: std::mem::take(&mut view.marks),
+            schedules: std::mem::take(&mut view.schedules),
+            sounds: std::mem::take(&mut view.sounds),
+            drops: std::mem::take(&mut view.drops),
+            effects: std::mem::take(&mut view.effects),
+            falling: std::mem::take(&mut view.falling),
+        }
+    }
+}
+
+impl World {
+    /// An overworld served by `io`.
+    #[must_use]
+    pub fn new(blocks: Arc<BlockRegistry>, items: Arc<ItemRegistry>, io: ChunkIo) -> Self {
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut rand = JavaRandom::new_unseeded();
+        // World(): updateLCG = new Random().nextInt(), then
+        // ambientTickCountdown = rand.nextInt(12000).
+        let random_ticks = RandomTicks::new(JavaRandom::new_unseeded().next_int(), &mut rand);
+        Self {
+            random_ticks,
+            blocks,
+            items,
+            entities: EntityList::new(),
+            next_entity_id: 0,
+            math_random: JavaRandom::new_unseeded(),
+            io,
+            columns: Columns::default(),
+            pending_updates: Vec::new(),
+            ticks: TickList::new(),
+            sounds: Vec::new(),
+            loading: FxHashSet::default(),
+            done_tx,
+            done_rx,
+            next_generation: 0,
+            has_sky: true,
+            light_queue: LightQueue::default(),
+            rand,
+            total_time: 0,
+            world_time: 0,
+            do_daylight_cycle: true,
+            tile_drops: true,
+            skylight_subtracted: mc_world::light::skylight_subtracted(0),
+            effects: Vec::new(),
+            spawn: (0, 4, 0),
+        }
+    }
+
+    /// Block properties.
+    #[must_use]
+    pub fn blocks(&self) -> &BlockRegistry {
+        &self.blocks
+    }
+
+    /// `Entity.nextEntityID++`.
+    pub fn next_entity_id(&mut self) -> i32 {
+        let id = self.next_entity_id;
+        self.next_entity_id += 1;
+        id
+    }
+
+    /// A new entity's `Entity` part: the next id, its own `new Random()`
+    /// and `UUID.randomUUID()`.
+    fn new_entity_base(&mut self) -> Entity {
+        let id = self.next_entity_id();
+        let mut rand = JavaRandom::new_unseeded();
+        // randomUUID: version 4, IETF variant.
+        let most = (rand.next_long() & !0xf000) | 0x4000;
+        let least = (rand.next_long() & 0x3fff_ffff_ffff_ffff) | i64::MIN;
+        Entity::new(id, JavaRandom::new_unseeded(), (most, least), 0)
+    }
+
+    /// `new EntityItem(world, x, y, z, stack)`.
+    pub fn new_item(&mut self, x: f64, y: f64, z: f64, stack: ItemStack) -> EntityItem {
+        let base = self.new_entity_base();
+        EntityItem::new(base, x, y, z, stack, &mut self.math_random, &self.items)
+    }
+
+    /// `spawnEntityInWorld(item)`: false when its chunk is not loaded.
+    pub fn spawn_item(&mut self, item: EntityItem) -> bool {
+        let view = Lighting::new(
+            &mut self.columns,
+            &self.blocks,
+            self.has_sky,
+            &mut self.light_queue,
+        );
+        self.entities.spawn(&view, WorldEntity::Item(item))
+    }
+
+    /// `World.updateEntities` for the item entities, with what their
+    /// moves did to blocks and the sounds they played.
+    pub fn update_entities(&mut self) {
+        let tile_drops = self.tile_drops;
+        let skylight = self.skylight_subtracted;
+        let recorded = {
+            let mut view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            )
+            .with_rand(&mut self.rand);
+            view.tile_drops = tile_drops;
+            view.skylight_subtracted = skylight;
+            self.entities.update(&mut view, &self.items);
+            Recorded::take(&mut view)
+        };
+        self.finish_edit(recorded);
+    }
+
+    /// `World.rand`.
+    pub fn rand(&mut self) -> &mut JavaRandom {
+        &mut self.rand
+    }
+
+    /// `playSoundEffect` / `playSoundAtEntity` from outside a world edit.
+    pub fn play_sound(&mut self, sound: WorldSound) {
+        self.sounds.push(sound);
+    }
+
+    /// `AnvilChunkLoader.loadEntities`: the saved item entities and
+    /// falling blocks of a newly loaded chunk join the world. Other entity
+    /// kinds (and falling blocks that hurt or carry tile-entity data) are
+    /// not ported; they stay in the chunk's raw entity list and are written
+    /// back unchanged.
+    fn load_entities(&mut self, pos: ChunkPos) {
+        let Some(column) = self.columns.get_mut(&pos) else {
+            return;
+        };
+        let saved = std::mem::take(&mut column.chunk.extras.entities);
+        let mut others = Vec::new();
+        let mut loaded = Vec::new();
+        for nbt in saved {
+            let id = nbt.get_string("id");
+            if id == entity_item::SAVE_ID {
+                let base = self.new_entity_base();
+                loaded.push(WorldEntity::Item(EntityItem::from_nbt(
+                    base,
+                    &nbt,
+                    &self.items,
+                )));
+            } else if id == entity_falling::SAVE_ID {
+                let base = self.new_entity_base();
+                let e = EntityFallingBlock::from_nbt(base, &nbt, &self.blocks);
+                if e.is_ported() {
+                    loaded.push(WorldEntity::FallingBlock(e));
+                } else {
+                    others.push(nbt);
+                }
+            } else {
+                others.push(nbt);
+            }
+        }
+        if let Some(column) = self.columns.get_mut(&pos) {
+            column.chunk.extras.entities = others;
+        }
+        self.entities.load_chunk(pos.0, pos.1, loaded);
+    }
+    /// `WorldServer.tick` time advance.
+    pub fn tick_time(&mut self) {
+        // calculateSkylightSubtracted(1.0) before the clock moves on.
+        self.skylight_subtracted = mc_world::light::skylight_subtracted(self.world_time);
+        self.total_time += 1;
+        if self.do_daylight_cycle {
+            self.world_time += 1;
+        }
+    }
+
+    /// The loaded chunk at `pos`.
+    #[must_use]
+    pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
+        self.columns.get(&pos).map(|c| &c.chunk)
+    }
+
+    /// `getTopSolidOrLiquidBlock(x, z)`: one above the highest block whose
+    /// material blocks movement and is not leaves; `Some(-1)` when there is
+    /// none; `None` while the chunk is not loaded.
+    #[must_use]
+    pub fn top_solid_block(&self, x: i32, z: i32) -> Option<i32> {
+        let chunk = self.chunk((x >> 4, z >> 4))?;
+        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        let mut y = chunk.top_filled_segment() + 15;
+        while y > 0 {
+            let id = chunk.block_id(lx, y, lz);
+            let def = self.blocks.def(id);
+            let leaves = def.is_some_and(|d| d.material.name == "leaves");
+            if self.blocks.fast(id).blocks_movement && !leaves {
+                return Some(y + 1);
+            }
+            y -= 1;
+        }
+        Some(-1)
+    }
+
+    /// `WorldServer.func_147456_g`: the active chunks around `players`
+    /// (`radius` = the view distance), the light check near a random player,
+    /// cave ambience, water freezing, chunk light ticks and random block
+    /// ticks ([`mc_world::random_tick`]).
+    pub fn tick_chunks(&mut self, players: &[(f64, f64, f64)], radius: i32) {
+        let tile_drops = self.tile_drops;
+        let skylight = self.skylight_subtracted;
+        let recorded = {
+            let mut view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            )
+            .with_rand(&mut self.rand);
+            view.tile_drops = tile_drops;
+            view.skylight_subtracted = skylight;
+            self.random_ticks.tick(&mut view, players, radius);
+            Recorded::take(&mut view)
+        };
+        self.finish_edit(recorded);
+    }
+
+    /// The loaded world for reads and block edits (lighting included).
+    pub fn view(&mut self) -> Lighting<'_, Columns> {
+        Lighting::new(
+            &mut self.columns,
+            &self.blocks,
+            self.has_sky,
+            &mut self.light_queue,
+        )
+    }
+
+    /// Runs block edits on the world view (with `World.rand`), then flags
+    /// every position the edits marked (`markBlockForUpdate`) for the
+    /// watching players, adds the updates they scheduled and keeps the
+    /// sounds they played for [`Self::take_sounds`].
+    pub fn edit<R>(&mut self, f: impl FnOnce(&mut Lighting<'_, Columns>) -> R) -> R {
+        let tile_drops = self.tile_drops;
+        let skylight = self.skylight_subtracted;
+        let (result, recorded) = {
+            let mut view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            )
+            .with_rand(&mut self.rand);
+            view.tile_drops = tile_drops;
+            view.skylight_subtracted = skylight;
+            let result = f(&mut view);
+            (result, Recorded::take(&mut view))
+        };
+        self.finish_edit(recorded);
+        result
+    }
+
+    /// What a world view recorded: block marks for the players, scheduled
+    /// updates for the tick list, sounds for [`Self::take_sounds`], and
+    /// the stacks blocks dropped, spawned as item entities with
+    /// `dropBlockAsItem`'s 10-tick pickup delay.
+    fn finish_edit(&mut self, recorded: Recorded) {
+        let Recorded {
+            marks,
+            schedules,
+            sounds,
+            drops,
+            effects,
+            falling,
+        } = recorded;
+        for f in falling {
+            let base = self.new_entity_base();
+            let e = EntityFallingBlock::new(base, f.pos.0, f.pos.1, f.pos.2, f.block, f.metadata);
+            let view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            );
+            self.entities.spawn(&view, WorldEntity::FallingBlock(e));
+        }
+        self.effects.extend(effects);
+        for d in drops {
+            let mut item = self.new_item(d.pos.0, d.pos.1, d.pos.2, d.stack);
+            item.pickup_delay = 10;
+            self.spawn_item(item);
+        }
+        for (x, y, z) in marks {
+            self.mark_block_for_update(x, y, z);
+        }
+        for s in schedules {
+            let (x, y, z) = s.pos;
+            let loaded = (0..256).contains(&y) && self.columns.contains_key(&(x >> 4, z >> 4));
+            self.ticks.schedule(
+                &self.blocks,
+                s.pos,
+                s.block,
+                s.delay,
+                0,
+                self.total_time,
+                loaded,
+            );
+        }
+        self.sounds.extend(sounds);
+    }
+
+    /// `WorldServer.tickUpdates(false)`: runs the due scheduled updates.
+    /// An update that needs behaviour that is not ported is tried again
+    /// after the block's tick rate instead of running.
+    pub fn tick_updates(&mut self) {
+        let now = self.total_time;
+        for entry in self.ticks.take_due(&self.blocks, now) {
+            let (run, rate) = self.edit(|w| {
+                let run = w.run_tick(&entry);
+                let rate = w
+                    .blocks
+                    .behavior(entry.block)
+                    .cloned()
+                    .map_or(1, |b| b.tick_rate(w));
+                (run, rate)
+            });
+            match run {
+                // Re-scheduling for a missing chunk fails in vanilla, but
+                // still consumes an entry id.
+                TickRun::ChunkMissing => self.ticks.consume_probe_id(),
+                TickRun::Deferred(_) => {
+                    let pos = (entry.x, entry.y, entry.z);
+                    self.ticks.schedule(
+                        &self.blocks,
+                        pos,
+                        entry.block,
+                        rate,
+                        entry.priority,
+                        now,
+                        true,
+                    );
+                }
+                TickRun::Ran | TickRun::Skipped => {}
+            }
+        }
+    }
+
+    /// The aux effects (`S28`) played since the last call.
+    pub fn take_effects(&mut self) -> Vec<mc_world::edit::AuxEffect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    /// The sounds played since the last call.
+    pub fn take_sounds(&mut self) -> Vec<WorldSound> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// `World.markBlockForUpdate` -> `PlayerManager.markBlockForUpdate` ->
+    /// `PlayerInstance.flagChunkForUpdate`.
+    ///
+    /// Vanilla only flags chunks that are ticked, populated and lit
+    /// (`func_150802_k`); chunks here are sent before that (population is
+    /// not ported), so every loaded chunk is flagged.
+    pub fn mark_block_for_update(&mut self, x: i32, y: i32, z: i32) {
+        if !(0..256).contains(&y) {
+            return;
+        }
+        let pos = (x >> 4, z >> 4);
+        let index = match self.pending_updates.iter().position(|(p, _)| *p == pos) {
+            Some(i) => i,
+            None => {
+                self.pending_updates.push((pos, PendingUpdate::default()));
+                self.pending_updates.len() - 1
+            }
+        };
+        let update = &mut self.pending_updates[index].1;
+        update.sections |= 1 << (y >> 4);
+        if update.tiles.len() < 64 {
+            let tile = ((x & 15) << 12 | (z & 15) << 8 | y) as u16;
+            if !update.tiles.contains(&tile) {
+                update.tiles.push(tile);
+            }
+        }
+    }
+
+    /// The registered block id and metadata at a position, as `S23` sends
+    /// them (`getBlock`/`getBlockMetadata`; air outside the world).
+    #[must_use]
+    pub fn block_change(&mut self, x: i32, y: i32, z: i32) -> BlockChange {
+        let view = self.view();
+        let id = view.block_id(x, y, z);
+        let id = if view.blocks.def_exact(id).is_some() {
+            id
+        } else {
+            0
+        };
+        BlockChange {
+            x,
+            y: y as u8,
+            z,
+            block_id: i32::from(id),
+            metadata: view.block_metadata(x, y, z),
+        }
+    }
+
+    /// `PlayerManager.updatePlayerInstances`: the packet per flagged chunk,
+    /// built from the current world state.
+    pub fn take_block_updates(&mut self) -> Vec<(ChunkPos, BlockUpdate)> {
+        let pending = std::mem::take(&mut self.pending_updates);
+        let mut out = Vec::with_capacity(pending.len());
+        for (pos, update) in pending {
+            let Some(column) = self.columns.get(&pos) else {
+                continue;
+            };
+            let chunk = &column.chunk;
+            let state = |tile: u16| {
+                let (x, z, y) = (
+                    usize::from(tile >> 12 & 15),
+                    usize::from(tile >> 8 & 15),
+                    i32::from(tile & 255),
+                );
+                let id = chunk.block_id(x, y, z);
+                let id = if self.blocks.def_exact(id).is_some() {
+                    id
+                } else {
+                    0
+                };
+                (id, chunk.metadata(x, y, z))
+            };
+            let packet = match update.tiles.len() {
+                0 => continue,
+                1 => {
+                    let tile = update.tiles[0];
+                    let (id, metadata) = state(tile);
+                    BlockUpdate::Single(BlockChange {
+                        x: pos.0 * 16 + i32::from(tile >> 12 & 15),
+                        y: (tile & 255) as u8,
+                        z: pos.1 * 16 + i32::from(tile >> 8 & 15),
+                        block_id: i32::from(id),
+                        metadata,
+                    })
+                }
+                64 => {
+                    // S21PacketChunkData(chunk, false, sections): every
+                    // existing flagged section, empty or not, no biomes.
+                    let has_sky = self.has_sky;
+                    let views: [Option<SectionView<'_>>; SECTIONS] = std::array::from_fn(|i| {
+                        chunk.sections()[i]
+                            .as_deref()
+                            .filter(|_| update.sections & (1 << i) != 0)
+                            .map(|s| section_view(s, has_sky))
+                    });
+                    let extracted = extract_chunk(&views, has_sky, None);
+                    match compress(&extracted.data) {
+                        Ok(compressed) => BlockUpdate::Sections(ChunkData {
+                            x: pos.0,
+                            z: pos.1,
+                            ground_up_continuous: false,
+                            primary_bit_mask: extracted.primary_bit_mask,
+                            add_bit_mask: extracted.add_bit_mask,
+                            compressed,
+                        }),
+                        Err(e) => {
+                            error!("failed to compress chunk {pos:?} update: {e}");
+                            continue;
+                        }
+                    }
+                }
+                _ => BlockUpdate::Multi(MultiBlockChange {
+                    chunk_x: pos.0,
+                    chunk_z: pos.1,
+                    records: update
+                        .tiles
+                        .iter()
+                        .map(|&tile| {
+                            let (id, metadata) = state(tile);
+                            (tile, (id & 4095) << 4 | u16::from(metadata & 15))
+                        })
+                        .collect(),
+                }),
+            };
+            out.push((pos, packet));
+        }
+        out
+    }
+
+    /// Loads `pos` (asynchronously) and schedules compression if needed.
+    /// Returns the payload once it is ready.
+    pub fn payload(&mut self, pos: ChunkPos) -> Option<&ChunkPayload> {
+        let has_sky = self.has_sky;
+        let Some(column) = self.columns.get_mut(&pos) else {
+            if self.loading.insert(pos) {
+                self.io.request_load(pos);
+            }
+            return None;
+        };
+        if column.chunk.revision() != column.revision {
+            // Blocks or light changed since the payload was snapshotted.
+            column.revision = column.chunk.revision();
+            column.cached = None;
+            column.compressing = false;
+            self.next_generation += 1;
+            column.generation = self.next_generation;
+        }
+        if column.cached.is_none() && !column.compressing {
+            column.compressing = true;
+            let views: [Option<SectionView<'_>>; SECTIONS] = std::array::from_fn(|i| {
+                column.chunk.sections()[i]
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| section_view(s, has_sky))
+            });
+            let biomes: &[u8; BIOMES_LEN] = column.chunk.biomes();
+            // Snapshot the uncompressed payload on the tick thread (a memcpy),
+            // compress it on the rayon pool.
+            let extracted = extract_chunk(&views, has_sky, Some(biomes));
+            let tx = self.done_tx.clone();
+            let generation = column.generation;
+            rayon::spawn(move || {
+                let payload = compress(&extracted.data).map(|compressed| ChunkPayload {
+                    primary_bit_mask: extracted.primary_bit_mask,
+                    add_bit_mask: extracted.add_bit_mask,
+                    compressed,
+                });
+                let _ = tx.send(Compressed {
+                    pos,
+                    generation,
+                    payload,
+                });
+            });
+        }
+        column.cached.as_ref()
+    }
+
+    /// Collects chunks loaded by the I/O worker and payloads finished by the
+    /// compression workers.
+    pub fn poll_compressed(&mut self) {
+        let loaded: Vec<_> = self.io.poll().collect();
+        for l in loaded {
+            if !self.loading.remove(&l.pos) {
+                continue;
+            }
+            self.next_generation += 1;
+            let generation = self.next_generation;
+            let mut chunk = l.chunk;
+            // readChunkFromNBT: the saved scheduled updates join the list.
+            if let Some(saved) = chunk.extras.tile_ticks.take() {
+                self.ticks.load_nbt(&self.blocks, &saved, self.total_time);
+            }
+            let revision = chunk.revision();
+            self.columns.insert(
+                l.pos,
+                Column {
+                    chunk,
+                    cached: None,
+                    compressing: false,
+                    generation,
+                    revision,
+                },
+            );
+            self.load_entities(l.pos);
+        }
+        while let Ok(done) = self.done_rx.try_recv() {
+            let Some(column) = self.columns.get_mut(&done.pos) else {
+                continue;
+            };
+            if done.generation != column.generation {
+                // The chunk changed while this payload was being compressed.
+                continue;
+            }
+            column.compressing = false;
+            match done.payload {
+                Ok(p) => column.cached = Some(p),
+                Err(e) => error!("failed to compress chunk {:?}: {e}", done.pos),
+            }
+        }
+    }
+
+    /// Invalidates the cached payload after a block/light/biome change.
+    pub fn mark_dirty(&mut self, pos: ChunkPos) {
+        if let Some(column) = self.columns.get_mut(&pos) {
+            column.cached = None;
+            column.compressing = false;
+            self.next_generation += 1;
+            column.generation = self.next_generation;
+        }
+    }
+
+    /// Snapshots the chunk for the I/O worker (which builds the NBT).
+    fn save_column(
+        io: &mut ChunkIo,
+        ticks: &TickList,
+        entities: &EntityList,
+        column: &mut Column,
+        total_time: i64,
+    ) {
+        let mut blob = chunk_to_blob(&column.chunk, total_time);
+        // The chunk's entity lists: the unported kinds as loaded, then the
+        // item entities.
+        let (cx, cz) = (column.chunk.x, column.chunk.z);
+        blob.entities.extend(
+            entities
+                .chunk_entities(cx, cz)
+                .into_iter()
+                .filter_map(WorldEntity::to_nbt),
+        );
+        // getPendingBlockUpdates(chunk, false): the list keeps them.
+        blob.tile_ticks = ticks.to_nbt(column.chunk.x, column.chunk.z, total_time);
+        io.save((column.chunk.x, column.chunk.z), blob);
+        column.chunk.modified = false;
+    }
+
+    /// `ChunkProviderServer.saveChunks(true)`: queues every chunk that
+    /// `needsSaving(true)`: modified, or one that has held entities.
+    pub fn save_chunks(&mut self) {
+        let time = self.total_time;
+        for column in self.columns.values_mut() {
+            let (cx, cz) = (column.chunk.x, column.chunk.z);
+            if column.chunk.modified || self.entities.has_had_entities(cx, cz) {
+                Self::save_column(&mut self.io, &self.ticks, &self.entities, column, time);
+            }
+        }
+    }
+
+    /// `unloadQueuedChunks`: unloads at most `limit` chunks matching
+    /// `unload`, saving the modified ones (vanilla rewrites every unloaded
+    /// chunk; an unmodified one would only refresh `LastUpdate`).
+    pub fn unload_where(&mut self, limit: usize, mut unload: impl FnMut(ChunkPos) -> bool) {
+        let victims: Vec<ChunkPos> = self
+            .columns
+            .keys()
+            .copied()
+            .filter(|&p| unload(p))
+            .take(limit)
+            .collect();
+        let time = self.total_time;
+        for pos in victims {
+            if let Some(mut column) = self.columns.remove(&pos)
+                && (column.chunk.modified || self.entities.has_had_entities(pos.0, pos.1))
+            {
+                Self::save_column(&mut self.io, &self.ticks, &self.entities, &mut column, time);
+            }
+            // onChunkUnload: its entities leave the world.
+            self.entities.unload_chunk(pos.0, pos.1);
+        }
+    }
+
+    /// Saves every modified chunk and waits for the writes (`saveExtraData`).
+    pub fn flush(&mut self) {
+        self.save_chunks();
+        self.io.flush();
+    }
+
+    /// Number of loaded chunks.
+    #[must_use]
+    pub fn loaded_columns(&self) -> usize {
+        self.columns.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk_io::ChunkSource;
+    use mc_storage::SaveHandler;
+    use mc_world::worldgen::flat::FlatGenerator;
+    use std::time::{Duration, Instant};
+
+    fn world(dir: &std::path::Path) -> World {
+        let blocks = Arc::new(BlockRegistry::vanilla());
+        let handler = Arc::new(SaveHandler::open(dir, "world").unwrap());
+        let io = ChunkIo::start(ChunkSource {
+            world_dir: handler.world_dir().to_path_buf(),
+            save_handler: handler,
+            blocks: Arc::clone(&blocks),
+            generator: FlatGenerator::new("", &blocks),
+            has_sky: true,
+        })
+        .unwrap();
+        World::new(blocks, Arc::new(ItemRegistry::vanilla()), io)
+    }
+
+    fn wait_ready(world: &mut World, pos: ChunkPos) -> ChunkPayload {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(p) = world.payload(pos) {
+                return p.clone();
+            }
+            assert!(Instant::now() < deadline, "chunk never became ready");
+            std::thread::sleep(Duration::from_millis(5));
+            world.poll_compressed();
+        }
+    }
+
+    fn temp_dir() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "mc-world-{}-{}-{}",
+            std::process::id(),
+            mc_core::java_date::now_millis(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn water_flows_and_pending_ticks_survive_a_restart() {
+        let dir = temp_dir();
+        let mut world = world(&dir);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                wait_ready(&mut world, (x, z));
+            }
+        }
+        // Flowing water on the grass (surface y = 4).
+        assert!(world.edit(|w| w.set_block(8, 4, 8, 8, 0)));
+        for _ in 0..60 {
+            world.tick_time();
+            world.tick_updates();
+        }
+        let block = |w: &World, x: i32, z: i32| {
+            w.chunk((0, 0)).unwrap().block_id(x as usize, 4, z as usize)
+        };
+        assert_eq!(block(&world, 8, 8), 9, "the source settled to still water");
+        assert_eq!(block(&world, 15, 8), 9, "spread 7 blocks");
+        assert_eq!(block(&world, 8, 1), 9);
+        assert!(world.ticks.is_empty(), "everything settled");
+        // Saved while a flow is still pending: the tick is in TileTicks.
+        world.edit(|w| w.set_block(3, 4, 3, 8, 0));
+        assert_eq!(world.ticks.len(), 1);
+        world.flush();
+        drop(world);
+        let mut world = self::world(&dir);
+        world.total_time = 60;
+        wait_ready(&mut world, (0, 0));
+        assert_eq!(world.ticks.len(), 1, "restored from TileTicks");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generated_chunk_payload_and_surface() {
+        let dir = temp_dir();
+        let mut world = world(&dir);
+        let p = wait_ready(&mut world, (3, -2));
+        let packet = p.packet((3, -2));
+        assert_eq!((packet.x, packet.z, packet.primary_bit_mask), (3, -2, 1));
+        let data = packet.inflate().unwrap();
+        assert_eq!((data[0], data[3 * 256 + 255], data[4 * 256]), (7, 2, 0));
+        assert_eq!(world.top_solid_block(50, -20), Some(4));
+        assert_eq!(world.top_solid_block(5000, 0), None, "not loaded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_record_is_not_overwritten() {
+        let dir = temp_dir();
+        let region_dir = dir.join("world").join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let path = region_dir.join("r.0.0.mca");
+        {
+            let mut region = mc_storage::RegionFile::open(&path).unwrap();
+            region
+                .write_raw_at(5, 5, b"definitely not zlib", 1)
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let mut world = world(&dir);
+        wait_ready(&mut world, (5, 5));
+        assert!(
+            !world.chunk((5, 5)).unwrap().modified,
+            "stand-in chunk is not saved"
+        );
+        world.unload_where(100, |_| true);
+        world.flush();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "the damaged record is kept"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunks_survive_unload_and_restart() {
+        let dir = temp_dir();
+        {
+            let mut world = world(&dir);
+            wait_ready(&mut world, (0, 0));
+            // Change a block and unload: it is saved and reloaded through the queue.
+            if let Some(column) = world.columns.get_mut(&(0, 0)) {
+                let lookup = mc_world::block::lookup::RegistryLookup(&world.blocks);
+                column.chunk.sections_mut()[0]
+                    .as_mut()
+                    .unwrap()
+                    .set_block_id(1, 3, 1, 57, &lookup);
+                column.chunk.modified = true;
+            }
+            world.unload_where(100, |_| true);
+            assert_eq!(world.loaded_columns(), 0);
+            wait_ready(&mut world, (0, 0));
+            assert_eq!(world.chunk((0, 0)).unwrap().block_id(1, 3, 1), 57);
+            world.flush();
+        }
+        let region = dir.join("world").join("region").join("r.0.0.mca");
+        assert!(region.is_file());
+        let mut world = world(&dir);
+        wait_ready(&mut world, (0, 0));
+        let chunk = world.chunk((0, 0)).unwrap();
+        assert_eq!(chunk.block_id(1, 3, 1), 57, "diamond block persisted");
+        assert!(!chunk.modified);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

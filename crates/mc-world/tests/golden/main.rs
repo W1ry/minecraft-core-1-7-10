@@ -1,0 +1,468 @@
+//! Lighting parity against vanilla 1.7.10: replays the script recorded by
+//! `tools/golden-java/McWorldLightGolden.java` on a 5x5 grid of chunks and
+//! compares every chunk's height map, light arrays and lighting flags with
+//! the hashes the vanilla `World`/`Chunk` code produced.
+
+#[rustfmt::skip]
+mod vectors;
+#[rustfmt::skip]
+mod collision_vectors;
+mod collision;
+#[rustfmt::skip]
+#[allow(clippy::type_complexity)]
+mod entity_item_vectors;
+mod entity_item;
+
+use std::collections::HashMap;
+
+use mc_core::JavaRandom;
+use mc_core::math::AxisAlignedBB;
+use mc_world::block::behavior::Placer;
+use mc_world::block::lookup::RegistryLookup;
+use mc_world::edit::{AuxEffect, FallingSpawn, Scheduled, TickRun};
+use mc_world::edit::{PlaceOutcome, User};
+use mc_world::entity::falling::EntityFallingBlock;
+use mc_world::entity::list::EntityList;
+use mc_world::entity::{Entity, WorldEntity};
+use mc_world::random_tick::RandomTicks;
+use mc_world::tick::TickList;
+use mc_world::{BlockRegistry, Chunk, ChunkMap, LightQueue, LightType, Lighting};
+use mc_world::{ItemRegistry, ItemStack};
+
+#[derive(Default)]
+struct Chunks(HashMap<(i32, i32), Chunk>);
+
+impl ChunkMap for Chunks {
+    fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
+        self.0.get(&(x, z))
+    }
+    fn chunk_mut(&mut self, x: i32, z: i32) -> Option<&mut Chunk> {
+        self.0.get_mut(&(x, z))
+    }
+}
+
+struct Fnv(u64);
+
+impl Fnv {
+    fn byte(&mut self, b: u8) {
+        self.0 ^= u64::from(b);
+        self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+    }
+    fn int(&mut self, v: i32) {
+        for b in v.to_be_bytes() {
+            self.byte(b);
+        }
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        for &x in b {
+            self.byte(x);
+        }
+    }
+}
+
+/// Mirrors `chunkHash` in the generator.
+fn chunk_hash(c: &Chunk) -> u64 {
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    for &v in c.height_map() {
+        h.int(v);
+    }
+    h.int(c.height_map_minimum());
+    for s in c.sections() {
+        match s {
+            None => h.byte(0),
+            Some(s) => {
+                h.byte(1);
+                h.bytes(s.blocks_lsb());
+                h.bytes(s.metadata_array().as_bytes());
+                h.bytes(s.block_light_array().as_bytes());
+                h.bytes(s.sky_light_array().expect("overworld section").as_bytes());
+            }
+        }
+    }
+    h.byte(u8::from(c.terrain_populated));
+    h.byte(u8::from(c.light_populated));
+    h.byte(u8::from(c.gap_lighting_updated()));
+    h.byte(u8::from(c.ticked));
+    h.int(c.queued_light_checks());
+    for &b in c.update_skylight_columns() {
+        h.byte(u8::from(b));
+    }
+    h.0
+}
+
+#[test]
+fn lighting_matches_vanilla() {
+    let blocks = BlockRegistry::vanilla();
+    let items = ItemRegistry::vanilla();
+    let lookup = RegistryLookup(&blocks);
+    let mut chunks = Chunks::default();
+    for cx in -2..=2 {
+        for cz in -2..=2 {
+            chunks.0.insert((cx, cz), Chunk::new(cx, cz));
+        }
+    }
+    let mut queue = LightQueue::default();
+    let mut ticks = TickList::new();
+    let mut rand = JavaRandom::new(0);
+    let mut now = 0i64;
+    let mut snapshots = 0;
+    // Block drops: what vanilla spawned (recorded before the op that
+    // dropped them) and what the port dropped, compared at the end.
+    let mut expected_drops = Vec::new();
+    let mut drops = Vec::new();
+    // playAuxSFX calls, the same way.
+    let mut expected_effects = Vec::new();
+    let mut effects = Vec::new();
+    // Falling blocks: the spawns vanilla made, the port's, and the entities.
+    let mut expected_falling = Vec::new();
+    let mut falling = Vec::new();
+    let mut entities = EntityList::new();
+    let mut next_id = 0;
+    // Random ticks and every sound played.
+    let mut random = RandomTicks::new(0, &mut JavaRandom::new(0));
+    let mut expected_sounds = Vec::new();
+    let mut sounds = Vec::new();
+    // World.skylightSubtracted, as the generator sets it.
+    let mut skylight = 0;
+
+    for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
+        if name == "seed" {
+            rand.set_seed(i64::from(a[0]));
+            continue;
+        }
+        if name == "aux" {
+            expected_effects.push(AuxEffect {
+                by_player: a[5] == 1,
+                effect_id: a[0],
+                pos: (a[1], a[2], a[3]),
+                data: a[4],
+            });
+            continue;
+        }
+        if name == "falling" {
+            let bits = |hi: i32, lo: i32| {
+                f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
+            };
+            expected_falling.push(FallingSpawn {
+                pos: (bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])),
+                block: a[6] as u16,
+                metadata: a[7],
+            });
+            continue;
+        }
+        if let Some(sound) = name.strip_prefix("sound_") {
+            let bits = |hi: i32, lo: i32| {
+                f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
+            };
+            expected_sounds.push((
+                sound.replace('_', "."),
+                [bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])].map(f64::to_bits),
+                a[6] as u32,
+                a[7] as u32,
+            ));
+            continue;
+        }
+        if name == "skylight_check" {
+            assert_eq!(
+                mc_world::light::skylight_subtracted(i64::from(a[0])),
+                a[1],
+                "skylight at time {}",
+                a[0]
+            );
+            continue;
+        }
+        if name == "skylight" {
+            assert_eq!(
+                mc_world::light::skylight_subtracted(i64::from(a[0])),
+                a[1],
+                "skylight at time {}",
+                a[0]
+            );
+            skylight = a[1];
+            continue;
+        }
+        if name == "seed_world" {
+            random.update_lcg = a[0];
+            random.ambient_countdown = a[1];
+            continue;
+        }
+        if name == "drop" {
+            let bits = |hi: i32, lo: i32| {
+                f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
+            };
+            expected_drops.push((
+                (bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])),
+                ItemStack::new(a[6] as u16, a[7], a[8]),
+                a[9],
+            ));
+            continue;
+        }
+        let mut light = Lighting::new(&mut chunks, &blocks, true, &mut queue).with_rand(&mut rand);
+        light.skylight_subtracted = skylight;
+        match name {
+            "fill" => {
+                for x in a[0]..=a[3] {
+                    for y in a[1]..=a[4] {
+                        for z in a[2]..=a[5] {
+                            light
+                                .chunks
+                                .0
+                                .get_mut(&(x >> 4, z >> 4))
+                                .unwrap()
+                                .set_block_raw(
+                                    &lookup,
+                                    true,
+                                    (x & 15) as usize,
+                                    y,
+                                    (z & 15) as usize,
+                                    a[6] as u16,
+                                    a[7] as u8,
+                                );
+                        }
+                    }
+                }
+            }
+            "gen_sky" => light
+                .chunks
+                .0
+                .get_mut(&(a[0], a[1]))
+                .unwrap()
+                .generate_skylight_map(&blocks, true),
+            "update_all" => assert_eq!(
+                light.update_all_light_types(a[0], a[1], a[2]),
+                a[3] == 1,
+                "step {step}: {name} {a:?}"
+            ),
+            "update_sky" | "update_block" => {
+                let ty = if name == "update_sky" {
+                    LightType::Sky
+                } else {
+                    LightType::Block
+                };
+                assert_eq!(
+                    light.update_light_by_type(ty, a[0], a[1], a[2]),
+                    a[3] == 1,
+                    "step {step}: {name} {a:?}"
+                );
+            }
+            "set_block" => assert_eq!(
+                light.set_block(a[0], a[1], a[2], a[3] as u16, a[4]),
+                a[5] == 1,
+                "step {step}: {name} {a:?}"
+            ),
+            "use" => {
+                let item = items.get(a[0]).unwrap();
+                let mut stack = ItemStack::new(a[0] as u16, 64, a[1]);
+                let user = User {
+                    placer: Placer {
+                        yaw: f32::from_bits(a[9] as u32),
+                        pitch: 0.0,
+                    },
+                    bounding_box: AxisAlignedBB::new(1000.2, 100.0, 1000.2, 1000.8, 101.8, 1000.8),
+                };
+                let hit = (a[6] as f32 / 16.0, a[7] as f32 / 16.0, a[8] as f32 / 16.0);
+                let out =
+                    light.use_item(item, &mut stack, (a[2], a[3], a[4]), a[5], hit, user, &[]);
+                let used = match out {
+                    PlaceOutcome::Refused => false,
+                    PlaceOutcome::Used(_) => true,
+                    PlaceOutcome::Unsupported(u) => panic!("step {step}: {a:?} unsupported: {u:?}"),
+                };
+                assert_eq!(
+                    (used, stack.size),
+                    (a[10] == 1, a[11]),
+                    "step {step}: {name} {a:?}"
+                );
+            }
+            "biome" => {
+                light
+                    .chunks
+                    .0
+                    .get_mut(&(a[0], a[1]))
+                    .unwrap()
+                    .biomes_mut()
+                    .fill(a[2] as u8);
+            }
+            "random_ticks" => {
+                let player = [(
+                    f64::from(a[0]) + 0.5,
+                    f64::from(a[1]),
+                    f64::from(a[2]) + 0.5,
+                )];
+                for _ in 0..a[3] {
+                    random.tick(&mut light, &player, 1);
+                }
+            }
+            "update_tick" => {
+                let id = light.block_id(a[0], a[1], a[2]);
+                if !blocks.fast(id).tick_randomly {
+                    continue;
+                }
+                let b = blocks.behavior(id).cloned().expect("a ported block");
+                assert!(b.ports("updateTick"), "step {step}: updateTick of {id}");
+                for _ in 0..a[3] {
+                    b.update_tick(&mut light, a[0], a[1], a[2]);
+                }
+            }
+            "activate" => {
+                let id = light.block_id(a[0], a[1], a[2]);
+                let used = blocks
+                    .behavior(id)
+                    .cloned()
+                    .is_some_and(|b| b.on_block_activated(&mut light, a[0], a[1], a[2]));
+                assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
+            }
+            "harvest" => assert_eq!(
+                light.harvest_block(a[0], a[1], a[2], a[4] == 1),
+                Ok(a[3] == 1),
+                "step {step}: {name} {a:?}"
+            ),
+            "ticks" => {
+                drop(light);
+                for _ in 0..a[0] {
+                    now += 1;
+                    let due = ticks.take_due(&blocks, now);
+                    for entry in due {
+                        let mut view = Lighting::new(&mut chunks, &blocks, true, &mut queue)
+                            .with_rand(&mut rand);
+                        view.skylight_subtracted = skylight;
+                        match view.run_tick(&entry) {
+                            TickRun::Ran | TickRun::Skipped => {}
+                            TickRun::ChunkMissing => ticks.consume_probe_id(),
+                            TickRun::Deferred(u) => {
+                                panic!("step {step}: tick {entry:?} deferred: {u:?}")
+                            }
+                        }
+                        let schedules = std::mem::take(&mut view.schedules);
+                        drops.append(&mut view.drops);
+                        effects.append(&mut view.effects);
+                        sounds.append(&mut view.sounds);
+                        for f in std::mem::take(&mut view.falling) {
+                            let base = Entity::new(next_id, JavaRandom::new(0), (0, 0), 0);
+                            next_id += 1;
+                            let e = EntityFallingBlock::new(
+                                base, f.pos.0, f.pos.1, f.pos.2, f.block, f.metadata,
+                            );
+                            assert!(entities.spawn(&view, WorldEntity::FallingBlock(e)));
+                            falling.push(f);
+                        }
+                        drop(view);
+                        apply(&mut ticks, &chunks, &blocks, schedules, now);
+                    }
+                    // updateEntities.
+                    let mut view =
+                        Lighting::new(&mut chunks, &blocks, true, &mut queue).with_rand(&mut rand);
+                    entities.update(&mut view, &items);
+                    let schedules = std::mem::take(&mut view.schedules);
+                    sounds.append(&mut view.sounds);
+                    drops.append(&mut view.drops);
+                    effects.append(&mut view.effects);
+                    drop(view);
+                    apply(&mut ticks, &chunks, &blocks, schedules, now);
+                }
+                continue;
+            }
+            "populate" => light.populate_light(a[0], a[1]),
+            "relight" => light.relight_block(a[0], a[1], a[2] as usize, a[3], a[4] as usize),
+            "occlude" => light
+                .chunks
+                .0
+                .get_mut(&(a[0], a[1]))
+                .unwrap()
+                .propagate_skylight_occlusion(a[2] as usize, a[3] as usize),
+            "tick" => light.tick_chunk(a[0], a[1]),
+            "enqueue" => {
+                for _ in 0..a[2] {
+                    light.enqueue_relight_checks(a[0], a[1]);
+                }
+            }
+            "reset_relight" => light
+                .chunks
+                .0
+                .get_mut(&(a[0], a[1]))
+                .unwrap()
+                .reset_relight_checks(),
+            "set_populated" => {
+                light
+                    .chunks
+                    .0
+                    .get_mut(&(a[0], a[1]))
+                    .unwrap()
+                    .terrain_populated = true;
+            }
+            "snapshot" => {
+                let expected = &vectors::SNAPSHOTS[a[0] as usize];
+                let mut i = 0;
+                for cx in -2..=2 {
+                    for cz in -2..=2 {
+                        let got = chunk_hash(&light.chunks.0[&(cx, cz)]);
+                        assert_eq!(
+                            got, expected[i],
+                            "snapshot {} (step {step}): chunk ({cx}, {cz}) differs from vanilla",
+                            a[0]
+                        );
+                        i += 1;
+                    }
+                }
+                snapshots += 1;
+            }
+            other => panic!("unknown op {other}"),
+        }
+        let schedules = std::mem::take(&mut light.schedules);
+        drops.append(&mut light.drops);
+        effects.append(&mut light.effects);
+        sounds.append(&mut light.sounds);
+        drop(light);
+        apply(&mut ticks, &chunks, &blocks, schedules, now);
+    }
+    assert_eq!(snapshots, vectors::SNAPSHOTS.len());
+    // Every drop spawns with the 10-tick pickup delay of dropBlockAsItem.
+    let got: Vec<_> = drops.into_iter().map(|d| (d.pos, d.stack, 10)).collect();
+    assert_eq!(got, expected_drops, "block drops");
+    assert_eq!(effects, expected_effects, "aux effects");
+    assert_eq!(falling, expected_falling, "falling blocks");
+    let got: Vec<_> = sounds
+        .iter()
+        .map(|s| {
+            (
+                s.name.to_owned(),
+                [s.pos.0, s.pos.1, s.pos.2].map(f64::to_bits),
+                s.volume.to_bits(),
+                s.pitch.to_bits(),
+            )
+        })
+        .collect();
+    assert_eq!(got, expected_sounds, "sounds");
+}
+
+/// Adds the recorded `scheduleBlockUpdate` calls to the tick list (the
+/// chunk at the position must be loaded, as `checkChunksExist` requires).
+fn apply(
+    ticks: &mut TickList,
+    chunks: &Chunks,
+    blocks: &BlockRegistry,
+    schedules: Vec<Scheduled>,
+    now: i64,
+) {
+    for s in schedules {
+        let (x, y, z) = s.pos;
+        let loaded = (0..256).contains(&y) && chunks.0.contains_key(&(x >> 4, z >> 4));
+        ticks.schedule(blocks, s.pos, s.block, s.delay, 0, now, loaded);
+    }
+}
+
+#[rustfmt::skip]
+mod biome_vectors;
+
+#[test]
+fn biome_temperatures_match_vanilla() {
+    let biomes = mc_world::biome::Biomes::vanilla();
+    for &(id, x, y, z, want) in biome_vectors::TEMPERATURES {
+        let b = biomes.get(id).expect("registered biome");
+        assert_eq!(
+            biomes.temperature(b, x, y, z).to_bits(),
+            want,
+            "biome {id} at ({x}, {y}, {z})"
+        );
+    }
+}

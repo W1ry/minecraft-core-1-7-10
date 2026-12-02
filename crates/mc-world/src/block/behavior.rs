@@ -1,0 +1,2140 @@
+//! Block behaviour: the Java callbacks a block class overrides, ported per
+//! class as a [`BlockBehavior`] (cold path; hot properties stay in
+//! `BlockFastProps`).
+//!
+//! A block whose Java class overrides a hook that its behaviour does not
+//! [`BlockBehavior::ports`] makes every edit that would call that hook
+//! [`crate::edit::Unsupported`]. Behaviours are registered per block id
+//! ([`super::BlockRegistry::set_behavior`]), so mods can add or replace
+//! them.
+
+use std::fmt::Debug;
+use std::sync::Arc;
+
+use super::BlockRegistry;
+use super::vanilla::{SLABS, STAIR_MODELS};
+
+/// The world as a behaviour sees it (`World` calls a block class makes).
+pub trait BlockWorld {
+    /// Block properties.
+    fn blocks(&self) -> &BlockRegistry;
+    /// `getBlock(x, y, z)` as a registered id (air outside the world).
+    fn block(&self, x: i32, y: i32, z: i32) -> u16;
+    /// `getBlockMetadata(x, y, z)`.
+    fn metadata(&self, x: i32, y: i32, z: i32) -> u8;
+    /// `setBlockMetadataWithNotify(x, y, z, metadata, flags)`.
+    fn set_metadata_with_notify(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: i32,
+        flags: i32,
+    ) -> bool;
+    /// `setBlock(x, y, z, block, metadata, flags)` (flag 1 notifies the
+    /// neighbours, flag 2 sends the change to clients).
+    fn set_block_with_flags(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        block: u16,
+        metadata: i32,
+        flags: i32,
+    ) -> bool;
+    /// `scheduleBlockUpdate(x, y, z, block, delay)`.
+    fn schedule_update(&mut self, x: i32, y: i32, z: i32, block: u16, delay: i32);
+    /// `notifyBlocksOfNeighborChange(x, y, z, block)`.
+    fn notify_neighbours(&mut self, x: i32, y: i32, z: i32, block: u16);
+    /// `World.rand`.
+    fn rand(&mut self) -> &mut mc_core::JavaRandom;
+    /// `playSoundEffect(x, y, z, name, volume, pitch)`.
+    fn play_sound(&mut self, name: &'static str, x: f64, y: f64, z: f64, volume: f32, pitch: f32);
+    /// `!provider.hasNoSky`.
+    fn has_sky(&self) -> bool;
+    /// `provider.isHellWorld` (only the overworld exists: `false`).
+    fn is_hell_world(&self) -> bool {
+        false
+    }
+    /// `checkChunksExist(x1, y1, z1, x2, y2, z2)`.
+    fn chunks_exist(&self, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> bool;
+    /// Spawns `stack` as an item entity at a position (`new EntityItem`,
+    /// pickup delay 10, `spawnEntityInWorld`).
+    fn drop_item(&mut self, x: f64, y: f64, z: f64, stack: crate::item::ItemStack);
+    /// The `doTileDrops` game rule.
+    fn tile_drops(&self) -> bool;
+    /// `playAuxSFXAtEntity(player, id, x, y, z, data)` (`by_player`: the
+    /// acting player, who is not sent it; otherwise `null`).
+    fn play_aux_sfx(&mut self, by_player: bool, effect_id: i32, x: i32, y: i32, z: i32, data: i32);
+    /// `spawnEntityInWorld(new EntityFallingBlock(world, x, y, z, block,
+    /// metadata))`.
+    fn spawn_falling_block(&mut self, x: f64, y: f64, z: f64, block: u16, metadata: i32);
+    /// Why `setBlock(x, y, z, block, 3)` would need behaviour that is not
+    /// ported (`None`: it would not).
+    fn check_edit(&self, x: i32, y: i32, z: i32, block: u16) -> Option<&'static str>;
+    /// `getFullBlockLightValue(x, y, z)`.
+    fn full_block_light(&self, x: i32, y: i32, z: i32) -> i32;
+    /// `getBlockLightValue(x, y, z)` (with the time of day).
+    fn block_light(&self, x: i32, y: i32, z: i32) -> i32;
+    /// `getSavedLightValue(Block, x, y, z)`.
+    fn saved_block_light(&self, x: i32, y: i32, z: i32) -> i32;
+}
+
+/// The entity placing a block (`EntityLivingBase` in `onBlockPlacedBy`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placer {
+    /// `rotationYaw`.
+    pub yaw: f32,
+    /// `rotationPitch`.
+    pub pitch: f32,
+}
+
+/// `Block`'s default `canPlaceBlockAt`: the block there is replaceable.
+pub fn default_can_place(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    w.blocks().fast(w.block(x, y, z)).is_replaceable
+}
+
+/// `World.doesBlockHaveSolidTopSurface(x, y, z)`.
+pub fn has_solid_top_surface(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    let id = w.block(x, y, z);
+    let meta = w.metadata(x, y, z);
+    let Some(def) = w.blocks().def(id) else {
+        return false;
+    };
+    if def.material.opaque && def.info.render_as_normal {
+        return true;
+    }
+    match def.info.class {
+        "BlockStairs" => meta & 4 == 4,
+        "BlockStoneSlab" | "BlockWoodSlab" => meta & 8 == 8,
+        "BlockHopper" => true,
+        "BlockSnow" => meta & 7 == 7,
+        _ => false,
+    }
+}
+
+/// `World.isBlockNormalCubeDefault(x, y, z, default)`: an opaque full
+/// cube, or `default` where no chunk is loaded.
+pub fn normal_cube_default(w: &dyn BlockWorld, x: i32, y: i32, z: i32, default: bool) -> bool {
+    if !(-30_000_000..30_000_000).contains(&x) || !(-30_000_000..30_000_000).contains(&z) {
+        return default;
+    }
+    if !w.chunks_exist(x, 0, z, x, 0, z) {
+        return default;
+    }
+    w.blocks()
+        .def(w.block(x, y, z))
+        .is_some_and(|d| d.material.opaque && d.info.render_as_normal)
+}
+
+/// `Block.isNormalCube()` of the block at a position.
+fn is_normal_cube(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    w.blocks().fast(w.block(x, y, z)).is_normal_cube
+}
+
+/// `Item.getItemFromBlock(block)`: the block's own item form, if any.
+#[must_use]
+pub fn item_from_block(blocks: &BlockRegistry, id: u16) -> Option<u16> {
+    blocks
+        .def(id)
+        .filter(|d| d.info.item_class.is_some())
+        .map(|_| id)
+}
+
+/// `Block.dropBlockAsItem(world, x, y, z, metadata, fortune)` of block
+/// `id` (`dropBlockAsItemWithChance` with chance 1): `quantityDropped`
+/// stacks of `getItemDropped` with `damageDropped`. Air drops nothing.
+pub fn drop_block_as_item(
+    w: &mut dyn BlockWorld,
+    id: u16,
+    x: i32,
+    y: i32,
+    z: i32,
+    metadata: u8,
+    fortune: i32,
+) {
+    if w.blocks().fast(id).is_air {
+        return;
+    }
+    let behavior = w.blocks().behavior(id).cloned();
+    if behavior
+        .as_ref()
+        .is_some_and(|b| b.drop_as_item(id, w, x, y, z, metadata, fortune))
+    {
+        return;
+    }
+    let count = behavior
+        .as_ref()
+        .map_or(1, |b| b.quantity_dropped(w, metadata, fortune));
+    for _ in 0..count {
+        // rand.nextFloat() <= chance, always true for chance 1.
+        let _ = w.rand().next_float();
+        let item = match &behavior {
+            Some(b) => b.item_dropped(id, w, metadata, fortune),
+            None => item_from_block(w.blocks(), id),
+        };
+        if let Some(item) = item {
+            let damage = behavior.as_ref().map_or(0, |b| b.damage_dropped(metadata));
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(item, 1, damage));
+        }
+    }
+}
+
+/// `Block.dropBlockAsItem(world, x, y, z, stack)`: a random spot in the
+/// middle 0.7 of the block, when `doTileDrops` is on.
+pub fn drop_stack(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, stack: crate::item::ItemStack) {
+    if !w.tile_drops() {
+        return;
+    }
+    let f = 0.7_f32;
+    let margin = f64::from(1.0 - f) * 0.5;
+    let dx = f64::from(w.rand().next_float() * f) + margin;
+    let dy = f64::from(w.rand().next_float() * f) + margin;
+    let dz = f64::from(w.rand().next_float() * f) + margin;
+    w.drop_item(
+        f64::from(x) + dx,
+        f64::from(y) + dy,
+        f64::from(z) + dz,
+        stack,
+    );
+}
+
+/// `setBlockToAir(x, y, z)`.
+fn set_block_to_air(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+    w.set_block_with_flags(x, y, z, 0, 0, 3);
+}
+
+/// A block class's server-side behaviour. Every method defaults to
+/// `Block`'s own implementation.
+pub trait BlockBehavior: Send + Sync + Debug {
+    /// Whether this implementation ports the Java hook `hook`.
+    fn ports(&self, hook: &str) -> bool;
+
+    /// `canPlaceBlockAt`.
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        default_can_place(w, x, y, z)
+    }
+
+    /// `onBlockPlaced(side, hitX, hitY, hitZ, metadata)`: the metadata to
+    /// place with.
+    fn on_block_placed(&self, side: i32, hit: (f32, f32, f32), metadata: i32) -> i32 {
+        let _ = (side, hit);
+        metadata
+    }
+
+    /// `onBlockPlaced` for classes that look at the world around the spot
+    /// (by default [`Self::on_block_placed`]).
+    #[allow(clippy::too_many_arguments)]
+    fn on_block_placed_in(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        hit: (f32, f32, f32),
+        metadata: i32,
+    ) -> i32 {
+        let _ = (w, x, y, z);
+        self.on_block_placed(side, hit, metadata)
+    }
+
+    /// `quantityDroppedWithBonus(fortune, rand)` (`quantityDropped`).
+    fn quantity_dropped(&self, w: &mut dyn BlockWorld, metadata: u8, fortune: i32) -> i32 {
+        let _ = (w, metadata, fortune);
+        1
+    }
+
+    /// `getItemDropped(metadata, rand, fortune)` of block `own`.
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        metadata: u8,
+        fortune: i32,
+    ) -> Option<u16> {
+        let _ = (metadata, fortune);
+        item_from_block(w.blocks(), own)
+    }
+
+    /// `dropBlockAsItemWithChance` for classes that replace it: whether this
+    /// did the dropping (otherwise the quantity / item / damage hooks do).
+    #[allow(clippy::too_many_arguments)]
+    fn drop_as_item(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        fortune: i32,
+    ) -> bool {
+        let _ = (own, w, x, y, z, metadata, fortune);
+        false
+    }
+
+    /// `damageDropped(metadata)`.
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        let _ = metadata;
+        0
+    }
+
+    /// `onBlockPlacedBy(placer)`, after the block was set.
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        let _ = (w, x, y, z, placer);
+    }
+
+    /// Why `onBlockAdded` cannot run here yet (`None` = it can).
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let _ = (w, x, y, z);
+        None
+    }
+
+    /// `onBlockActivated` (right click): whether it consumed the click.
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let _ = (w, x, y, z);
+        false
+    }
+
+    /// `onBlockHarvested(metadata, player)` before a player removes it.
+    fn on_block_harvested(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        creative: bool,
+    ) {
+        let _ = (w, x, y, z, metadata, creative);
+    }
+
+    /// Why this block's scheduled update cannot run here yet (`None` = it
+    /// can), checked before [`Self::update_tick`].
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let _ = (w, x, y, z);
+        None
+    }
+
+    /// Why this block's reaction to a neighbour change cannot run here yet
+    /// (`None` = it can), for reactions that depend on parts of the world
+    /// that are not ported (redstone power).
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let _ = (w, x, y, z);
+        None
+    }
+
+    /// `onBlockAdded`, after the block was set.
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let _ = (w, x, y, z);
+    }
+
+    /// `onNeighborBlockChange(neighbour block)`.
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        neighbor: u16,
+    ) {
+        let _ = (w, x, y, z, neighbor);
+    }
+
+    /// `updateTick` (scheduled update).
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let _ = (w, x, y, z);
+    }
+
+    /// `tickRate(world)`.
+    fn tick_rate(&self, w: &dyn BlockWorld) -> i32 {
+        let _ = w;
+        10
+    }
+
+    /// How far (cube radius) this block's reactions to a neighbour change
+    /// or scheduled update can reach; edits are checked that far for
+    /// behaviour that is not ported.
+    fn reach(&self) -> i32 {
+        0
+    }
+
+    /// `breakBlock(old block, old metadata)`, after the block was replaced.
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, metadata: u8) {
+        let _ = (w, x, y, z, metadata);
+    }
+}
+
+/// `BlockRotatedPillar.onBlockPlaced`: logs and hay face the clicked axis.
+fn pillar_metadata(side: i32, metadata: i32) -> i32 {
+    let axis = match side {
+        2 | 3 => 8,
+        4 | 5 => 4,
+        _ => 0,
+    };
+    (metadata & 3) | axis
+}
+
+/// Marks the leaves within `radius` as needing a decay check (`meta | 8`,
+/// flag 4: no client update): `BlockLog.breakBlock` (radius 4, only leaves
+/// without the flag) and `BlockLeaves.breakBlock` (radius 1, always).
+fn flag_leaves(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, radius: i32, only_unflagged: bool) {
+    let r = radius + 1;
+    if !w.chunks_exist(x - r, y - r, z - r, x + r, y + r, z + r) {
+        return;
+    }
+    for dx in -radius..=radius {
+        for dy in -radius..=radius {
+            for dz in -radius..=radius {
+                let (bx, by, bz) = (x + dx, y + dy, z + dz);
+                let leaves = w
+                    .blocks()
+                    .def(w.block(bx, by, bz))
+                    .is_some_and(|d| d.material.name == "leaves");
+                if leaves {
+                    let meta = i32::from(w.metadata(bx, by, bz));
+                    if !only_unflagged || meta & 8 == 0 {
+                        w.set_metadata_with_notify(bx, by, bz, meta | 8, 4);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `BlockOldLog` / `BlockNewLog`.
+#[derive(Debug)]
+struct Log;
+
+impl BlockBehavior for Log {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(hook, "onBlockPlaced" | "breakBlock")
+    }
+    fn on_block_placed(&self, side: i32, _hit: (f32, f32, f32), metadata: i32) -> i32 {
+        pillar_metadata(side, metadata)
+    }
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        flag_leaves(w, x, y, z, 4, true);
+    }
+}
+
+/// `BlockHay` (a `BlockRotatedPillar`).
+#[derive(Debug)]
+struct Pillar;
+
+impl BlockBehavior for Pillar {
+    fn ports(&self, hook: &str) -> bool {
+        hook == "onBlockPlaced"
+    }
+    fn on_block_placed(&self, side: i32, _hit: (f32, f32, f32), metadata: i32) -> i32 {
+        pillar_metadata(side, metadata)
+    }
+}
+
+/// `BlockQuartz`: the pillar variant (2) faces the clicked axis.
+#[derive(Debug)]
+struct Quartz;
+
+impl BlockBehavior for Quartz {
+    fn ports(&self, hook: &str) -> bool {
+        hook == "onBlockPlaced"
+    }
+    fn on_block_placed(&self, side: i32, _hit: (f32, f32, f32), metadata: i32) -> i32 {
+        if metadata != 2 {
+            return metadata;
+        }
+        match side {
+            2 | 3 => 4,
+            4 | 5 => 3,
+            _ => 2,
+        }
+    }
+}
+
+/// `BlockOldLeaf` / `BlockNewLeaf`: flagged leaves (bit 8, not placed by a
+/// player: bit 4) decay when no log is within four steps through leaves,
+/// dropping a sapling now and then (and an apple from oak and dark oak).
+#[derive(Debug)]
+struct Leaves {
+    /// `BlockNewLeaf` (acacia, dark oak).
+    new: bool,
+    /// `field_150128_a`: the distance grid, shared by every decay check of
+    /// this block (a check near unloaded chunks reads what the last one
+    /// left).
+    grid: std::sync::Mutex<Vec<i32>>,
+}
+
+impl Leaves {
+    fn new(new: bool) -> Self {
+        Self {
+            new,
+            grid: std::sync::Mutex::new(vec![0; 32 * 32 * 32]),
+        }
+    }
+
+    /// `func_150123_b`: one in this many leaves drops a sapling.
+    fn sapling_chance(&self, meta: u8) -> i32 {
+        if !self.new && meta & 3 == 3 { 40 } else { 20 }
+    }
+}
+
+impl BlockBehavior for Leaves {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "breakBlock"
+                | "updateTick"
+                | "quantityDropped"
+                | "getItemDropped"
+                | "dropBlockAsItemWithChance"
+                | "damageDropped"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        flag_leaves(w, x, y, z, 1, false);
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let meta = w.metadata(x, y, z);
+        if meta & 8 == 0 || meta & 4 != 0 {
+            return;
+        }
+        const R: i32 = 4;
+        const SIZE: i32 = 32;
+        const HALF: i32 = 16;
+        let idx = |dx: i32, dy: i32, dz: i32| {
+            ((dx + HALF) * SIZE * SIZE + (dy + HALF) * SIZE + dz + HALF) as usize
+        };
+        let mut grid = self
+            .grid
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if w.chunks_exist(
+            x - R - 1,
+            y - R - 1,
+            z - R - 1,
+            x + R + 1,
+            y + R + 1,
+            z + R + 1,
+        ) {
+            let log = w.blocks().id_from_name("log");
+            let log2 = w.blocks().id_from_name("log2");
+            for dx in -R..=R {
+                for dy in -R..=R {
+                    for dz in -R..=R {
+                        let id = w.block(x + dx, y + dy, z + dz);
+                        grid[idx(dx, dy, dz)] = if Some(id) == log || Some(id) == log2 {
+                            0
+                        } else if w
+                            .blocks()
+                            .def(id)
+                            .is_some_and(|d| d.material.name == "leaves")
+                        {
+                            -2
+                        } else {
+                            -1
+                        };
+                    }
+                }
+            }
+            for step in 1..=4 {
+                for dx in -R..=R {
+                    for dy in -R..=R {
+                        for dz in -R..=R {
+                            if grid[idx(dx, dy, dz)] != step - 1 {
+                                continue;
+                            }
+                            for (ax, ay, az) in [
+                                (-1, 0, 0),
+                                (1, 0, 0),
+                                (0, -1, 0),
+                                (0, 1, 0),
+                                (0, 0, -1),
+                                (0, 0, 1),
+                            ] {
+                                let i = idx(dx + ax, dy + ay, dz + az);
+                                if grid[i] == -2 {
+                                    grid[i] = step;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let centre = grid[idx(0, 0, 0)];
+        drop(grid);
+        if centre >= 0 {
+            w.set_metadata_with_notify(x, y, z, i32::from(meta & !8), 4);
+        } else {
+            // removeLeaves.
+            let (id, meta) = (w.block(x, y, z), w.metadata(x, y, z));
+            drop_block_as_item(w, id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn drop_as_item(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        meta: u8,
+        fortune: i32,
+    ) -> bool {
+        let mut chance = self.sapling_chance(meta);
+        if fortune > 0 {
+            chance = (chance - (2 << fortune)).max(10);
+        }
+        if w.rand().next_int_bounded(chance) == 0
+            && let Some(sapling) = self.item_dropped(own, w, meta, fortune)
+        {
+            let damage = self.damage_dropped(meta);
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(sapling, 1, damage));
+        }
+        let mut apple = 200;
+        if fortune > 0 {
+            apple = (apple - (10 << fortune)).max(40);
+        }
+        // func_150124_c: oak (old 0) and dark oak (new 1) leaves.
+        let apple_kind = if self.new { 1 } else { 0 };
+        if meta & 3 == apple_kind && w.rand().next_int_bounded(apple) == 0 {
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(260, 1, 0));
+        }
+        true
+    }
+
+    fn quantity_dropped(&self, w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        i32::from(w.rand().next_int_bounded(20) == 0)
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        w.blocks().id_from_name("sapling")
+    }
+
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        i32::from(metadata & 3) + if self.new { 4 } else { 0 }
+    }
+}
+
+/// `BlockStairs`: upside-down from the click, facing from the placer, and
+/// the other hooks delegated to the model block, which (for every vanilla
+/// stairs) keeps `Block`'s defaults.
+#[derive(Debug)]
+struct Stairs {
+    /// The model block implements none of the delegated hooks.
+    model_plain: bool,
+}
+
+/// Hooks `BlockStairs` forwards to its model block.
+const STAIRS_DELEGATED: &[&str] = &[
+    "onBlockAdded",
+    "breakBlock",
+    "canPlaceBlockAt",
+    "onBlockActivated",
+    "onBlockDestroyedByPlayer",
+    "onBlockClicked",
+    "onEntityWalking",
+    "updateTick",
+    "tickRate",
+    "getExplosionResistance",
+];
+
+impl BlockBehavior for Stairs {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onBlockPlaced"
+                | "onBlockPlacedBy"
+                | "addCollisionBoxesToList"
+                | "setBlockBoundsBasedOnState"
+                | "collisionRayTrace"
+        ) || (self.model_plain && STAIRS_DELEGATED.contains(&hook))
+    }
+    fn on_block_placed(&self, side: i32, hit: (f32, f32, f32), metadata: i32) -> i32 {
+        if side != 0 && (side == 1 || f64::from(hit.1) <= 0.5) {
+            metadata
+        } else {
+            metadata | 4
+        }
+    }
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        let facing = mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 3;
+        let top = i32::from(w.metadata(x, y, z)) & 4;
+        let meta = match facing {
+            0 => 2,
+            1 => 1,
+            2 => 3,
+            _ => 0,
+        };
+        w.set_metadata_with_notify(x, y, z, meta | top, 2);
+    }
+}
+
+/// `BlockStoneSlab` / `BlockWoodSlab`: a single slab goes to the top half
+/// when clicked from below or on the upper half of a side.
+#[derive(Debug)]
+struct Slab {
+    full: bool,
+}
+
+impl BlockBehavior for Slab {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onBlockPlaced" | "addCollisionBoxesToList" | "setBlockBoundsBasedOnState"
+        )
+    }
+    fn on_block_placed(&self, side: i32, hit: (f32, f32, f32), metadata: i32) -> i32 {
+        if self.full || (side != 0 && (side == 1 || f64::from(hit.1) <= 0.5)) {
+            metadata
+        } else {
+            metadata | 8
+        }
+    }
+}
+
+/// `BlockPumpkin` (pumpkin and jack-o'-lantern).
+#[derive(Debug)]
+struct Pumpkin;
+
+impl BlockBehavior for Pumpkin {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(hook, "onBlockAdded" | "canPlaceBlockAt" | "onBlockPlacedBy")
+    }
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        default_can_place(w, x, y, z) && has_solid_top_surface(w, x, y - 1, z)
+    }
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        let facing = mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 2.5) & 3;
+        w.set_metadata_with_notify(x, y, z, facing, 2);
+    }
+    /// A snow or iron golem would form: golems are not ported.
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let id = |name: &str| w.blocks().id_from_name(name);
+        let is = |bx, by, bz, name: &str| Some(w.block(bx, by, bz)) == id(name);
+        if is(x, y - 1, z, "snow") && is(x, y - 2, z, "snow") {
+            return Some("snow golem");
+        }
+        if is(x, y - 1, z, "iron_block") && is(x, y - 2, z, "iron_block") {
+            let arms_x = is(x - 1, y - 1, z, "iron_block") && is(x + 1, y - 1, z, "iron_block");
+            let arms_z = is(x, y - 1, z - 1, "iron_block") && is(x, y - 1, z + 1, "iron_block");
+            if arms_x || arms_z {
+                return Some("iron golem");
+            }
+        }
+        None
+    }
+}
+
+/// `BlockFence`: right-clicking ties leashed mobs, and there are no mobs
+/// yet (`ItemLead.func_150909_a` finds none and returns `false`).
+#[derive(Debug)]
+struct Fence;
+
+impl BlockBehavior for Fence {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onBlockActivated" | "addCollisionBoxesToList" | "setBlockBoundsBasedOnState"
+        )
+    }
+}
+
+/// `BlockPane` / `BlockStainedGlassPane`: connections only change the
+/// collision boxes.
+#[derive(Debug)]
+struct Pane;
+
+impl BlockBehavior for Pane {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "addCollisionBoxesToList" | "setBlockBoundsBasedOnState"
+        )
+    }
+}
+
+/// The vanilla behaviour of the block `id` of Java class `class`.
+/// `BlockTorch` (the plain torch): stands on a solid top, a fence, glass or
+/// a wall, or hangs on the side of a normal cube; drops when that support
+/// goes.
+#[derive(Debug)]
+struct Torch {
+    id: u16,
+}
+
+impl Torch {
+    /// `canPlaceTorchOn`.
+    fn can_place_on(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if has_solid_top_surface(w, x, y, z) {
+            return true;
+        }
+        let id = Some(w.block(x, y, z));
+        ["fence", "nether_brick_fence", "glass", "cobblestone_wall"]
+            .iter()
+            .any(|n| w.blocks().id_from_name(n) == id)
+    }
+
+    /// `dropTorchIfCantStay`: false (and the torch dropped) without support.
+    fn drop_if_cant_stay(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.can_place_block_at(w, x, y, z) {
+            return true;
+        }
+        if w.block(x, y, z) == self.id {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+        false
+    }
+}
+
+impl BlockBehavior for Torch {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "canPlaceBlockAt"
+                | "onBlockPlaced"
+                | "getCollisionBoundingBoxFromPool"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        normal_cube_default(w, x - 1, y, z, true)
+            || normal_cube_default(w, x + 1, y, z, true)
+            || normal_cube_default(w, x, y, z - 1, true)
+            || normal_cube_default(w, x, y, z + 1, true)
+            || Self::can_place_on(w, x, y - 1, z)
+    }
+
+    fn on_block_placed_in(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        _hit: (f32, f32, f32),
+        metadata: i32,
+    ) -> i32 {
+        let mut meta = metadata;
+        if side == 1 && Self::can_place_on(w, x, y - 1, z) {
+            meta = 5;
+        }
+        if side == 2 && normal_cube_default(w, x, y, z + 1, true) {
+            meta = 4;
+        }
+        if side == 3 && normal_cube_default(w, x, y, z - 1, true) {
+            meta = 3;
+        }
+        if side == 4 && normal_cube_default(w, x + 1, y, z, true) {
+            meta = 2;
+        }
+        if side == 5 && normal_cube_default(w, x - 1, y, z, true) {
+            meta = 1;
+        }
+        meta
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.metadata(x, y, z) == 0 {
+            self.on_block_added(w, x, y, z);
+        }
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.metadata(x, y, z) == 0 {
+            let meta = if normal_cube_default(w, x - 1, y, z, true) {
+                1
+            } else if normal_cube_default(w, x + 1, y, z, true) {
+                2
+            } else if normal_cube_default(w, x, y, z - 1, true) {
+                3
+            } else if normal_cube_default(w, x, y, z + 1, true) {
+                4
+            } else if Self::can_place_on(w, x, y - 1, z) {
+                5
+            } else {
+                0
+            };
+            if meta != 0 {
+                w.set_metadata_with_notify(x, y, z, meta, 2);
+            }
+        }
+        self.drop_if_cant_stay(w, x, y, z);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        // func_150108_b.
+        if !self.drop_if_cant_stay(w, x, y, z) {
+            return;
+        }
+        let meta = w.metadata(x, y, z);
+        let lost = (meta == 1 && !normal_cube_default(w, x - 1, y, z, true))
+            || (meta == 2 && !normal_cube_default(w, x + 1, y, z, true))
+            || (meta == 3 && !normal_cube_default(w, x, y, z - 1, true))
+            || (meta == 4 && !normal_cube_default(w, x, y, z + 1, true))
+            || (meta == 5 && !Self::can_place_on(w, x, y - 1, z));
+        if lost {
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+}
+
+/// `BlockLadder`: hangs on the side of a normal cube.
+#[derive(Debug)]
+struct Ladder {
+    id: u16,
+}
+
+impl BlockBehavior for Ladder {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "quantityDropped"
+                | "canPlaceBlockAt"
+                | "onBlockPlaced"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        is_normal_cube(w, x - 1, y, z)
+            || is_normal_cube(w, x + 1, y, z)
+            || is_normal_cube(w, x, y, z - 1)
+            || is_normal_cube(w, x, y, z + 1)
+    }
+
+    fn on_block_placed_in(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        _hit: (f32, f32, f32),
+        metadata: i32,
+    ) -> i32 {
+        let mut meta = metadata;
+        if (metadata == 0 || side == 2) && is_normal_cube(w, x, y, z + 1) {
+            meta = 2;
+        }
+        if (meta == 0 || side == 3) && is_normal_cube(w, x, y, z - 1) {
+            meta = 3;
+        }
+        if (meta == 0 || side == 4) && is_normal_cube(w, x + 1, y, z) {
+            meta = 4;
+        }
+        if (meta == 0 || side == 5) && is_normal_cube(w, x - 1, y, z) {
+            meta = 5;
+        }
+        meta
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        let meta = w.metadata(x, y, z);
+        let held = (meta == 2 && is_normal_cube(w, x, y, z + 1))
+            || (meta == 3 && is_normal_cube(w, x, y, z - 1))
+            || (meta == 4 && is_normal_cube(w, x + 1, y, z))
+            || (meta == 5 && is_normal_cube(w, x - 1, y, z));
+        if !held {
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        1
+    }
+}
+
+/// `BlockDoor`: two halves (bit 8 marks the upper one; the lower one holds
+/// the facing (0..3) and open (4) bits, the upper one the hinge bit 1).
+///
+/// A door also opens and closes with redstone power
+/// (`isBlockIndirectlyGettingPowered`). Redstone is not ported, so a door
+/// with a power source within three blocks refuses to react
+/// ([`BlockBehavior::refuse_reaction`]); without one it is unpowered.
+#[derive(Debug)]
+struct Door {
+    id: u16,
+    iron: bool,
+    item: Option<u16>,
+}
+
+impl Door {
+    /// `func_150014_a(world, x, y, z, open)`: opens or closes (the lower
+    /// half stores it) with the door sound for everyone.
+    fn set_open(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, open: bool) {
+        let full = full_door_metadata(w, x, y, z);
+        if (full & 4 != 0) == open {
+            return;
+        }
+        let meta = (full & 7) ^ 4;
+        if full & 8 == 0 {
+            w.set_metadata_with_notify(x, y, z, meta, 2);
+        } else {
+            w.set_metadata_with_notify(x, y - 1, z, meta, 2);
+        }
+        w.play_aux_sfx(false, 1003, x, y, z, 0);
+    }
+}
+
+/// `BlockDoor.getFullMetadata`: the lower half's bits, 8 for the upper
+/// half, 16 for the hinge.
+fn full_door_metadata(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> i32 {
+    let meta = i32::from(w.metadata(x, y, z));
+    let upper = meta & 8 != 0;
+    let (lower, top) = if upper {
+        (i32::from(w.metadata(x, y - 1, z)), meta)
+    } else {
+        (meta, i32::from(w.metadata(x, y + 1, z)))
+    };
+    (lower & 7) | if upper { 8 } else { 0 } | if top & 1 != 0 { 16 } else { 0 }
+}
+
+impl BlockBehavior for Door {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "getItemDropped"
+                | "canPlaceBlockAt"
+                | "onBlockActivated"
+                | "onBlockClicked"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+                | "onBlockHarvested"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        2
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let lower = if w.metadata(x, y, z) & 8 != 0 {
+            y - 1
+        } else {
+            y
+        };
+        for dx in -3..=3 {
+            for dy in -3..=4 {
+                for dz in -3..=3 {
+                    let id = w.block(x + dx, lower + dy, z + dz);
+                    if w.blocks().def(id).is_some_and(|d| d.info.can_provide_power) {
+                        return Some("redstone power near a door");
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        y < 255
+            && has_solid_top_surface(w, x, y - 1, z)
+            && default_can_place(w, x, y, z)
+            && default_can_place(w, x, y + 1, z)
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.iron {
+            return true;
+        }
+        let full = full_door_metadata(w, x, y, z);
+        let meta = (full & 7) ^ 4;
+        if full & 8 == 0 {
+            w.set_metadata_with_notify(x, y, z, meta, 2);
+        } else {
+            w.set_metadata_with_notify(x, y - 1, z, meta, 2);
+        }
+        w.play_aux_sfx(true, 1003, x, y, z, 0);
+        true
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        neighbor: u16,
+    ) {
+        let meta = w.metadata(x, y, z);
+        if meta & 8 == 0 {
+            let mut broken = false;
+            if w.block(x, y + 1, z) != self.id {
+                set_block_to_air(w, x, y, z);
+                broken = true;
+            }
+            if !has_solid_top_surface(w, x, y - 1, z) {
+                set_block_to_air(w, x, y, z);
+                broken = true;
+                if w.block(x, y + 1, z) == self.id {
+                    set_block_to_air(w, x, y + 1, z);
+                }
+            }
+            if broken {
+                drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            } else {
+                // isBlockIndirectlyGettingPowered at either half: no power
+                // source is near (refuse_reaction), so it is false.
+                let powered = false;
+                let neighbor_powers = w
+                    .blocks()
+                    .def(neighbor)
+                    .is_some_and(|d| d.info.can_provide_power);
+                if (powered || neighbor_powers) && neighbor != self.id {
+                    self.set_open(w, x, y, z, powered);
+                }
+            }
+        } else {
+            if w.block(x, y - 1, z) != self.id {
+                set_block_to_air(w, x, y, z);
+            }
+            if neighbor != self.id {
+                self.on_neighbor_block_change(w, x, y - 1, z, neighbor);
+            }
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        if metadata & 8 != 0 { None } else { self.item }
+    }
+
+    fn on_block_harvested(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        creative: bool,
+    ) {
+        if creative && metadata & 8 != 0 && w.block(x, y - 1, z) == self.id {
+            set_block_to_air(w, x, y - 1, z);
+        }
+    }
+}
+
+/// `BlockFalling.canFallBelow`: air, fire, water or lava.
+pub fn can_fall_below(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    let id = w.block(x, y, z);
+    if w.blocks().id_from_name("fire") == Some(id) {
+        return true;
+    }
+    w.blocks()
+        .def(id)
+        .is_none_or(|d| matches!(d.material.name, "air" | "water" | "lava"))
+}
+
+/// `BlockFalling` (`BlockSand`, `BlockGravel`): falls as an entity when
+/// nothing holds it.
+#[derive(Debug)]
+struct Falling {
+    id: u16,
+    /// `BlockSand.damageDropped`: the variant.
+    sand: bool,
+    /// `BlockGravel.getItemDropped`: sometimes flint.
+    gravel: bool,
+}
+
+impl Falling {
+    /// Where the block comes to rest: the lowest spot it can fall into.
+    fn landing(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> i32 {
+        let mut y = y;
+        while can_fall_below(w, x, y - 1, z) && y > 0 {
+            y -= 1;
+        }
+        y
+    }
+}
+
+impl BlockBehavior for Falling {
+    fn ports(&self, hook: &str) -> bool {
+        match hook {
+            "updateTick" | "onNeighborBlockChange" | "onBlockAdded" | "tickRate" => true,
+            "damageDropped" => self.sand,
+            "getItemDropped" => self.gravel,
+            _ => false,
+        }
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        2
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        w.schedule_update(x, y, z, self.id, 2);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        w.schedule_update(x, y, z, self.id, 2);
+    }
+
+    /// The fall removes the block and places it lower down: both edits must
+    /// be ported.
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if !(can_fall_below(w, x, y - 1, z) && y >= 0) {
+            return None;
+        }
+        if let Some(what) = w.check_edit(x, y, z, 0) {
+            return Some(what);
+        }
+        let land = Self::landing(w, x, y - 1, z);
+        if land > 0 {
+            return w.check_edit(x, land, z, self.id);
+        }
+        None
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // func_149830_m (fallInstantly is only set by world generation).
+        if !(can_fall_below(w, x, y - 1, z) && y >= 0) {
+            return;
+        }
+        if w.chunks_exist(x - 32, y - 32, z - 32, x + 32, y + 32, z + 32) {
+            let meta = i32::from(w.metadata(x, y, z));
+            w.spawn_falling_block(
+                f64::from(x as f32 + 0.5),
+                f64::from(y as f32 + 0.5),
+                f64::from(z as f32 + 0.5),
+                self.id,
+                meta,
+            );
+        } else {
+            set_block_to_air(w, x, y, z);
+            let land = Self::landing(w, x, y, z);
+            if land > 0 {
+                w.set_block_with_flags(x, land, z, self.id, 0, 3);
+            }
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        fortune: i32,
+    ) -> Option<u16> {
+        if self.gravel {
+            let fortune = fortune.min(3);
+            if w.rand().next_int_bounded(10 - fortune * 3) == 0 {
+                return Some(318);
+            }
+        }
+        item_from_block(w.blocks(), own)
+    }
+
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        if self.sand { i32::from(metadata) } else { 0 }
+    }
+}
+
+/// What a `BlockBush` subclass grows on and drops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlantKind {
+    /// `BlockFlower`: drops itself with its variant.
+    Flower,
+    /// `BlockSapling`: drops itself with its type (`meta & 7`, at most 5).
+    Sapling,
+    /// `BlockTallGrass`: sometimes seeds.
+    TallGrass,
+    /// `BlockDeadBush`: on sand, clay or dirt; drops nothing.
+    DeadBush,
+    /// `BlockMushroom`: on mycelium, podzol, or a full block in the dark.
+    Mushroom,
+    /// `BlockCrops` and its carrot and potato: on farmland, growing in the
+    /// light; drop seeds (or the crop when grown).
+    Crop {
+        /// `getSeed()`.
+        seed: u16,
+        /// `getCrop()`.
+        crop: u16,
+        /// `BlockPotato`: sometimes a poisonous potato too.
+        potato: bool,
+    },
+}
+
+/// `BlockBush` and the plants built on it: they need the right ground
+/// below and drop (removed with flag 2, so without telling the
+/// neighbours) when it goes.
+#[derive(Debug)]
+struct Plant {
+    id: u16,
+    kind: PlantKind,
+}
+
+impl Plant {
+    fn named(w: &dyn BlockWorld, id: u16, name: &str) -> bool {
+        w.blocks().id_from_name(name) == Some(id)
+    }
+
+    /// `canPlaceBlockOn(ground)`.
+    fn can_place_on(&self, w: &dyn BlockWorld, ground: u16) -> bool {
+        match self.kind {
+            PlantKind::DeadBush => ["sand", "hardened_clay", "stained_hardened_clay", "dirt"]
+                .iter()
+                .any(|n| Self::named(w, ground, n)),
+            PlantKind::Mushroom => w.blocks().def(ground).is_some_and(|d| d.info.full_block),
+            PlantKind::Crop { .. } => Self::named(w, ground, "farmland"),
+            _ => ["grass", "dirt", "farmland"]
+                .iter()
+                .any(|n| Self::named(w, ground, n)),
+        }
+    }
+
+    /// `canBlockStay`.
+    fn can_stay(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let ground = w.block(x, y - 1, z);
+        if self.kind == PlantKind::Mushroom {
+            if !(0..256).contains(&y) {
+                return false;
+            }
+            return Self::named(w, ground, "mycelium")
+                || (Self::named(w, ground, "dirt") && w.metadata(x, y - 1, z) == 2)
+                || (w.full_block_light(x, y, z) < 13 && self.can_place_on(w, ground));
+        }
+        self.can_place_on(w, ground)
+    }
+
+    /// `checkAndDropBlock`.
+    fn check_and_drop(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if !self.can_stay(w, x, y, z) {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            w.set_block_with_flags(x, y, z, 0, 0, 2);
+        }
+    }
+
+    /// `BlockCrops.func_149864_n`: the growth rate from the farmland
+    /// around (wet counts more) and how the crops are planted.
+    fn crop_growth_rate(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> f32 {
+        let me = |x: i32, z: i32| w.block(x, y, z) == self.id;
+        let farmland = w.blocks().id_from_name("farmland");
+        let mut rate = 1.0_f32;
+        let rows = me(x - 1, z) || me(x + 1, z);
+        let cols = me(x, z - 1) || me(x, z + 1);
+        let diagonal = me(x - 1, z - 1) || me(x + 1, z - 1) || me(x + 1, z + 1) || me(x - 1, z + 1);
+        for bx in x - 1..=x + 1 {
+            for bz in z - 1..=z + 1 {
+                let mut v = 0.0_f32;
+                if Some(w.block(bx, y - 1, bz)) == farmland {
+                    v = 1.0;
+                    if w.metadata(bx, y - 1, bz) > 0 {
+                        v = 3.0;
+                    }
+                }
+                if bx != x || bz != z {
+                    v /= 4.0;
+                }
+                rate += v;
+            }
+        }
+        if diagonal || (rows && cols) {
+            rate /= 2.0;
+        }
+        rate
+    }
+
+    /// `BlockMushroom.updateTick`: now and then a mushroom spreads to a
+    /// dark spot nearby, unless five already grow around it.
+    fn spread(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.rand().next_int_bounded(25) != 0 {
+            return;
+        }
+        let mut left = 5;
+        for bx in x - 4..=x + 4 {
+            for bz in z - 4..=z + 4 {
+                for by in y - 1..=y + 1 {
+                    if w.block(bx, by, bz) == self.id {
+                        left -= 1;
+                        if left <= 0 {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let (mut x, mut y, mut z) = (x, y, z);
+        let step = |w: &mut dyn BlockWorld, x: i32, y: i32, z: i32| {
+            let nx = x + w.rand().next_int_bounded(3) - 1;
+            let a = w.rand().next_int_bounded(2);
+            let ny = y + a - w.rand().next_int_bounded(2);
+            let nz = z + w.rand().next_int_bounded(3) - 1;
+            (nx, ny, nz)
+        };
+        let (mut nx, mut ny, mut nz) = step(w, x, y, z);
+        for _ in 0..4 {
+            if w.blocks().fast(w.block(nx, ny, nz)).is_air && self.can_stay(w, nx, ny, nz) {
+                (x, y, z) = (nx, ny, nz);
+            }
+            (nx, ny, nz) = step(w, x, y, z);
+        }
+        if w.blocks().fast(w.block(nx, ny, nz)).is_air && self.can_stay(w, nx, ny, nz) {
+            w.set_block_with_flags(nx, ny, nz, self.id, 0, 2);
+        }
+    }
+}
+
+impl BlockBehavior for Plant {
+    fn ports(&self, hook: &str) -> bool {
+        if matches!(self.kind, PlantKind::Crop { .. }) {
+            return matches!(
+                hook,
+                "updateTick"
+                    | "onNeighborBlockChange"
+                    | "quantityDropped"
+                    | "getItemDropped"
+                    | "dropBlockAsItemWithChance"
+                    | "canPlaceBlockAt"
+                    | "canBlockStay"
+                    | "getCollisionBoundingBoxFromPool"
+                    | "getItem"
+            );
+        }
+        match hook {
+            "onNeighborBlockChange"
+            | "canPlaceBlockAt"
+            | "canBlockStay"
+            | "getCollisionBoundingBoxFromPool" => true,
+            // A sapling's update grows trees (world generation).
+            "updateTick" => self.kind != PlantKind::Sapling,
+            "damageDropped" => matches!(self.kind, PlantKind::Flower | PlantKind::Sapling),
+            "getItemDropped" => matches!(self.kind, PlantKind::TallGrass | PlantKind::DeadBush),
+            "quantityDroppedWithBonus" => self.kind == PlantKind::TallGrass,
+            _ => false,
+        }
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let base = default_can_place(w, x, y, z) && self.can_place_on(w, w.block(x, y - 1, z));
+        if self.kind == PlantKind::Mushroom {
+            base && self.can_stay(w, x, y, z)
+        } else {
+            base
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        self.check_and_drop(w, x, y, z);
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if self.kind == PlantKind::Mushroom {
+            self.spread(w, x, y, z);
+            return;
+        }
+        self.check_and_drop(w, x, y, z);
+        if matches!(self.kind, PlantKind::Crop { .. }) && w.block_light(x, y + 1, z) >= 9 {
+            // Runs on even if the crop just dropped (vanilla does too).
+            let meta = i32::from(w.metadata(x, y, z));
+            if meta < 7 {
+                let rate = self.crop_growth_rate(w, x, y, z);
+                if w.rand().next_int_bounded((25.0 / rate) as i32 + 1) == 0 {
+                    w.set_metadata_with_notify(x, y, z, meta + 1, 2);
+                }
+            }
+        }
+    }
+
+    fn drop_as_item(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        meta: u8,
+        fortune: i32,
+    ) -> bool {
+        let PlantKind::Crop { seed, potato, .. } = self.kind else {
+            return false;
+        };
+        // Block.dropBlockAsItemWithChance(meta, chance, 0): one item.
+        let _ = w.rand().next_float();
+        if let Some(item) = self.item_dropped(own, w, meta, 0) {
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(item, 1, 0));
+        }
+        if meta >= 7 {
+            for _ in 0..3 + fortune {
+                if w.rand().next_int_bounded(15) <= i32::from(meta) {
+                    drop_stack(w, x, y, z, crate::item::ItemStack::new(seed, 1, 0));
+                }
+            }
+        }
+        if potato && meta >= 7 && w.rand().next_int_bounded(50) == 0 {
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(394, 1, 0));
+        }
+        true
+    }
+
+    fn quantity_dropped(&self, w: &mut dyn BlockWorld, _metadata: u8, fortune: i32) -> i32 {
+        if self.kind == PlantKind::TallGrass {
+            1 + w.rand().next_int_bounded(fortune * 2 + 1)
+        } else {
+            1
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        match self.kind {
+            PlantKind::Crop { seed, crop, .. } => Some(if _metadata == 7 { crop } else { seed }),
+            PlantKind::TallGrass => (w.rand().next_int_bounded(8) == 0).then_some(295),
+            PlantKind::DeadBush => None,
+            _ => item_from_block(w.blocks(), own),
+        }
+    }
+
+    fn damage_dropped(&self, metadata: u8) -> i32 {
+        match self.kind {
+            PlantKind::Flower => i32::from(metadata),
+            PlantKind::Sapling => i32::from(metadata & 7).clamp(0, 5),
+            _ => 0,
+        }
+    }
+}
+
+/// `BlockGrass` / `BlockMycelium`: dies to dirt under an opaque block in
+/// the dark, and spreads onto plain dirt nearby in the light.
+#[derive(Debug)]
+struct Turf {
+    id: u16,
+}
+
+impl BlockBehavior for Turf {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(hook, "updateTick" | "getItemDropped")
+    }
+
+    fn reach(&self) -> i32 {
+        // Spreads up to one block sideways, three down and one up; the
+        // changed blocks tell their neighbours.
+        4
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let dirt = w.blocks().id_from_name("dirt").unwrap_or(3);
+        let opacity = |w: &dyn BlockWorld, x: i32, y: i32, z: i32| {
+            i32::from(w.blocks().fast(w.block(x, y, z)).light_opacity)
+        };
+        if w.block_light(x, y + 1, z) < 4 && opacity(w, x, y + 1, z) > 2 {
+            w.set_block_with_flags(x, y, z, dirt, 0, 3);
+        } else if w.block_light(x, y + 1, z) >= 9 {
+            for _ in 0..4 {
+                let tx = x + w.rand().next_int_bounded(3) - 1;
+                let ty = y + w.rand().next_int_bounded(5) - 3;
+                let tz = z + w.rand().next_int_bounded(3) - 1;
+                if w.block(tx, ty, tz) == dirt
+                    && w.metadata(tx, ty, tz) == 0
+                    && w.block_light(tx, ty + 1, tz) >= 4
+                    && opacity(w, tx, ty + 1, tz) <= 2
+                {
+                    w.set_block_with_flags(tx, ty, tz, self.id, 0, 3);
+                }
+            }
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        // Blocks.dirt.getItemDropped: dirt.
+        w.blocks().id_from_name("dirt")
+    }
+}
+
+/// `BlockIce`: melts into water by bright block light.
+#[derive(Debug)]
+struct Ice;
+
+impl BlockBehavior for Ice {
+    fn ports(&self, hook: &str) -> bool {
+        // harvestBlock (water left by a survival break) comes with survival.
+        matches!(hook, "updateTick" | "quantityDropped" | "getMobilityFlag")
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let opacity = i32::from(w.blocks().fast(w.block(x, y, z)).light_opacity);
+        if w.saved_block_light(x, y, z) > 11 - opacity {
+            if w.is_hell_world() {
+                w.set_block_with_flags(x, y, z, 0, 0, 3);
+                return;
+            }
+            let (id, meta) = (w.block(x, y, z), w.metadata(x, y, z));
+            drop_block_as_item(w, id, x, y, z, meta, 0);
+            let water = w.blocks().id_from_name("water").unwrap_or(9);
+            w.set_block_with_flags(x, y, z, water, 0, 3);
+        }
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        0
+    }
+}
+
+/// `BlockSnowBlock` and `BlockSnow` (layers): melt in bright block light
+/// into snowballs (a block) or nothing (a layer); a layer also needs
+/// something to lie on.
+#[derive(Debug)]
+struct Snow {
+    id: u16,
+    layer: bool,
+}
+
+impl Snow {
+    /// `BlockSnow.canPlaceBlockAt`: not on ice; on leaves, a full layer, or
+    /// an opaque cube that blocks movement.
+    fn layer_can_stay(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let below = w.block(x, y - 1, z);
+        let named = |n: &str| w.blocks().id_from_name(n) == Some(below);
+        if named("ice") || named("packed_ice") {
+            return false;
+        }
+        let Some(def) = w.blocks().def(below) else {
+            return false;
+        };
+        def.material.name == "leaves"
+            || (below == self.id && w.metadata(x, y - 1, z) & 7 == 7)
+            || (def.info.opaque_cube && def.material.blocks_movement)
+    }
+
+    fn melt(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let meta = w.metadata(x, y, z);
+        drop_block_as_item(w, self.id, x, y, z, meta, 0);
+        set_block_to_air(w, x, y, z);
+    }
+}
+
+impl BlockBehavior for Snow {
+    fn ports(&self, hook: &str) -> bool {
+        match hook {
+            "updateTick" | "quantityDropped" | "getItemDropped" => true,
+            "onNeighborBlockChange"
+            | "canPlaceBlockAt"
+            | "getCollisionBoundingBoxFromPool"
+            | "setBlockBoundsBasedOnState" => self.layer,
+            _ => false,
+        }
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.layer {
+            self.layer_can_stay(w, x, y, z)
+        } else {
+            default_can_place(w, x, y, z)
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        // func_150155_m.
+        if self.layer && !self.layer_can_stay(w, x, y, z) {
+            self.melt(w, x, y, z);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.saved_block_light(x, y, z) > 11 {
+            self.melt(w, x, y, z);
+        }
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        if self.layer { 0 } else { 4 }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        // Items.snowball.
+        Some(332)
+    }
+}
+
+/// `BlockFarmland`: kept wet (7) by water within four blocks, drying out
+/// step by step and back to dirt when dry with nothing planted; turns to
+/// dirt under a solid block.
+#[derive(Debug)]
+struct Farmland;
+
+impl Farmland {
+    /// `func_149821_m`: water within 4 blocks sideways, level or one up.
+    fn water_near(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        for bx in x - 4..=x + 4 {
+            for by in y..=y + 1 {
+                for bz in z - 4..=z + 4 {
+                    if w.blocks()
+                        .def(w.block(bx, by, bz))
+                        .is_some_and(|d| d.material.name == "water")
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// `func_149822_e`: a crop or stem on top.
+    fn planted(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let id = Some(w.block(x, y + 1, z));
+        ["wheat", "melon_stem", "pumpkin_stem", "potatoes", "carrots"]
+            .iter()
+            .any(|n| w.blocks().id_from_name(n) == id)
+    }
+}
+
+impl BlockBehavior for Farmland {
+    fn ports(&self, hook: &str) -> bool {
+        // onFallenUpon (trampling) needs living entities falling.
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "getItemDropped"
+                | "getCollisionBoundingBoxFromPool"
+                | "getItem"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        2
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // isRainingAt: no weather, never.
+        if Self::water_near(w, x, y, z) {
+            w.set_metadata_with_notify(x, y, z, 7, 2);
+            return;
+        }
+        let meta = i32::from(w.metadata(x, y, z));
+        if meta > 0 {
+            w.set_metadata_with_notify(x, y, z, meta - 1, 2);
+        } else if !Self::planted(w, x, y, z) {
+            let dirt = w.blocks().id_from_name("dirt").unwrap_or(3);
+            w.set_block_with_flags(x, y, z, dirt, 0, 3);
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if w.blocks().fast(w.block(x, y + 1, z)).is_solid {
+            let dirt = w.blocks().id_from_name("dirt").unwrap_or(3);
+            w.set_block_with_flags(x, y, z, dirt, 0, 3);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        w.blocks().id_from_name("dirt")
+    }
+}
+
+/// `World.breakBlock(x, y, z, true)`: the break effect, the drops, then air.
+fn break_block_with_drops(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+    let id = w.block(x, y, z);
+    if w.blocks().fast(id).is_air {
+        return;
+    }
+    let meta = w.metadata(x, y, z);
+    w.play_aux_sfx(
+        false,
+        2001,
+        x,
+        y,
+        z,
+        i32::from(id) + (i32::from(meta) << 12),
+    );
+    drop_block_as_item(w, id, x, y, z, meta, 0);
+    w.set_block_with_flags(x, y, z, 0, 0, 3);
+}
+
+/// The column of `id` above `y` (a cactus or sugar cane breaking takes
+/// the ones on top with it): each removal must be ported.
+fn refuse_column(w: &dyn BlockWorld, id: u16, x: i32, y: i32, z: i32) -> Option<&'static str> {
+    let mut cy = y;
+    while w.block(x, cy, z) == id {
+        if let Some(what) = w.check_edit(x, cy, z, 0) {
+            return Some(what);
+        }
+        cy += 1;
+    }
+    None
+}
+
+/// `BlockCactus` and `BlockReed` (sugar cane): stacks up to three high,
+/// growing one step per random tick (16 steps per block).
+#[derive(Debug)]
+struct Stalk {
+    id: u16,
+    cactus: bool,
+}
+
+impl Stalk {
+    fn can_stay(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.cactus {
+            // BlockCactus.canBlockStay: nothing solid beside it, on cactus or
+            // sand.
+            let solid = |x: i32, z: i32| w.blocks().fast(w.block(x, y, z)).is_solid;
+            if solid(x - 1, z) || solid(x + 1, z) || solid(x, z - 1) || solid(x, z + 1) {
+                return false;
+            }
+            let below = Some(w.block(x, y - 1, z));
+            below == Some(self.id) || below == w.blocks().id_from_name("sand")
+        } else {
+            // BlockReed.canPlaceBlockAt: on sugar cane, or on grass, dirt or
+            // sand next to water.
+            let below = w.block(x, y - 1, z);
+            if below == self.id {
+                return true;
+            }
+            let named = |n: &str| w.blocks().id_from_name(n) == Some(below);
+            if !(named("grass") || named("dirt") || named("sand")) {
+                return false;
+            }
+            [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
+                .iter()
+                .any(|&(nx, nz)| {
+                    w.blocks()
+                        .def(w.block(nx, y - 1, nz))
+                        .is_some_and(|d| d.material.name == "water")
+                })
+        }
+    }
+}
+
+impl BlockBehavior for Stalk {
+    fn ports(&self, hook: &str) -> bool {
+        match hook {
+            "updateTick"
+            | "onNeighborBlockChange"
+            | "canPlaceBlockAt"
+            | "canBlockStay"
+            | "getCollisionBoundingBoxFromPool" => true,
+            // Cactus damage is in the entity physics.
+            "onEntityCollidedWithBlock" => self.cactus,
+            "getItemDropped" | "getItem" => !self.cactus,
+            _ => false,
+        }
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        refuse_column(w, self.id, x, y, z)
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if !self.cactus && !self.can_stay(w, x, y, z) {
+            return refuse_column(w, self.id, x, y, z);
+        }
+        if w.blocks().fast(w.block(x, y + 1, z)).is_air {
+            if let Some(what) = w.check_edit(x, y + 1, z, self.id) {
+                return Some(what);
+            }
+        }
+        None
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.cactus {
+            default_can_place(w, x, y, z) && self.can_stay(w, x, y, z)
+        } else {
+            self.can_stay(w, x, y, z)
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if self.can_stay(w, x, y, z) {
+            return;
+        }
+        if self.cactus {
+            break_block_with_drops(w, x, y, z);
+        } else {
+            // func_150170_e.
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if !self.cactus
+            && !(w.block(x, y - 1, z) == self.id || {
+                // func_150170_e: drops when it cannot stay.
+                if self.can_stay(w, x, y, z) {
+                    true
+                } else {
+                    self.on_neighbor_block_change(w, x, y, z, 0);
+                    false
+                }
+            })
+        {
+            return;
+        }
+        if !w.blocks().fast(w.block(x, y + 1, z)).is_air {
+            return;
+        }
+        let mut height = 1;
+        while w.block(x, y - height, z) == self.id {
+            height += 1;
+        }
+        if height >= 3 {
+            return;
+        }
+        let meta = i32::from(w.metadata(x, y, z));
+        if meta == 15 {
+            w.set_block_with_flags(x, y + 1, z, self.id, 0, 3);
+            w.set_metadata_with_notify(x, y, z, 0, 4);
+            if self.cactus {
+                self.on_neighbor_block_change(w, x, y + 1, z, self.id);
+            }
+        } else {
+            w.set_metadata_with_notify(x, y, z, meta + 1, 4);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        if self.cactus {
+            item_from_block(w.blocks(), own)
+        } else {
+            // Items.reeds.
+            Some(338)
+        }
+    }
+}
+
+pub(crate) fn vanilla_behavior(
+    id: u16,
+    class: &str,
+    blocks: &BlockRegistry,
+) -> Option<Arc<dyn BlockBehavior>> {
+    Some(match class {
+        "BlockOldLog" | "BlockNewLog" => Arc::new(Log),
+        "BlockHay" => Arc::new(Pillar),
+        "BlockQuartz" => Arc::new(Quartz),
+        "BlockOldLeaf" => Arc::new(Leaves::new(false)),
+        "BlockNewLeaf" => Arc::new(Leaves::new(true)),
+        "BlockGrass" | "BlockMycelium" => Arc::new(Turf { id }),
+        "BlockIce" => Arc::new(Ice),
+        "BlockSnowBlock" => Arc::new(Snow { id, layer: false }),
+        "BlockSnow" => Arc::new(Snow { id, layer: true }),
+        "BlockStairs" => {
+            let model = STAIR_MODELS.iter().find(|(s, _)| *s == id)?.1;
+            let model_plain = blocks.def(model).is_some_and(|d| {
+                !d.info.has_tile_entity && !STAIRS_DELEGATED.iter().any(|h| d.info.overrides(h))
+            });
+            Arc::new(Stairs { model_plain })
+        }
+        "BlockStoneSlab" | "BlockWoodSlab" => Arc::new(Slab {
+            full: SLABS.iter().find(|(s, _)| *s == id)?.1,
+        }),
+        "BlockPumpkin" => Arc::new(Pumpkin),
+        "BlockTorch" => Arc::new(Torch { id }),
+        "BlockLadder" => Arc::new(Ladder { id }),
+        "BlockFlower" => Arc::new(Plant {
+            id,
+            kind: PlantKind::Flower,
+        }),
+        "BlockSapling" => Arc::new(Plant {
+            id,
+            kind: PlantKind::Sapling,
+        }),
+        "BlockTallGrass" => Arc::new(Plant {
+            id,
+            kind: PlantKind::TallGrass,
+        }),
+        "BlockDeadBush" => Arc::new(Plant {
+            id,
+            kind: PlantKind::DeadBush,
+        }),
+        "BlockMushroom" => Arc::new(Plant {
+            id,
+            kind: PlantKind::Mushroom,
+        }),
+        "BlockCrops" | "BlockCarrot" | "BlockPotato" => {
+            let (seed, crop) = match class {
+                "BlockCarrot" => (391, 391),
+                "BlockPotato" => (392, 392),
+                _ => (295, 296),
+            };
+            Arc::new(Plant {
+                id,
+                kind: PlantKind::Crop {
+                    seed,
+                    crop,
+                    potato: class == "BlockPotato",
+                },
+            })
+        }
+        "BlockFarmland" => Arc::new(Farmland),
+        "BlockCactus" => Arc::new(Stalk { id, cactus: true }),
+        "BlockReed" => Arc::new(Stalk { id, cactus: false }),
+        "BlockSand" | "BlockGravel" => Arc::new(Falling {
+            id,
+            sand: class == "BlockSand",
+            gravel: class == "BlockGravel",
+        }),
+        "BlockDoor" => {
+            let iron = blocks.def(id)?.material.name == "iron";
+            // getItemDropped: Items.wooden_door / Items.iron_door.
+            let item = match blocks.def(id)?.info.name {
+                "minecraft:wooden_door" => Some(324),
+                "minecraft:iron_door" => Some(330),
+                _ => None,
+            };
+            Arc::new(Door { id, iron, item })
+        }
+        "BlockFence" => Arc::new(Fence),
+        "BlockPane" | "BlockStainedGlassPane" => Arc::new(Pane),
+        "BlockDynamicLiquid" | "BlockStaticLiquid" => {
+            Arc::new(super::liquid::Liquid::new(id, class, blocks)?)
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_metadata() {
+        assert_eq!(pillar_metadata(1, 2), 2);
+        assert_eq!(pillar_metadata(3, 1), 9);
+        assert_eq!(pillar_metadata(4, 3), 7);
+        let stairs = Stairs { model_plain: true };
+        assert_eq!(stairs.on_block_placed(1, (0.5, 0.9, 0.5), 0), 0);
+        assert_eq!(stairs.on_block_placed(0, (0.5, 0.1, 0.5), 0), 4);
+        assert_eq!(stairs.on_block_placed(2, (0.5, 0.6, 0.0), 0), 4);
+        assert_eq!(
+            Slab { full: true }.on_block_placed(0, (0.5, 0.0, 0.5), 3),
+            3
+        );
+        assert_eq!(
+            Slab { full: false }.on_block_placed(0, (0.5, 0.0, 0.5), 3),
+            11
+        );
+        assert_eq!(Quartz.on_block_placed(5, (1.0, 0.5, 0.5), 2), 3);
+    }
+}

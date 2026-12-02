@@ -1,0 +1,1002 @@
+// Golden-vector generator for the `mc-world` lighting engine. Runs a fixed
+// script of block edits and light operations on a real vanilla `World` (a
+// 5x5 grid of chunks held by an in-memory chunk provider) and writes the
+// script plus the expected per-chunk light state to args[0]:
+//
+//   crates/mc-world/tests/golden/vectors.rs
+//
+// See tools/golden-java/README.md for the build/run commands.
+
+import java.io.*;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
+
+import net.minecraft.block.Block;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EnumCreatureType;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.ChunkCoordinates;
+import net.minecraft.util.IChatComponent;
+import net.minecraft.init.Bootstrap;
+import net.minecraft.profiler.Profiler;
+import net.minecraft.util.IProgressUpdate;
+import net.minecraft.world.ChunkPosition;
+import net.minecraft.world.EnumSkyBlock;
+import net.minecraft.world.NextTickListEntry;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldProvider;
+import net.minecraft.world.WorldSettings;
+import net.minecraft.world.WorldType;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.EmptyChunk;
+import net.minecraft.world.chunk.IChunkProvider;
+import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+import net.minecraft.world.storage.SaveHandlerMP;
+
+public class McWorldLightGolden {
+    static final StringBuilder ops = new StringBuilder();
+    static final StringBuilder snaps = new StringBuilder();
+    static int snapshotCount = 0;
+
+    static class Provider implements IChunkProvider {
+        final World world;
+        final Map<Long, Chunk> chunks = new HashMap<>();
+
+        Provider(World world) { this.world = world; }
+
+        static long key(int x, int z) { return ((long) x << 32) ^ (z & 0xffffffffL); }
+
+        public boolean chunkExists(int x, int z) { return chunks.containsKey(key(x, z)); }
+        public Chunk provideChunk(int x, int z) {
+            Chunk c = chunks.get(key(x, z));
+            return c != null ? c : new EmptyChunk(world, x, z);
+        }
+        public Chunk loadChunk(int x, int z) { return provideChunk(x, z); }
+        public void populate(IChunkProvider p, int x, int z) {}
+        public boolean saveChunks(boolean all, IProgressUpdate progress) { return true; }
+        public boolean unloadQueuedChunks() { return false; }
+        public boolean canSave() { return false; }
+        public String makeString() { return "golden"; }
+        public List getPossibleCreatures(EnumCreatureType t, int x, int y, int z) { return null; }
+        public ChunkPosition findClosestStructure(World w, String s, int x, int y, int z) { return null; }
+        public int getLoadedChunkCount() { return chunks.size(); }
+        public void recreateStructures(int x, int z) {}
+        public void saveExtraData() {}
+    }
+
+    static class TestWorld extends World {
+        TestWorld() {
+            super(new SaveHandlerMP(), "golden",
+                new WorldSettings(0L, WorldSettings.GameType.SURVIVAL, false, false, WorldType.FLAT),
+                (WorldProvider) null, new Profiler());
+        }
+        protected IChunkProvider createChunkProvider() { return new Provider(this); }
+        protected int getRenderDistanceChunks() { return renderDistance; }
+        int renderDistance = 10;
+
+        int skylight() { return this.skylightSubtracted; }
+
+        void setTimeOfDay(long t) {
+            this.worldInfo.setWorldTime(t);
+            this.skylightSubtracted = this.calculateSkylightSubtracted(1.0F);
+        }
+
+        /** Block classes whose updateTick the port runs on a random tick;
+         *  the others are skipped there, and so here. */
+        static final Set<String> PORTED_RANDOM_TICKS = new HashSet<>(Arrays.asList(
+            "BlockTorch", "BlockFlower", "BlockTallGrass", "BlockDeadBush", "BlockMushroom", "BlockDynamicLiquid",
+            "BlockGrass", "BlockMycelium", "BlockIce", "BlockSnowBlock", "BlockSnow", "BlockOldLeaf", "BlockNewLeaf",
+            "BlockFarmland", "BlockCrops", "BlockCarrot", "BlockPotato", "BlockCactus", "BlockReed"));
+
+        void setLcg(int lcg, int countdown) throws Exception {
+            this.updateLCG = lcg;
+            Field f = World.class.getDeclaredField("ambientTickCountdown");
+            f.setAccessible(true);
+            f.setInt(this, countdown);
+        }
+
+        /** WorldServer.func_147456_g (minus weather, which never happens
+         *  here) on this World. */
+        void randomTicks() {
+            super.func_147456_g();
+            Iterator it = this.activeChunkSet.iterator();
+            while (it.hasNext()) {
+                net.minecraft.world.ChunkCoordIntPair p = (net.minecraft.world.ChunkCoordIntPair) it.next();
+                int bx = p.chunkXPos * 16, bz = p.chunkZPos * 16;
+                Chunk c = this.getChunkFromChunkCoords(p.chunkXPos, p.chunkZPos);
+                this.func_147467_a(bx, bz, c);
+                c.func_150804_b(false);
+                if (this.rand.nextInt(100000) == 0 && this.isRaining() && this.isThundering()) {
+                    throw new IllegalStateException("no weather here");
+                }
+                if (this.rand.nextInt(16) == 0) {
+                    this.updateLCG = this.updateLCG * 3 + 1013904223;
+                    int r = this.updateLCG >> 2;
+                    int x = r & 15, z = r >> 8 & 15;
+                    int top = this.getPrecipitationHeight(x + bx, z + bz);
+                    if (this.isBlockFreezableNaturally(x + bx, top - 1, z + bz)) {
+                        this.setBlock(x + bx, top - 1, z + bz, net.minecraft.init.Blocks.ice);
+                    }
+                }
+                ExtendedBlockStorage[] sections = c.getBlockStorageArray();
+                for (int i = 0; i < sections.length; i++) {
+                    ExtendedBlockStorage s = sections[i];
+                    if (s != null && s.getNeedsRandomTick()) {
+                        for (int k = 0; k < 3; k++) {
+                            this.updateLCG = this.updateLCG * 3 + 1013904223;
+                            int r = this.updateLCG >> 2;
+                            int x = r & 15, z = r >> 8 & 15, y = r >> 16 & 15;
+                            Block b = s.getBlockByExtId(x, y, z);
+                            if (b.getTickRandomly() && PORTED_RANDOM_TICKS.contains(b.getClass().getSimpleName())) {
+                                b.updateTick(this, x + bx, y + s.getYLocation(), z + bz, this.rand);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // WorldServer's scheduled updates (World only has empty stubs).
+        final TreeSet<NextTickListEntry> tree = new TreeSet<>();
+        final Set<NextTickListEntry> hash = new HashSet<>();
+        final List<NextTickListEntry> thisTick = new ArrayList<>();
+
+        public void scheduleBlockUpdate(int x, int y, int z, Block b, int delay) {
+            scheduleBlockUpdateWithPriority(x, y, z, b, delay, 0);
+        }
+
+        public void scheduleBlockUpdateWithPriority(int x, int y, int z, Block b, int delay, int priority) {
+            NextTickListEntry e = new NextTickListEntry(x, y, z, b);
+            if (checkChunksExist(x, y, z, x, y, z)) {
+                if (b.getMaterial() != net.minecraft.block.material.Material.air) {
+                    e.setScheduledTime((long) delay + worldInfo.getWorldTotalTime());
+                    e.setPriority(priority);
+                }
+                if (!hash.contains(e)) {
+                    hash.add(e);
+                    tree.add(e);
+                }
+            }
+        }
+
+        public void func_147446_b(int x, int y, int z, Block b, int delay, int priority) {
+            NextTickListEntry e = new NextTickListEntry(x, y, z, b);
+            e.setPriority(priority);
+            if (b.getMaterial() != net.minecraft.block.material.Material.air) {
+                e.setScheduledTime((long) delay + worldInfo.getWorldTotalTime());
+            }
+            if (!hash.contains(e)) {
+                hash.add(e);
+                tree.add(e);
+            }
+        }
+
+        public boolean tickUpdates(boolean all) {
+            int n = Math.min(tree.size(), 1000);
+            for (int i = 0; i < n; i++) {
+                NextTickListEntry e = tree.first();
+                if (!all && e.scheduledTime > worldInfo.getWorldTotalTime()) break;
+                tree.remove(e);
+                hash.remove(e);
+                thisTick.add(e);
+            }
+            Iterator<NextTickListEntry> it = thisTick.iterator();
+            while (it.hasNext()) {
+                NextTickListEntry e = it.next();
+                it.remove();
+                if (checkChunksExist(e.xCoord, e.yCoord, e.zCoord, e.xCoord, e.yCoord, e.zCoord)) {
+                    Block b = getBlock(e.xCoord, e.yCoord, e.zCoord);
+                    if (b.getMaterial() != net.minecraft.block.material.Material.air && Block.isEqualTo(b, e.func_151351_a())) {
+                        b.updateTick(this, e.xCoord, e.yCoord, e.zCoord, rand);
+                    }
+                } else {
+                    scheduleBlockUpdate(e.xCoord, e.yCoord, e.zCoord, e.func_151351_a(), 0);
+                }
+            }
+            thisTick.clear();
+            return !tree.isEmpty();
+        }
+        public Entity getEntityByID(int id) { return null; }
+        Provider provider() { return (Provider) this.chunkProvider; }
+
+        /** Records the item entities blocks drop (they are not added, so
+         *  their random motion stays out of the world) and the falling
+         *  blocks (which are added and ticked). */
+        public boolean spawnEntityInWorld(Entity e) {
+            if (e instanceof net.minecraft.entity.item.EntityFallingBlock) {
+                net.minecraft.entity.item.EntityFallingBlock f = (net.minecraft.entity.item.EntityFallingBlock) e;
+                long x = Double.doubleToRawLongBits(e.posX), y = Double.doubleToRawLongBits(e.posY),
+                    z = Double.doubleToRawLongBits(e.posZ);
+                op("falling", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z,
+                    Block.getIdFromBlock(f.getBlock()), f.metadata);
+                return super.spawnEntityInWorld(e);
+            }
+            if (e instanceof net.minecraft.entity.item.EntityItem) {
+                net.minecraft.entity.item.EntityItem item = (net.minecraft.entity.item.EntityItem) e;
+                ItemStack s = item.getEntityItem();
+                long x = Double.doubleToRawLongBits(e.posX), y = Double.doubleToRawLongBits(e.posY),
+                    z = Double.doubleToRawLongBits(e.posZ);
+                op("drop", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z,
+                    Item.getIdFromItem(s.getItem()), s.stackSize, s.getMetadata(), item.delayBeforeCanPickup);
+                return true;
+            }
+            return super.spawnEntityInWorld(e);
+        }
+    }
+
+    static TestWorld world;
+    static Method relightBlock, propagate;
+    static Field gapUpdated, queuedChecks;
+
+    static void op(String name, int... args) {
+        int[] a = Arrays.copyOf(args, 12);
+        StringBuilder s = new StringBuilder("    (\"" + name + "\", [");
+        for (int i = 0; i < 12; i++) s.append(i == 0 ? "" : ", ").append(a[i]);
+        ops.append(s).append("]),\n");
+    }
+
+    static Chunk chunk(int cx, int cz) {
+        Chunk c = world.provider().chunks.get(Provider.key(cx, cz));
+        if (c == null) throw new IllegalStateException("chunk " + cx + "," + cz + " not loaded");
+        return c;
+    }
+
+    static void fill(int x1, int y1, int z1, int x2, int y2, int z2, int id, int meta) {
+        op("fill", x1, y1, z1, x2, y2, z2, id, meta);
+        Block b = Block.getBlockById(id);
+        for (int x = x1; x <= x2; x++)
+            for (int y = y1; y <= y2; y++)
+                for (int z = z1; z <= z2; z++) {
+                    ExtendedBlockStorage[] a = chunk(x >> 4, z >> 4).getBlockStorageArray();
+                    if (a[y >> 4] == null) a[y >> 4] = new ExtendedBlockStorage(y >> 4 << 4, true);
+                    a[y >> 4].setExtBlockID(x & 15, y & 15, z & 15, b);
+                    a[y >> 4].setExtBlockMetadata(x & 15, y & 15, z & 15, meta);
+                }
+    }
+
+    static void genSky(int cx, int cz) {
+        op("gen_sky", cx, cz);
+        chunk(cx, cz).generateSkylightMap();
+    }
+
+    static void updateAll(int x, int y, int z) {
+        boolean r = world.updateAllLightTypes(x, y, z);
+        op("update_all", x, y, z, r ? 1 : 0);
+    }
+
+    static void update(boolean sky, int x, int y, int z) {
+        boolean r = world.updateLightByType(sky ? EnumSkyBlock.Sky : EnumSkyBlock.Block, x, y, z);
+        op(sky ? "update_sky" : "update_block", x, y, z, r ? 1 : 0);
+    }
+
+    static void setBlock(int x, int y, int z, int id, int meta) {
+        boolean r = world.setBlock(x, y, z, Block.getBlockById(id), meta, 3);
+        op("set_block", x, y, z, id, meta, r ? 1 : 0);
+    }
+
+    static EntityPlayer player;
+
+    static int bits(float f) { return Float.floatToRawIntBits(f); }
+
+    /** ItemStack.tryPlaceItemIntoWorld with a fresh 64-stack; hit in 1/16 block. */
+    static void use(int item, int damage, int x, int y, int z, int side, int hx, int hy, int hz, float yaw) {
+        ItemStack stack = new ItemStack(Item.getItemById(item), 64, damage);
+        player.rotationYaw = yaw;
+        boolean r = stack.tryPlaceItemIntoWorld(player, world, x, y, z, side, hx / 16.0F, hy / 16.0F, hz / 16.0F);
+        op("use", item, damage, x, y, z, side, hx, hy, hz, bits(yaw), r ? 1 : 0, stack.stackSize);
+    }
+
+    /** Sets World.updateLCG and ambientTickCountdown. */
+    static void seedWorld(int lcg, int countdown) throws Exception {
+        op("seed_world", lcg, countdown);
+        world.setLcg(lcg, countdown);
+    }
+
+    /** Sets the time of day and World.skylightSubtracted from it. */
+    static void timeOfDay(long t) {
+        world.setTimeOfDay(t);
+        op("skylight", (int) t, world.skylight());
+    }
+
+    /** Fills chunk (cx, cz)'s biome bytes with one biome. */
+    static void biome(int cx, int cz, int id) {
+        op("biome", cx, cz, id);
+        Arrays.fill(chunk(cx, cz).getBiomeArray(), (byte) id);
+    }
+
+    /** n random-tick passes with the player standing at (x + 0.5, y, z + 0.5)
+     *  and a render distance of 1, so every chunk a reaction can reach is
+     *  loaded. */
+    static void randomTicks(int x, int y, int z, int n) {
+        op("random_ticks", x, y, z, n);
+        player.setPosition(x + 0.5, y, z + 0.5);
+        if (!world.playerEntities.contains(player)) world.playerEntities.add(player);
+        world.renderDistance = 1;
+        for (int i = 0; i < n; i++) world.randomTicks();
+        world.renderDistance = 10;
+    }
+
+    /** Block.updateTick (the random tick) n times with World.rand. */
+    static void updateTick(int x, int y, int z, int n) {
+        op("update_tick", x, y, z, n);
+        Block b = world.getBlock(x, y, z);
+        if (!b.getTickRandomly()) return;
+        for (int i = 0; i < n; i++) b.updateTick(world, x, y, z, world.rand);
+    }
+
+    /** Block.onBlockActivated by the player (side 1, hit in the middle). */
+    static void activate(int x, int y, int z) {
+        boolean r = world.getBlock(x, y, z).onBlockActivated(world, x, y, z, player, 1, 0.5F, 0.5F, 0.5F);
+        op("activate", x, y, z, r ? 1 : 0);
+    }
+
+    /** ItemInWorldManager.removeBlock. */
+    static void harvest(int x, int y, int z) {
+        harvest(x, y, z, false);
+    }
+
+    /** ItemInWorldManager.removeBlock by a player in creative or survival mode. */
+    static void harvest(int x, int y, int z, boolean creative) {
+        player.capabilities.isCreativeMode = creative;
+        Block b = world.getBlock(x, y, z);
+        int meta = world.getBlockMetadata(x, y, z);
+        b.onBlockHarvested(world, x, y, z, meta, player);
+        boolean r = world.setBlockToAir(x, y, z);
+        if (r) b.onBlockDestroyedByPlayer(world, x, y, z, meta);
+        op("harvest", x, y, z, r ? 1 : 0, creative ? 1 : 0);
+        player.capabilities.isCreativeMode = false;
+    }
+
+    static void seed(long s) {
+        op("seed", (int) s);
+        world.rand.setSeed(s);
+    }
+
+    static void ticks(int n) {
+        op("ticks", n);
+        for (int i = 0; i < n; i++) {
+            world.getWorldInfo().incrementTotalWorldTime(world.getWorldInfo().getWorldTotalTime() + 1L);
+            world.tickUpdates(false);
+            world.updateEntities();
+        }
+    }
+
+    static void populate(int cx, int cz) {
+        op("populate", cx, cz);
+        chunk(cx, cz).func_150809_p();
+    }
+
+    static void relight(int cx, int cz, int x, int y, int z) throws Exception {
+        op("relight", cx, cz, x, y, z);
+        relightBlock.invoke(chunk(cx, cz), x, y, z);
+    }
+
+    static void occlude(int cx, int cz, int x, int z) throws Exception {
+        op("occlude", cx, cz, x, z);
+        propagate.invoke(chunk(cx, cz), x, z);
+    }
+
+    static void tick(int cx, int cz) {
+        op("tick", cx, cz);
+        chunk(cx, cz).func_150804_b(false);
+    }
+
+    static void enqueue(int cx, int cz, int times) {
+        op("enqueue", cx, cz, times);
+        for (int i = 0; i < times; i++) chunk(cx, cz).enqueueRelightChecks();
+    }
+
+    static void resetRelight(int cx, int cz) {
+        op("reset_relight", cx, cz);
+        chunk(cx, cz).resetRelightChecks();
+    }
+
+    static void setPopulated(int cx, int cz) {
+        op("set_populated", cx, cz);
+        chunk(cx, cz).isTerrainPopulated = true;
+    }
+
+    // --- snapshot hashing (mirrored in crates/mc-world/tests/golden/main.rs)
+
+    static long h;
+    static void mix(int b) { h ^= (b & 0xff); h *= 0x100000001b3L; }
+    static void mixInt(int v) { mix(v >> 24); mix(v >> 16); mix(v >> 8); mix(v); }
+    static void mixBytes(byte[] b) { for (byte x : b) mix(x); }
+
+    static long chunkHash(Chunk c) throws Exception {
+        h = 0xcbf29ce484222325L;
+        for (int v : c.heightMap) mixInt(v);
+        mixInt(c.heightMapMinimum);
+        ExtendedBlockStorage[] a = c.getBlockStorageArray();
+        for (int i = 0; i < 16; i++) {
+            if (a[i] == null) { mix(0); continue; }
+            mix(1);
+            mixBytes(a[i].getBlockLSBArray());
+            mixBytes(a[i].getMetadataArray().data);
+            mixBytes(a[i].getBlocklightArray().data);
+            mixBytes(a[i].getSkylightArray().data);
+        }
+        mix(c.isTerrainPopulated ? 1 : 0);
+        mix(c.isLightPopulated ? 1 : 0);
+        mix(gapUpdated.getBoolean(c) ? 1 : 0);
+        mix(c.field_150815_m ? 1 : 0);
+        mixInt(queuedChecks.getInt(c));
+        for (boolean b : c.updateSkylightColumns) mix(b ? 1 : 0);
+        return h;
+    }
+
+    static void snapshot() throws Exception {
+        op("snapshot", snapshotCount++);
+        snaps.append("    [");
+        boolean first = true;
+        for (int cx = -2; cx <= 2; cx++)
+            for (int cz = -2; cz <= 2; cz++) {
+                snaps.append(first ? "" : ", ").append("0x").append(Long.toHexString(chunkHash(chunk(cx, cz)))).append("_u64");
+                first = false;
+            }
+        snaps.append("],\n");
+    }
+
+    public static void main(String[] args) throws Exception {
+        Bootstrap.register();
+        relightBlock = Chunk.class.getDeclaredMethod("relightBlock", int.class, int.class, int.class);
+        relightBlock.setAccessible(true);
+        propagate = Chunk.class.getDeclaredMethod("propagateSkylightOcclusion", int.class, int.class);
+        propagate.setAccessible(true);
+        gapUpdated = Chunk.class.getDeclaredField("isGapLightingUpdated");
+        gapUpdated.setAccessible(true);
+        queuedChecks = Chunk.class.getDeclaredField("queuedLightChecks");
+        queuedChecks.setAccessible(true);
+
+        world = new TestWorld();
+        op("skylight", (int) world.getWorldInfo().getWorldTime(), world.skylight());
+        for (int t = 0; t < 24000; t += 25) {
+            world.getWorldInfo().setWorldTime(t);
+            op("skylight_check", t, world.calculateSkylightSubtracted(1.0F));
+        }
+        world.getWorldInfo().setWorldTime(0);
+        world.addWorldAccess(new net.minecraft.world.IWorldAccess() {
+            public void markBlockForUpdate(int x, int y, int z) {}
+            public void markBlockForRenderUpdate(int x, int y, int z) {}
+            public void markBlockRangeForRenderUpdate(int a, int b, int c, int d, int e, int f) {}
+            public void playSound(String n, double x, double y, double z, float v, float p) {
+                long a = Double.doubleToRawLongBits(x), b = Double.doubleToRawLongBits(y), c = Double.doubleToRawLongBits(z);
+                op("sound_" + n.replace('.', '_'), (int) (a >>> 32), (int) a, (int) (b >>> 32), (int) b,
+                    (int) (c >>> 32), (int) c, Float.floatToRawIntBits(v), Float.floatToRawIntBits(p));
+            }
+            public void playSoundToNearExcept(EntityPlayer p, String n, double x, double y, double z, float v, float pi) {}
+            public void spawnParticle(String n, double a, double b, double c, double d, double e, double f) {}
+            public void onEntityCreate(Entity e) {}
+            public void onEntityDestroy(Entity e) {}
+            public void playRecord(String n, int x, int y, int z) {}
+            public void broadcastSound(int a, int b, int c, int d, int e) {}
+            public void playAuxSFX(EntityPlayer p, int id, int x, int y, int z, int data) {
+                op("aux", id, x, y, z, data, p != null ? 1 : 0);
+            }
+            public void destroyBlockPartially(int a, int b, int c, int d, int e) {}
+            public void onStaticEntitiesChanged() {}
+        });
+        player = new EntityPlayer(world, new com.mojang.authlib.GameProfile(UUID.fromString("069a79f4-44e9-4726-a5be-fca90e38aaf5"), "Notch")) {
+            public void addChatMessage(IChatComponent message) {}
+            public boolean canCommandSenderUseCommand(int level, String command) { return false; }
+            public ChunkCoordinates getCommandSenderPosition() { return new ChunkCoordinates(0, 0, 0); }
+        };
+        // Far away and not spawned in the world: never in the way.
+        player.setLocationAndAngles(1000.5, 100.0, 1000.5, 0.0F, 0.0F);
+        for (int cx = -2; cx <= 2; cx++)
+            for (int cz = -2; cz <= 2; cz++)
+                world.provider().chunks.put(Provider.key(cx, cz), new Chunk(world, cx, cz));
+
+        // Superflat-like ground.
+        fill(-32, 0, -32, 47, 0, 47, 7, 0);
+        fill(-32, 1, -32, 47, 3, 47, 3, 0);
+        fill(-32, 4, -32, 47, 4, 47, 2, 0);
+        for (int cx = -2; cx <= 2; cx++) for (int cz = -2; cz <= 2; cz++) genSky(cx, cz);
+        snapshot();
+
+        // A stone hill above y = 63 with a cave, a roofed area, glass,
+        // water, ice and leaves.
+        fill(-16, 5, -16, -1, 80, -1, 1, 0);
+        fill(-12, 20, -12, -4, 26, -4, 0, 0);
+        fill(-3, 40, -10, -1, 42, -8, 0, 0);
+        fill(2, 10, 2, 12, 10, 12, 1, 0);
+        fill(2, 5, 2, 2, 9, 2, 1, 0);
+        fill(12, 5, 2, 12, 9, 2, 1, 0);
+        fill(2, 5, 12, 2, 9, 12, 1, 0);
+        fill(12, 5, 12, 12, 9, 12, 1, 0);
+        fill(14, 5, 0, 14, 12, 15, 20, 0);
+        fill(0, 5, 14, 13, 6, 15, 9, 0);
+        fill(4, 11, 4, 6, 11, 6, 79, 0);
+        fill(20, 5, 20, 24, 14, 24, 18, 0);
+        fill(-20, 5, 8, -18, 30, 10, 1, 0);
+        for (int cx = -2; cx <= 2; cx++) for (int cz = -2; cz <= 2; cz++) genSky(cx, cz);
+        snapshot();
+
+        populate(0, 0);
+        populate(-1, -1);
+        populate(1, 1);
+        populate(-1, 0);
+        snapshot();
+
+        // Light sources.
+        fill(5, 5, 5, 5, 5, 5, 89, 0);
+        updateAll(5, 5, 5);
+        fill(9, 5, 9, 9, 5, 9, 50, 5);
+        updateAll(9, 5, 9);
+        fill(-8, 20, -8, -8, 20, -8, 50, 5);
+        updateAll(-8, 20, -8);
+        fill(-6, 22, -10, -6, 22, -10, 11, 0);
+        updateAll(-6, 22, -10);
+        fill(16, 4, 16, 16, 4, 16, 89, 0);
+        updateAll(16, 4, 16);
+        fill(-2, 41, -9, -2, 41, -9, 91, 0);
+        updateAll(-2, 41, -9);
+        snapshot();
+
+        // Darkening: remove the glowstone and a torch.
+        fill(5, 5, 5, 5, 5, 5, 0, 0);
+        updateAll(5, 5, 5);
+        fill(-8, 20, -8, -8, 20, -8, 0, 0);
+        updateAll(-8, 20, -8);
+        snapshot();
+
+        // Height-map changes as setBlock makes them.
+        fill(30, 20, 30, 30, 20, 30, 1, 0);
+        relight(1, 1, 14, 21, 14);
+        occlude(1, 1, 14, 14);
+        for (int x = 6; x <= 8; x++)
+            for (int z = 2; z <= 12; z++) {
+                fill(x, 10, z, x, 10, z, 0, 0);
+                relight(0, 0, x, 10, z);
+                occlude(0, 0, x, z);
+            }
+        fill(-19, 30, 9, -19, 30, 9, 0, 0);
+        relight(-2, 0, 13, 30, 9);
+        occlude(-2, 0, 13, 9);
+        tick(0, 0);
+        tick(1, 1);
+        tick(-2, 0);
+        tick(-1, 0);
+        snapshot();
+
+        update(true, 7, 9, 7);
+        update(false, 9, 6, 9);
+        update(true, -30, 5, -30);
+        updateAll(-30, 5, -30);
+        updateAll(40, 300, 40);
+        updateAll(0, -20, 0);
+        enqueue(0, 0, 10);
+        resetRelight(0, 0);
+        resetRelight(-1, -1);
+        resetRelight(1, 0);
+        enqueue(0, 0, 520);
+        enqueue(-1, -1, 520);
+        enqueue(1, 0, 100);
+        snapshot();
+
+        // World.setBlock with blocks whose callbacks are all defaults.
+        setBlock(3, 5, 3, 1, 0);
+        setBlock(3, 6, 3, 1, 0);
+        setBlock(3, 6, 3, 1, 0);
+        setBlock(3, 7, 3, 35, 20);
+        setBlock(3, 7, 3, 35, 4);
+        setBlock(4, 5, 3, 20, 0);
+        setBlock(20, 100, 20, 1, 0);
+        setBlock(21, 120, 20, 89, 0);
+        setBlock(22, 40, 22, 89, 0);
+        setBlock(21, 120, 20, 0, 0);
+        setBlock(3, 6, 3, 0, 0);
+        setBlock(3, 5, 3, 0, 0);
+        setBlock(30, 4, 30, 0, 0);
+        setBlock(-10, 0, -10, 0, 0);
+        setBlock(-10, 80, -10, 0, 0);
+        setBlock(-11, 80, -10, 0, 0);
+        setBlock(5, 300, 5, 1, 0);
+        setBlock(5, -1, 5, 1, 0);
+        setBlock(5, 200, 5, 0, 0);
+        snapshot();
+
+        // Block behaviours: items placed with tryPlaceItemIntoWorld by a
+        // player, and blocks removed as ItemInWorldManager.removeBlock does.
+        // Chunk (1, -1) holds only the ground so far.
+        int gy = 4;
+        // Logs, hay and quartz pillars along the clicked axis.
+        use(17, 0, 18, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(17, 1, 18, gy + 1, -14, 4, 0, 8, 8, 0.0F);
+        use(17, 2, 18, gy + 1, -14, 5, 16, 8, 8, 0.0F);
+        use(17, 3, 18, gy + 1, -14, 2, 8, 8, 0, 0.0F);
+        use(162, 1, 18, gy + 1, -14, 3, 8, 8, 16, 0.0F);
+        use(170, 0, 20, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(170, 0, 20, gy + 1, -14, 2, 8, 8, 0, 0.0F);
+        use(155, 2, 22, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(155, 2, 22, gy + 1, -14, 4, 0, 8, 8, 0.0F);
+        use(155, 2, 22, gy + 1, -14, 3, 8, 8, 16, 0.0F);
+        use(155, 1, 22, gy + 1, -14, 5, 16, 8, 8, 0.0F);
+        snapshot();
+
+        // Stairs: facing from the yaw, upside down from the click.
+        float[] yaws = {0.0F, 90.0F, 180.0F, 270.0F, -45.0F, 405.0F, 44.9F, -135.1F};
+        for (int i = 0; i < yaws.length; i++) use(53, 0, 17 + i, gy, -11, 1, 8, 16, 8, yaws[i]);
+        use(1, 0, 17, gy, -9, 1, 8, 16, 8, 0.0F);
+        use(1, 0, 17, gy + 1, -9, 1, 8, 16, 8, 0.0F);
+        use(1, 0, 17, gy + 2, -9, 1, 8, 16, 8, 0.0F);
+        use(1, 0, 17, gy + 3, -9, 1, 8, 16, 8, 0.0F);
+        use(67, 0, 17, gy + 3, -9, 5, 16, 12, 8, 30.0F);
+        use(67, 0, 17, gy + 3, -9, 3, 8, 4, 16, 200.0F);
+        use(108, 0, 17, gy + 2, -9, 4, 0, 8, 8, 100.0F);
+        use(156, 0, 17, gy + 1, -9, 2, 8, 9, 0, 300.0F);
+        use(156, 0, 17, gy + 1, -9, 5, 16, 7, 8, 300.0F);
+        snapshot();
+
+        // Slabs: bottom, top, and merging into double slabs.
+        use(44, 0, 17, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(44, 0, 17, gy + 1, -6, 1, 8, 8, 8, 0.0F);
+        use(44, 3, 18, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(44, 0, 18, gy + 1, -6, 1, 8, 8, 8, 0.0F);
+        use(44, 5, 19, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(44, 5, 19, gy + 1, -6, 5, 16, 12, 8, 0.0F);
+        use(44, 5, 20, gy + 1, -6, 0, 8, 0, 8, 0.0F);
+        use(126, 2, 21, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(126, 2, 20, gy + 1, -6, 5, 16, 8, 8, 0.0F);
+        use(126, 2, 22, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(126, 2, 21, gy + 1, -6, 5, 16, 8, 8, 0.0F);
+        use(43, 7, 23, gy, -6, 1, 8, 16, 8, 0.0F);
+        use(125, 4, 24, gy, -6, 1, 8, 16, 8, 0.0F);
+        snapshot();
+
+        // Pumpkins: facing from the yaw; only on solid tops.
+        for (int i = 0; i < 4; i++) use(86, 0, 17 + i, gy, -3, 1, 8, 16, 8, 45.0F + 90.0F * i);
+        use(91, 0, 21, gy, -3, 1, 8, 16, 8, 10.0F);
+        use(20, 0, 22, gy, -3, 1, 8, 16, 8, 0.0F);
+        use(86, 0, 22, gy + 1, -3, 1, 8, 16, 8, 0.0F);
+        use(44, 0, 23, gy, -3, 1, 8, 16, 8, 0.0F);
+        use(86, 0, 23, gy + 1, -3, 1, 8, 16, 8, 0.0F);
+        use(44, 0, 24, gy + 1, -3, 1, 8, 12, 8, 0.0F);
+        use(86, 0, 24, gy + 1, -3, 1, 8, 16, 8, 0.0F);
+        use(53, 0, 25, gy, -3, 0, 8, 0, 8, 0.0F);
+        use(1, 0, 25, gy, -2, 1, 8, 16, 8, 0.0F);
+        use(1, 0, 25, gy + 1, -2, 1, 8, 16, 8, 0.0F);
+        use(53, 0, 25, gy + 2, -2, 2, 8, 12, 0, 0.0F);
+        use(86, 0, 25, gy + 2, -3, 1, 8, 16, 8, 0.0F);
+        snapshot();
+
+        // Fences, panes, leaves.
+        use(85, 0, 27, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(85, 0, 28, gy, -14, 1, 8, 16, 8, 0.0F);
+        use(113, 0, 27, gy + 1, -14, 1, 8, 16, 8, 0.0F);
+        use(102, 0, 27, gy, -12, 1, 8, 16, 8, 0.0F);
+        use(101, 0, 28, gy, -12, 1, 8, 16, 8, 0.0F);
+        use(160, 5, 29, gy, -12, 1, 8, 16, 8, 0.0F);
+        use(18, 2, 27, gy, -10, 1, 8, 16, 8, 0.0F);
+        use(161, 1, 28, gy, -10, 1, 8, 16, 8, 0.0F);
+        fill(26, 5, -8, 30, 7, -4, 18, 1);
+        fill(28, 5, -6, 28, 9, -6, 17, 0);
+        snapshot();
+
+        // Harvesting: logs and leaves flag the leaves around for decay.
+        harvest(28, 7, -6);
+        harvest(27, 6, -5);
+        harvest(28, gy + 1, -10);
+        harvest(17, gy + 1, -11);
+        harvest(17, gy + 1, -6);
+        harvest(23, gy + 1, -6);
+        harvest(17, gy + 1, -3);
+        harvest(27, gy + 1, -14);
+        harvest(18, gy + 1, -14);
+        harvest(30, gy + 1, -14);
+        snapshot();
+        // Scheduled updates: water and lava in chunk (1, 0).
+        seed(4242);
+        setBlock(24, 5, 8, 8, 0);
+        ticks(60);
+        snapshot();
+        setBlock(19, 5, 3, 10, 0);
+        ticks(200);
+        snapshot();
+        setBlock(24, 5, 8, 1, 0);
+        ticks(100);
+        snapshot();
+        setBlock(28, 4, 12, 0, 0);
+        setBlock(28, 3, 12, 0, 0);
+        setBlock(27, 5, 12, 8, 0);
+        ticks(60);
+        snapshot();
+        setBlock(30, 5, 6, 9, 0);
+        setBlock(31, 5, 6, 9, 0);
+        ticks(10);
+        setBlock(30, 5, 5, 1, 0);
+        setBlock(22, 6, 6, 11, 0);
+        setBlock(22, 5, 5, 8, 0);
+        ticks(150);
+        snapshot();
+
+        // Torches and ladders, and the items they drop (chunk (2, 2)).
+        seed(777);
+        fill(34, 5, 34, 34, 7, 41, 1, 0);
+        fill(36, 5, 34, 36, 5, 34, 20, 0);
+        fill(38, 5, 34, 38, 5, 34, 85, 0);
+        fill(40, 5, 34, 40, 5, 34, 139, 0);
+        fill(42, 5, 34, 42, 5, 34, 44, 0);
+        fill(44, 5, 34, 44, 5, 34, 44, 8);
+        fill(46, 5, 34, 46, 5, 34, 53, 4);
+        for (int x = 36; x <= 46; x += 2) use(50, 0, x, 5, 34, 1, 8, 16, 8, 0.0F);
+        use(50, 0, 34, 6, 36, 5, 16, 8, 8, 0.0F);
+        use(50, 0, 34, 7, 37, 5, 16, 8, 8, 0.0F);
+        use(50, 0, 35, 4, 39, 1, 8, 16, 8, 0.0F);
+        use(50, 0, 36, 6, 34, 1, 8, 16, 8, 0.0F);
+        use(50, 0, 37, 4, 44, 2, 8, 8, 0, 0.0F);
+        use(65, 0, 34, 5, 38, 5, 16, 8, 8, 0.0F);
+        use(65, 0, 34, 6, 38, 5, 16, 8, 8, 0.0F);
+        use(65, 0, 35, 4, 40, 1, 8, 16, 8, 0.0F);
+        use(65, 0, 35, 4, 41, 4, 0, 8, 8, 0.0F);
+        use(65, 0, 45, 4, 45, 1, 8, 16, 8, 0.0F);
+        use(65, 0, 34, 5, 41, 3, 8, 8, 16, 0.0F);
+        snapshot();
+        // Their supports go: they drop as items.
+        harvest(36, 5, 34);
+        harvest(38, 5, 34);
+        harvest(42, 5, 34);
+        harvest(44, 5, 34);
+        harvest(34, 6, 36);
+        harvest(34, 5, 38);
+        setBlock(34, 5, 40, 0, 0);
+        setBlock(34, 6, 38, 1, 0);
+        setBlock(46, 5, 34, 4, 0);
+        snapshot();
+        // Water washes a torch away.
+        fill(38, 5, 38, 43, 5, 38, 1, 0);
+        fill(38, 5, 43, 43, 5, 43, 1, 0);
+        fill(38, 5, 39, 38, 5, 42, 1, 0);
+        fill(43, 5, 39, 43, 5, 42, 1, 0);
+        use(50, 0, 40, 4, 40, 1, 8, 16, 8, 0.0F);
+        use(50, 0, 41, 4, 41, 1, 8, 16, 8, 0.0F);
+        setBlock(40, 5, 41, 8, 0);
+        ticks(12);
+        snapshot();
+
+        // Doors (chunk (2, 1)): hinges, facings, refusals, opening, breaking.
+        seed(888);
+        fill(34, 5, 18, 34, 6, 18, 1, 0);
+        use(324, 0, 35, 4, 18, 1, 8, 16, 8, 0.0F);
+        use(324, 0, 36, 4, 18, 1, 8, 16, 8, 0.0F);
+        use(330, 0, 38, 4, 18, 1, 8, 16, 8, 90.0F);
+        use(330, 0, 40, 4, 18, 1, 8, 16, 8, 180.0F);
+        use(324, 0, 42, 4, 18, 1, 8, 16, 8, 270.0F);
+        use(324, 0, 44, 4, 18, 2, 8, 8, 0, 0.0F);
+        fill(44, 5, 20, 44, 5, 20, 44, 0);
+        use(324, 0, 44, 5, 20, 1, 8, 16, 8, 0.0F);
+        fill(46, 6, 22, 46, 6, 22, 1, 0);
+        use(324, 0, 46, 4, 22, 1, 8, 16, 8, 0.0F);
+        use(324, 0, 38, 4, 24, 1, 8, 16, 8, -45.0F);
+        fill(40, 5, 26, 40, 6, 26, 1, 0);
+        use(324, 0, 41, 4, 26, 1, 8, 16, 8, 0.0F);
+        snapshot();
+        activate(35, 5, 18);
+        activate(35, 6, 18);
+        activate(36, 6, 18);
+        activate(38, 5, 18);
+        activate(42, 5, 18);
+        snapshot();
+        harvest(35, 6, 18);
+        harvest(36, 6, 18, true);
+        harvest(40, 4, 18);
+        harvest(42, 5, 18);
+        harvest(38, 6, 24, true);
+        harvest(41, 5, 26, true);
+        snapshot();
+
+        // Falling sand and gravel on the roof in chunk (0, 0) (every chunk
+        // within 32 blocks is loaded, so they fall as entities), onto a
+        // torch, into water, after their support goes; an instant fall where
+        // the neighbourhood is not loaded.
+        seed(999);
+        setBlock(8, 20, 8, 12, 0);
+        setBlock(9, 20, 8, 12, 1);
+        setBlock(10, 22, 8, 13, 0);
+        setBlock(8, 30, 10, 12, 0);
+        setBlock(8, 31, 10, 12, 0);
+        setBlock(8, 32, 10, 13, 0);
+        setBlock(5, 25, 5, 12, 0);
+        use(50, 0, 11, 10, 11, 1, 8, 16, 8, 0.0F);
+        setBlock(11, 16, 11, 13, 0);
+        setBlock(8, 9, 14, 12, 0);
+        setBlock(7, 11, 3, 12, 0);
+        setBlock(44, 20, 44, 12, 0);
+        ticks(60);
+        snapshot();
+        harvest(8, 10, 8);
+        ticks(40);
+        snapshot();
+
+        // Plants (chunk (1, -2)): flowers, saplings, tall grass and ferns
+        // on grass and dirt, dead bushes on sand, clay and dirt, mushrooms
+        // on mycelium and podzol; losing their ground; mushrooms spreading;
+        // water washing them away.
+        seed(4321);
+        fill(18, 4, -28, 30, 4, -28, 12, 0);
+        fill(18, 4, -26, 30, 4, -26, 172, 0);
+        fill(18, 4, -24, 30, 4, -24, 110, 0);
+        fill(18, 4, -22, 30, 4, -22, 3, 2);
+        fill(18, 4, -20, 30, 4, -20, 1, 0);
+        fill(18, 4, -18, 30, 4, -18, 3, 0);
+        use(37, 0, 18, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(38, 3, 19, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(38, 8, 20, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(6, 0, 21, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(6, 13, 22, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(31, 1, 23, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(31, 2, 24, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(32, 0, 25, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(39, 0, 26, 4, -30, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 18, 5, -30, 1, 8, 16, 8, 0.0F);
+        use(32, 0, 18, 4, -28, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 19, 4, -28, 1, 8, 16, 8, 0.0F);
+        use(6, 0, 20, 4, -28, 1, 8, 16, 8, 0.0F);
+        use(32, 0, 18, 4, -26, 1, 8, 16, 8, 0.0F);
+        use(39, 0, 18, 4, -24, 1, 8, 16, 8, 0.0F);
+        use(40, 0, 19, 4, -24, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 20, 4, -24, 1, 8, 16, 8, 0.0F);
+        use(40, 0, 18, 4, -22, 1, 8, 16, 8, 0.0F);
+        use(31, 1, 19, 4, -22, 1, 8, 16, 8, 0.0F);
+        use(39, 0, 18, 4, -20, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 18, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(32, 0, 19, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(37, 0, 23, 5, -30, 1, 8, 16, 8, 0.0F);
+        snapshot();
+        for (int x = 18; x <= 24; x++) harvest(x, 4, -30);
+        harvest(18, 4, -28);
+        setBlock(18, 4, -24, 1, 0);
+        setBlock(19, 4, -22, 2, 0);
+        snapshot();
+        updateTick(19, 5, -24, 400);
+        updateTick(18, 5, -22, 400);
+        snapshot();
+        fill(20, 5, -19, 26, 5, -19, 1, 0);
+        fill(20, 5, -17, 26, 5, -17, 1, 0);
+        fill(20, 5, -18, 20, 5, -18, 1, 0);
+        fill(26, 5, -18, 26, 5, -18, 1, 0);
+        use(31, 1, 21, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(31, 2, 22, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(38, 1, 23, 4, -18, 1, 8, 16, 8, 0.0F);
+        use(6, 2, 24, 4, -18, 1, 8, 16, 8, 0.0F);
+        setBlock(25, 5, -18, 8, 0);
+        ticks(40);
+        snapshot();
+
+        // Grass and mycelium spreading and dying, ice and snow melting by
+        // block light, leaves decaying (chunk (2, -2)), by day and by night.
+        seed(5150);
+        fill(34, 4, -30, 46, 4, -20, 3, 0);
+        fill(38, 4, -26, 38, 4, -26, 2, 0);
+        fill(42, 4, -26, 42, 4, -26, 110, 0);
+        fill(36, 5, -22, 36, 5, -22, 1, 0);
+        fill(35, 4, -22, 35, 4, -22, 2, 0);
+        fill(35, 5, -22, 35, 5, -22, 1, 0);
+        // Ice and snow next to glowstone, where light can spread.
+        fill(-10, 5, 20, -10, 5, 20, 79, 0);
+        fill(-9, 5, 20, -9, 5, 20, 89, 0);
+        fill(-10, 5, 22, -10, 5, 22, 80, 0);
+        fill(-9, 5, 22, -9, 5, 22, 89, 0);
+        fill(-10, 5, 24, -10, 5, 24, 78, 2);
+        fill(-9, 5, 24, -9, 5, 24, 89, 0);
+        fill(-12, 5, 26, -12, 5, 26, 79, 0);
+        for (int x = -11; x <= -8; x++) for (int z = 19; z <= 27; z++) update(false, x, 5, z);
+        for (int x = 34; x <= 46; x++) for (int z = -30; z <= -20; z++) {
+            update(false, x, 5, z);
+            update(true, x, 5, z);
+        }
+        fill(36, 6, -30, 40, 8, -28, 18, 8);
+        fill(41, 6, -30, 43, 8, -28, 161, 9);
+        fill(38, 6, -29, 38, 6, -29, 17, 0);
+        timeOfDay(6000);
+        for (int x = 34; x <= 46; x++) for (int z = -30; z <= -20; z++) updateTick(x, 4, z, 6);
+        updateTick(-10, 5, 20, 1);
+        updateTick(-10, 5, 22, 1);
+        updateTick(-10, 5, 24, 1);
+        updateTick(-12, 5, 26, 1);
+        for (int x = 36; x <= 43; x++) for (int y = 6; y <= 8; y++) for (int z = -30; z <= -28; z++) updateTick(x, y, z, 1);
+        snapshot();
+        timeOfDay(18000);
+        for (int x = 34; x <= 46; x++) for (int z = -30; z <= -20; z++) updateTick(x, 4, z, 3);
+        harvest(38, 6, -29);
+        for (int x = 36; x <= 43; x++) for (int y = 6; y <= 8; y++) for (int z = -30; z <= -28; z++) updateTick(x, y, z, 1);
+        snapshot();
+        timeOfDay(1000);
+
+        // Farming (chunk (-1, 2)): hoeing, planting, wet and dry farmland,
+        // crops growing and dropping, cactus and sugar cane growing and
+        // breaking.
+        seed(6060);
+        setBlock(-8, 4, 34, 9, 0);
+        use(290, 0, -10, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -9, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -7, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -6, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -9, 4, 35, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -11, 4, 32, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -2, 4, 40, 1, 8, 16, 8, 0.0F);
+        use(290, 0, -10, 4, 36, 0, 8, 0, 8, 0.0F);
+        setBlock(-4, 5, 34, 1, 0);
+        use(290, 0, -4, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -10, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(391, 0, -9, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(392, 0, -7, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -6, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -9, 4, 35, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -12, 4, 34, 1, 8, 16, 8, 0.0F);
+        use(295, 0, -10, 4, 34, 2, 8, 8, 0, 0.0F);
+        for (int x = -11; x <= -2; x++) for (int z = 32; z <= 40; z++) updateTick(x, 4, z, 1);
+        for (int x = -10; x <= -6; x++) for (int z = 34; z <= 35; z++) updateTick(x, 5, z, 300);
+        snapshot();
+        harvest(-10, 4, 34);
+        harvest(-9, 4, 34);
+        harvest(-7, 4, 34);
+        harvest(-6, 4, 34);
+        setBlock(-11, 5, 32, 1, 0);
+        for (int x = -11; x <= -2; x++) for (int z = 32; z <= 40; z++) updateTick(x, 4, z, 8);
+        snapshot();
+        setBlock(2, 5, 32, 9, 0);
+        use(290, 0, 1, 4, 36, 1, 8, 16, 8, 0.0F);
+        use(290, 0, 1, 4, 37, 1, 8, 16, 8, 0.0F);
+        use(295, 0, 1, 4, 37, 1, 8, 16, 8, 0.0F);
+        updateTick(1, 4, 36, 1);
+        updateTick(1, 4, 37, 1);
+        setBlock(2, 5, 32, 0, 0);
+        updateTick(1, 4, 36, 4);
+        snapshot();
+        updateTick(1, 4, 36, 5);
+        updateTick(1, 4, 37, 9);
+        fill(-14, 4, 38, -12, 4, 38, 12, 0);
+        use(81, 0, -14, 4, 38, 1, 8, 16, 8, 0.0F);
+        use(81, 0, -13, 4, 38, 1, 8, 16, 8, 0.0F);
+        use(81, 0, -12, 4, 38, 1, 8, 16, 8, 0.0F);
+        updateTick(-14, 5, 38, 60);
+        updateTick(-14, 6, 38, 60);
+        updateTick(-14, 7, 38, 20);
+        updateTick(-12, 5, 38, 20);
+        setBlock(-13, 6, 38, 1, 0);
+        fill(-8, 4, 30, -8, 4, 30, 12, 0);
+        setBlock(-8, 4, 31, 9, 0);
+        use(338, 0, -8, 4, 30, 1, 8, 16, 8, 0.0F);
+        use(338, 0, -6, 4, 30, 1, 8, 16, 8, 0.0F);
+        use(338, 0, -8, 5, 30, 1, 8, 16, 8, 0.0F);
+        updateTick(-8, 5, 30, 40);
+        updateTick(-8, 6, 30, 40);
+        setBlock(-8, 4, 31, 1, 0);
+        updateTick(-8, 5, 30, 1);
+        snapshot();
+
+        // Random ticks (WorldServer.func_147456_g) around a player in
+        // chunk (0, 0): the active chunks in HashSet order, the light check,
+        // cave ambience, water freezing in a cold biome, and the random
+        // ticks of the ported blocks (the plants above among them).
+        seed(2024);
+        seedWorld(123456789, 0);
+        biome(0, 0, 12);
+        randomTicks(8, 6, 8, 600);
+        snapshot();
+        seedWorld(-987654321, 3);
+        randomTicks(8, 30, 8, 600);
+        ticks(20);
+        snapshot();
+
+        for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) setPopulated(cx, cz);
+        for (int cx = -1; cx <= 1; cx++) for (int cz = -1; cz <= 1; cz++) tick(cx, cz);
+        snapshot();
+
+        StringBuilder out = new StringBuilder();
+        out.append("// Generated by tools/golden-java/McWorldLightGolden.java from the vanilla 1.7.10\n");
+        out.append("// World/Chunk lighting code. Do not edit.\n\n");
+        out.append("/// The script: operation name and up to 12 integer arguments.\n");
+        out.append("pub const OPS: &[(&str, [i32; 12])] = &[\n").append(ops).append("];\n\n");
+        out.append("/// Per snapshot, the state hash of chunks (-2..=2) x (-2..=2), x-major.\n");
+        out.append("pub const SNAPSHOTS: &[[u64; 25]] = &[\n").append(snaps).append("];\n");
+        Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
+        System.out.println("wrote " + args[0] + " (" + snapshotCount + " snapshots)");
+    }
+}
