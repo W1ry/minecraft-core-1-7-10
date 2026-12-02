@@ -671,7 +671,13 @@ impl Server {
                         return;
                     }
                     // Its effects go out after the packet, without this player.
-                    let used = self.world.edit(|w| b.on_block_activated(w, x, y, z));
+                    let player = Placer {
+                        yaw: player.rotation.0,
+                        pitch: player.rotation.1,
+                    };
+                    let used = self
+                        .world
+                        .edit(|w| b.on_block_activated_by(w, x, y, z, player));
                     if used {
                         return;
                     }

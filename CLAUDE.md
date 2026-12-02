@@ -76,7 +76,7 @@ Done:
 - Farming: hoes and farmland, wheat, carrots and potatoes, cactus and sugar cane, pumpkin and melon stems, vines.
 - Fire: flint and steel, fire charges, spreading and burning away, burning forever on netherrack, still lava setting fire.
 - Ray tracing (`World.rayTraceBlocks` with every block's selection bounds) and buckets of water and lava.
-- Redstone power sources: levers, buttons, redstone torches (with burnout), blocks of redstone, and doors opened by power; redstone dust and repeaters.
+- Redstone power sources: levers, buttons, redstone torches (with burnout), blocks of redstone, and doors opened by power; redstone dust and repeaters; trap doors and fence gates.
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
@@ -197,6 +197,7 @@ Expected to work:
 19. Levers go on walls, floors and ceilings and click on and off; buttons go on walls and come back out after a second (wooden ones after a second and a half). A redstone torch goes out when the block it stands on is powered and powers the block above it; flipped too fast it burns out with a fizz and comes back later. Iron and wooden doors open next to a powered lever, button, torch or block of redstone, or a block powered by one, and close again.
 20. Redstone dust goes on solid tops and glowstone, carries power fifteen blocks (one less per block), climbs up and down one-block steps, powers the block it lies on and what it points into (doors, a block with a torch on it), and drops when its ground is broken.
 21. Repeaters face away from the player, right-clicks cycle their delay, they pass power on after the delay, stretch short pulses to their delay, and stop changing while a powered repeater points into their side.
+22. Trap doors hang on the sides of blocks (glowstone, slabs and stairs too), high or low by where you click, and open by hand or by power; fence gates face the player, open away from whoever opens them, and open and close with a lever.
 
 Expected limitations (not bugs at the current stage):
 - Chests and cocoa beans pop back after placing.

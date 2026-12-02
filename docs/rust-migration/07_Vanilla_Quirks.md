@@ -101,4 +101,6 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | An unpowered repeater's update always switches it on, whatever its input; with no input it then schedules switching off, which stretches a short pulse to the full delay. | `BlockRedstoneDiode.updateTick` | **Kept.** |
 | `isBlockTickScheduledThisTick` builds a `NextTickListEntry` to compare, which takes an id from the global counter and so shifts the order of later updates with equal time and priority. | `WorldServer.isBlockTickScheduledThisTick` | **Kept.** |
 | A repeater placed by `ItemReed` first runs `onBlockAdded` with metadata 0 (notifying the block north of it) and only then gets its facing in `onBlockPlacedBy`. | `ItemReed.onItemUse` | **Kept.** |
+| A trap door that drops because its block went carries on with its update on the now empty spot: next to power it writes metadata 4 into the air and plays the door sound again. | `BlockTrapDoor.onNeighborBlockChange` | **Kept.** |
+| A fence gate opened from its back turns round to open away from the player; opened from the front it keeps its facing. | `BlockFenceGate.onBlockActivated` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

@@ -363,6 +363,20 @@ pub trait BlockBehavior: Send + Sync + Debug {
         false
     }
 
+    /// `onBlockActivated` by a player looking along `player` (by default
+    /// [`Self::on_block_activated`]).
+    fn on_block_activated_by(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        player: Placer,
+    ) -> bool {
+        let _ = player;
+        self.on_block_activated(w, x, y, z)
+    }
+
     /// `onBlockHarvested(metadata, player)` before a player removes it.
     fn on_block_harvested(
         &self,
@@ -4285,6 +4299,234 @@ impl BlockBehavior for Repeater {
     }
 }
 
+/// `BlockTrapDoor.isValidSupportBlock`: an opaque full block, glowstone,
+/// a slab or stairs.
+fn trapdoor_support(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    let id = w.block(x, y, z);
+    let Some(def) = w.blocks().def(id) else {
+        return false;
+    };
+    (def.material.opaque && def.info.render_as_normal)
+        || def.info.name == "minecraft:glowstone"
+        || matches!(
+            def.info.class,
+            "BlockStoneSlab" | "BlockWoodSlab" | "BlockStairs"
+        )
+}
+
+/// `BlockTrapDoor`: hangs on the side of a block, opened by hand or by
+/// power, dropping when its block goes.
+#[derive(Debug)]
+struct TrapDoor {
+    id: u16,
+    iron: bool,
+}
+
+impl TrapDoor {
+    /// The block it hangs on.
+    fn support(meta: i32, x: i32, z: i32) -> (i32, i32) {
+        match meta & 3 {
+            0 => (x, z + 1),
+            1 => (x, z - 1),
+            2 => (x + 1, z),
+            _ => (x - 1, z),
+        }
+    }
+
+    /// `func_150120_a`: opens or closes for power, with the door sound.
+    fn set_open(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, open: bool) {
+        let meta = i32::from(w.metadata(x, y, z));
+        if (meta & 4 > 0) != open {
+            w.set_metadata_with_notify(x, y, z, meta ^ 4, 2);
+            w.play_aux_sfx(false, 1003, x, y, z, 0);
+        }
+    }
+}
+
+impl BlockBehavior for TrapDoor {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "canPlaceBlockOnSide"
+                | "onBlockActivated"
+                | "onBlockPlaced"
+                // An empty override.
+                | "onBlockClicked"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+                | "collisionRayTrace"
+        )
+    }
+
+    fn can_place_block_on_side(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+    ) -> bool {
+        let (sx, sz) = match side {
+            2 => (x, z + 1),
+            3 => (x, z - 1),
+            4 => (x + 1, z),
+            5 => (x - 1, z),
+            _ => return false,
+        };
+        trapdoor_support(w, sx, y, sz)
+    }
+
+    fn on_block_placed(&self, side: i32, hit: (f32, f32, f32), _metadata: i32) -> i32 {
+        let mut meta = match side {
+            3 => 1,
+            4 => 2,
+            5 => 3,
+            _ => 0,
+        };
+        if side != 1 && side != 0 && hit.1 > 0.5 {
+            meta |= 8;
+        }
+        meta
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2).or_else(|| w.check_reactions(x, y, z, self.id))
+    }
+
+    fn on_block_activated_by(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _player: Placer,
+    ) -> bool {
+        if self.iron {
+            return true;
+        }
+        let meta = i32::from(w.metadata(x, y, z));
+        w.set_metadata_with_notify(x, y, z, meta ^ 4, 2);
+        w.play_aux_sfx(true, 1003, x, y, z, 0);
+        true
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        neighbor: u16,
+    ) {
+        let meta = i32::from(w.metadata(x, y, z));
+        let (sx, sz) = Self::support(meta, x, z);
+        if !trapdoor_support(w, sx, y, sz) {
+            set_block_to_air(w, x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta as u8, 0);
+        }
+        // Vanilla goes on, even where the trap door just went.
+        let powered = indirectly_powered(w, x, y, z);
+        let neighbour_powers = w
+            .blocks()
+            .def(neighbor)
+            .is_some_and(|d| d.info.can_provide_power);
+        if powered || neighbour_powers {
+            Self::set_open(w, x, y, z, powered);
+        }
+    }
+}
+
+/// `BlockFenceGate`: swings open away from the player who opens it, or by
+/// power.
+#[derive(Debug)]
+struct FenceGate;
+
+impl FenceGate {
+    fn facing(yaw: f32) -> i32 {
+        (mc_core::math::floor_double(f64::from(yaw * 4.0 / 360.0) + 0.5) & 3) % 4
+    }
+}
+
+impl BlockBehavior for FenceGate {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "canPlaceBlockAt"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+                | "onBlockPlacedBy"
+                | "onBlockActivated"
+                | "onNeighborBlockChange"
+        )
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        w.blocks()
+            .def(w.block(x, y - 1, z))
+            .is_some_and(|d| d.material.solid)
+            && default_can_place(w, x, y, z)
+    }
+
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        w.set_metadata_with_notify(x, y, z, Self::facing(placer.yaw), 2);
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+    }
+
+    fn on_block_activated_by(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        player: Placer,
+    ) -> bool {
+        let mut meta = i32::from(w.metadata(x, y, z));
+        if meta & 4 != 0 {
+            w.set_metadata_with_notify(x, y, z, meta & !4, 2);
+        } else {
+            // It opens away from the player.
+            let facing = Self::facing(player.yaw);
+            if meta & 3 == (facing + 2) % 4 {
+                meta = facing;
+            }
+            w.set_metadata_with_notify(x, y, z, meta | 4, 2);
+        }
+        w.play_aux_sfx(true, 1003, x, y, z, 0);
+        true
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        neighbor: u16,
+    ) {
+        let meta = i32::from(w.metadata(x, y, z));
+        let powered = indirectly_powered(w, x, y, z);
+        let neighbour_powers = w
+            .blocks()
+            .def(neighbor)
+            .is_some_and(|d| d.info.can_provide_power);
+        if !(powered || neighbour_powers) {
+            return;
+        }
+        let open = meta & 4 != 0;
+        if powered && !open {
+            w.set_metadata_with_notify(x, y, z, meta | 4, 2);
+            w.play_aux_sfx(false, 1003, x, y, z, 0);
+        } else if !powered && open {
+            w.set_metadata_with_notify(x, y, z, meta & !4, 2);
+            w.play_aux_sfx(false, 1003, x, y, z, 0);
+        }
+    }
+}
+
 pub(crate) fn vanilla_behavior(
     id: u16,
     class: &str,
@@ -4372,6 +4614,11 @@ pub(crate) fn vanilla_behavior(
         }),
         "BlockCompressedPowered" => Arc::new(RedstoneBlock),
         "BlockRedstoneWire" => Arc::new(Wire::new(id)),
+        "BlockTrapDoor" => Arc::new(TrapDoor {
+            id,
+            iron: blocks.def(id)?.material.name == "iron",
+        }),
+        "BlockFenceGate" => Arc::new(FenceGate),
         "BlockRedstoneRepeater" => Arc::new(Repeater {
             id,
             powered: blocks.def(id)?.info.name == "minecraft:powered_repeater",

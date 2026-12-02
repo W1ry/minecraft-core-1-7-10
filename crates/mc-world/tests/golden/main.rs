@@ -133,6 +133,11 @@ fn lighting_matches_vanilla() {
     let mut item_rand = JavaRandom::new(0);
     // BlockRedstoneTorch's toggle list for the world.
     let mut toggles = Vec::new();
+    // The generator's player's rotation (activate uses it).
+    let mut player_look = Placer {
+        yaw: 0.0,
+        pitch: 0.0,
+    };
 
     for (step, &(name, a)) in vectors::OPS.iter().enumerate() {
         if name == "seed" {
@@ -275,11 +280,13 @@ fn lighting_matches_vanilla() {
             "use" => {
                 let item = items.get(a[0]).unwrap();
                 let mut stack = ItemStack::new(a[0] as u16, 64, a[1]);
+                // The generator's player keeps the last yaw it was given.
+                player_look = Placer {
+                    yaw: f32::from_bits(a[9] as u32),
+                    pitch: 0.0,
+                };
                 let user = User {
-                    placer: Placer {
-                        yaw: f32::from_bits(a[9] as u32),
-                        pitch: 0.0,
-                    },
+                    placer: player_look,
                     bounding_box: AxisAlignedBB::new(1000.2, 100.0, 1000.2, 1000.8, 101.8, 1000.8),
                 };
                 let hit = (a[6] as f32 / 16.0, a[7] as f32 / 16.0, a[8] as f32 / 16.0);
@@ -333,10 +340,9 @@ fn lighting_matches_vanilla() {
             }
             "activate" => {
                 let id = light.block_id(a[0], a[1], a[2]);
-                let used = blocks
-                    .behavior(id)
-                    .cloned()
-                    .is_some_and(|b| b.on_block_activated(&mut light, a[0], a[1], a[2]));
+                let used = blocks.behavior(id).cloned().is_some_and(|b| {
+                    b.on_block_activated_by(&mut light, a[0], a[1], a[2], player_look)
+                });
                 assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
             }
             "drop_block" => light.drop_block_as_item(a[0], a[1], a[2], a[3]),
@@ -349,6 +355,10 @@ fn lighting_matches_vanilla() {
                     f64::from(a[4]) / 16.0,
                 );
                 let look = (f32::from_bits(a[5] as u32), f32::from_bits(a[6] as u32));
+                player_look = Placer {
+                    yaw: look.0,
+                    pitch: look.1,
+                };
                 let liquids = item.name == "minecraft:bucket";
                 let hit = light.player_look_hit(feet, look, liquids).expect("ported");
                 let used = match hit {

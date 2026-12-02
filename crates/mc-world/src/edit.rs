@@ -1403,6 +1403,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     ) -> PlaceOutcome {
         let (Some(block), Some(metadata)) = (item.block, item_block_metadata(item, stack.damage()))
         else {
+            // Item.onItemUse does nothing unless the item overrides it.
+            if !item.overrides.contains(&"onItemUse") {
+                return PlaceOutcome::Refused;
+            }
             return PlaceOutcome::Unsupported(Unsupported {
                 block: item.block.unwrap_or(0),
                 what: "onItemUse",

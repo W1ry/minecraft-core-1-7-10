@@ -1397,6 +1397,61 @@ public class McWorldLightGolden {
         ticks(6);
         snapshot();
 
+        // Trap doors and fence gates (chunk (-1, 0)): trap doors on the four
+        // faces of a wall (low and high), on a slab, stairs and glowstone,
+        // not on glass; opened by hand and by a lever; dropping when their
+        // block goes (also next to a powered lever). Fence gates facing the
+        // player, opening away from the player who opens them, not on a
+        // snow layer, opened and closed by a lever.
+        seed(4444);
+        fill(-14, 5, 4, -8, 6, 4, 1, 0);
+        use(96, 0, -14, 5, 4, 3, 8, 4, 16, 0.0F);
+        use(96, 0, -13, 5, 4, 3, 8, 12, 16, 0.0F);
+        use(96, 0, -11, 5, 4, 2, 8, 8, 0, 0.0F);
+        use(96, 0, -8, 5, 4, 5, 16, 8, 8, 0.0F);
+        use(96, 0, -14, 6, 4, 4, 0, 8, 8, 0.0F);
+        use(96, 0, -11, 6, 4, 1, 8, 16, 8, 0.0F);
+        setBlock(-10, 5, 8, 20, 0);
+        use(96, 0, -10, 5, 8, 3, 8, 8, 16, 0.0F);
+        setBlock(-8, 5, 8, 44, 0);
+        use(96, 0, -8, 5, 8, 3, 8, 4, 16, 0.0F);
+        setBlock(-6, 5, 8, 53, 0);
+        use(96, 0, -6, 5, 8, 3, 8, 4, 16, 0.0F);
+        setBlock(-12, 5, 8, 89, 0);
+        use(96, 0, -12, 5, 8, 3, 8, 4, 16, 0.0F);
+        use(69, 0, -12, 5, 4, 3, 8, 8, 16, 0.0F);
+        activate(-14, 5, 5);
+        activate(-14, 5, 5);
+        activate(-14, 5, 5);
+        activate(-12, 5, 5);
+        snapshot();
+        activate(-12, 5, 5);
+        activate(-12, 5, 5);
+        setBlock(-13, 5, 4, 0, 0);
+        setBlock(-8, 5, 4, 0, 0);
+        snapshot();
+        use(107, 0, -10, 4, 1, 1, 8, 16, 8, 0.0F);
+        use(107, 0, -8, 4, 1, 1, 8, 16, 8, 90.0F);
+        setBlock(-6, 5, 1, 78, 0);
+        use(107, 0, -6, 5, 1, 1, 8, 16, 8, 0.0F);
+        use(107, 0, -12, 4, 2, 1, 8, 16, 8, 50.0F);
+        setBlock(-4, 5, 2, 50, 5);
+        use(107, 0, -4, 5, 2, 1, 8, 16, 8, 0.0F);
+        use(280, 0, -12, 4, 1, 1, 8, 16, 8, 130.0F);
+        activate(-12, 5, 2);
+        use(280, 0, -12, 4, 1, 1, 8, 16, 8, 180.0F);
+        activate(-10, 5, 1);
+        activate(-10, 5, 1);
+        use(280, 0, -12, 4, 1, 1, 8, 16, 8, 0.0F);
+        activate(-10, 5, 1);
+        use(280, 0, -12, 4, 1, 1, 8, 16, 8, 270.0F);
+        activate(-8, 5, 1);
+        use(69, 0, -8, 4, 2, 1, 8, 16, 8, 0.0F);
+        activate(-8, 5, 2);
+        activate(-8, 5, 2);
+        activate(-8, 5, 2);
+        snapshot();
+
         // Random ticks (WorldServer.func_147456_g) around a player in
         // chunk (0, 0): the active chunks in HashSet order, the light check,
         // cave ambience, water freezing in a cold biome, and the random
