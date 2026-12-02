@@ -78,6 +78,7 @@ Done:
 - Ray tracing (`World.rayTraceBlocks` with every block's selection bounds) and buckets of water and lava.
 - Redstone power sources: levers, buttons, redstone torches (with burnout), blocks of redstone, and doors opened by power; redstone dust and repeaters; trap doors and fence gates; pressure plates; pistons (block events and the piston tile entity).
 - Survival digging: dig progress and `S25` cracks, tool speeds and harvest rules, tool wear, silk touch, fortune, shears; drops of stone, dirt, planks, wool, glass, obsidian, clay, bookshelves, glowstone, cobwebs and huge mushrooms; ores with experience orbs, picked up into the experience bar.
+- Health, food, damage, death and respawn: `FoodStats` (hunger, saturation, natural regeneration, starvation), armour and protection enchantments, absorption and hurt resistance, fall damage (and farmland trampling), void damage below `y = -64`, death messages, inventory/XP drops on death, and `C16` -> `S07` respawn (with `keepInventory`).
 
 Unported block callbacks are refused through `mc_world::edit::Unsupported`, never stubbed. `docs/rust-migration/06_Migration_Checklist.md` is the authoritative list of open items.
 
@@ -203,14 +204,15 @@ Expected to work:
 24. Pistons face away from the player (up or down when placed close above or below), push up to twelve blocks and items when powered (also from beside the block above them), break torches and plants in the way, cannot move obsidian; sticky pistons pull their block back.
 25. In survival, blocks break after the vanilla time for the held tool (faster with the right tool and efficiency, slower in water or in the air), others see the cracks, and the right tool drops the block (grass gives dirt, gravel sometimes flint, logs and leaves themselves with silk touch or shears); stone gives cobblestone, glass and packed ice nothing, glowstone dust, clay balls, bookshelves books, cobwebs string (with a sword or shears); stone-type blocks dug by hand drop nothing; tools wear out and break with a sound; ice dug by hand leaves water.
 26. Ores drop coal, diamonds, lapis, emeralds and quartz (more with fortune; iron and gold ore themselves) and experience orbs that fly to a player close by and fill the experience bar with the orb sound, with the level-up sound every fifth level.
+27. In survival, falling more than three blocks deals fall damage (reduced by armour/feather falling; farmland is trampled on landing), falling into the void (`y < -64`) kills the player, hunger drains and starves on empty (or heals when full), death broadcasts the death message and drops the inventory and experience (unless `keepInventory` is on), and clicking Respawn (`C16`) respawns the player at spawn with full health and food.
 
 Expected limitations (not bugs at the current stage):
 - Chests and cocoa beans pop back after placing.
 - Edits whose reactions would read power from comparators, tripwire hooks, detector rails and other unported sources are refused.
 - Edits next to blocks that are not ported yet (cocoa, comparators, chests...) are refused; water and lava wait at such blocks instead of flowing past them.
-- Saplings do not grow (tree generation) and cocoa does not grow: their random ticks are not ported yet. Fire that would light TNT or a nether portal waits (neither is ported), and fire does not hurt players. Bone meal does nothing, farmland is not trampled and cactus does not hurt.
-- Damage, death and knockback between players do nothing.
-- In survival, redstone ore and other blocks whose drops are not ported yet cannot be broken: they come back. Food does not go down yet.
+- Saplings do not grow (tree generation) and cocoa does not grow: their random ticks are not ported yet. Fire that would light TNT or a nether portal waits (neither is ported). Bone meal does nothing.
+- Fire, lava, drowning, suffocation and cactus damage, and PvP damage/knockback between players are not ported yet.
+- In survival, redstone ore and other blocks whose drops are not ported yet cannot be broken: they come back.
 - Right-clicking workbenches, chests and furnaces does nothing.
 
 When the user reports a problem, ask for what they did, what they saw, and the server window output (`ERROR`/`WARN` lines, or everything after a crash).

@@ -118,4 +118,7 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | An experience orb's bounce (`motionY *= -0.9` on the ground) never does anything: landing has already zeroed `motionY`. | `EntityXPOrb.onUpdate` | **Kept.** |
 | An orb keeps flying to a player who logged out (it holds the player object, frozen where it left). | `EntityXPOrb.closestPlayer` | **Fixed** (it looks for another player). |
 | Experience orbs are dropped by ores even with `doTileDrops` off. | `Block.dropXpOnBlockBreak` | **Kept.** |
+| `EntityPlayerMP.updateFallState` is empty; only `handleFalling` (driven by client movement packets) counts the fall and triggers `fall` / `onFallenUpon`. | `EntityPlayerMP.updateFallState`, `EntityPlayerMP.handleFalling` | **Kept.** |
+| On dedicated servers with `pvp` enabled, fall damage bypasses spawn protection (`field_147101_bU`). | `EntityPlayerMP.attackEntityFrom` | **Kept.** |
+| The `showDeathMessages` game rule does not exist in 1.7.10: death messages are always broadcast to all players. | `EntityPlayerMP.onDeath` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

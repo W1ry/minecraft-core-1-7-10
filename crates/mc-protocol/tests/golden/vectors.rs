@@ -152,6 +152,8 @@ pub const PACKETS: &[PacketCase] = &[
     PacketCase { name: "s03_time_zero_frozen", state: 0, clientbound: true, id: 3, body: "0000000000000005ffffffffffffffff" },
     PacketCase { name: "s03_time_running", state: 0, clientbound: true, id: 3, body: "0000000000005dc00000000000004650" },
     PacketCase { name: "s05_spawn", state: 0, clientbound: true, id: 5, body: "000000000000004000000000" },
+    PacketCase { name: "s07_respawn", state: 0, clientbound: true, id: 7, body: "ffffffff030204666c6174" },
+    PacketCase { name: "s19_entity_status", state: 0, clientbound: true, id: 26, body: "ffffffd602" },
     PacketCase { name: "s06_health", state: 0, clientbound: true, id: 6, body: "41a00000001440a00000" },
     PacketCase { name: "s09_held_item", state: 0, clientbound: true, id: 9, body: "03" },
     PacketCase { name: "s1f_experience", state: 0, clientbound: true, id: 31, body: "3f000000001104d2" },

@@ -155,6 +155,9 @@ fn lighting_matches_vanilla() {
     let mut miner_held: Option<ItemStack> = None;
     let mut miner_armor: [Option<ItemStack>; 4] = Default::default();
     let mut miner_rand = JavaRandom::new(0);
+    let mut miner_health = mc_world::living::PlayerHealth::default();
+    let mut enchantment_rand = JavaRandom::new(0);
+    let mut pending_health: Option<[i32; 12]> = None;
     // Block events (WorldServer's queue), the piston tile entities in
     // ticking order, and the block events sent (S24), as the generator
     // recorded them and as the port ran them.
@@ -258,6 +261,93 @@ fn lighting_matches_vanilla() {
         if name == "seed_world" {
             random.update_lcg = a[0];
             random.ambient_countdown = a[1];
+            continue;
+        }
+        if name == "armor" {
+            miner_armor[a[0] as usize] = (a[1] != 0).then(|| {
+                let mut s = ItemStack::new(a[1] as u16, 1, a[2]);
+                if a[3] >= 0 {
+                    add_enchantment(&mut s, a[3], a[4]);
+                }
+                s
+            });
+            continue;
+        }
+        if name == "health" {
+            let h = &mut miner_health;
+            h.set_health(f32::from_bits(a[0] as u32));
+            h.absorption = f32::from_bits(a[1] as u32).max(0.0);
+            h.food.level = a[2];
+            h.food.saturation = f32::from_bits(a[3] as u32);
+            h.food.exhaustion = f32::from_bits(a[4] as u32);
+            h.food.timer = a[5];
+            h.hurt_resistant_time = 0;
+            h.last_damage = 0.0;
+            miner_rand = JavaRandom::new(i64::from(a[6]));
+            enchantment_rand = JavaRandom::new(i64::from(a[6]) + 1);
+            rand = JavaRandom::new(i64::from(a[6]) + 2);
+            continue;
+        }
+        if name == "resist" {
+            for _ in 0..a[0] {
+                if miner_health.hurt_resistant_time > 0 {
+                    miner_health.hurt_resistant_time -= 1;
+                }
+            }
+            continue;
+        }
+        if name == "hurt" || name == "food_ticks" {
+            let result = if name == "hurt" {
+                let source = [
+                    mc_world::living::DamageSource::InFire,
+                    mc_world::living::DamageSource::OnFire,
+                    mc_world::living::DamageSource::Lava,
+                    mc_world::living::DamageSource::InWall,
+                    mc_world::living::DamageSource::Drown,
+                    mc_world::living::DamageSource::Starve,
+                    mc_world::living::DamageSource::Cactus,
+                    mc_world::living::DamageSource::Fall,
+                    mc_world::living::DamageSource::OutOfWorld,
+                    mc_world::living::DamageSource::Generic,
+                ][a[0] as usize];
+                let mut hit = mc_world::living::ArmorHit {
+                    armor: &mut miner_armor,
+                    items: &items,
+                    rand: &mut miner_rand,
+                    world_rand: &mut rand,
+                    enchantment_rand: &mut enchantment_rand,
+                    broke: Vec::new(),
+                };
+                let armor = (!source.is_absolute()).then_some(&mut hit);
+                i32::from(miner_health.attack(source, f32::from_bits(a[1] as u32), false, armor).is_some())
+            } else {
+                for _ in 0..a[0] {
+                    if miner_health.food_tick(difficulty, true) {
+                        miner_health.attack(mc_world::living::DamageSource::Starve, 1.0, false, None);
+                    }
+                }
+                0
+            };
+            let h = &miner_health;
+            let dmg = |i: usize| miner_armor[i].as_ref().map_or(-1, ItemStack::damage);
+            pending_health = Some([
+                result,
+                h.health.to_bits() as i32,
+                h.absorption.to_bits() as i32,
+                h.hurt_resistant_time,
+                h.food.level,
+                h.food.saturation.to_bits() as i32,
+                h.food.exhaustion.to_bits() as i32,
+                h.food.timer,
+                dmg(0),
+                dmg(1),
+                dmg(2),
+                dmg(3),
+            ]);
+            continue;
+        }
+        if name == "hurt_state" || name == "food_state" {
+            assert_eq!(pending_health.take(), Some(a), "step {step}: {name}");
             continue;
         }
         if name == "miner" {

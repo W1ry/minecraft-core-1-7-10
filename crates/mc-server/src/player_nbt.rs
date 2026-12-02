@@ -64,22 +64,30 @@ impl Player {
         };
         self.on_ground = nbt.get_bool("OnGround");
 
-        // EntityLivingBase: HealF, else the legacy short Health.
-        self.health = if nbt.has_key_of_type("HealF", tag_id::ANY_NUMERIC) {
+        // EntityLivingBase: HealF, else the legacy short Health (setHealth
+        // clamps it).
+        let l = &mut self.living;
+        let health = if nbt.has_key_of_type("HealF", tag_id::ANY_NUMERIC) {
             nbt.get_float("HealF")
         } else if nbt.tag_id("Health") == tag_id::FLOAT {
             nbt.get_float("Health")
         } else if nbt.tag_id("Health") == tag_id::SHORT {
             f32::from(nbt.get_short("Health"))
         } else {
-            self.health
+            l.health
         };
+        l.set_health(health);
+        l.absorption = nbt.get_float("AbsorptionAmount").max(0.0);
+        l.hurt_time = i32::from(nbt.get_short("HurtTime"));
+        l.death_time = i32::from(nbt.get_short("DeathTime"));
         // FoodStats.readNBT.
         if nbt.has_key_of_type("foodLevel", tag_id::ANY_NUMERIC) {
-            self.food = nbt.get_int("foodLevel");
-            self.saturation = nbt.get_float("foodSaturationLevel");
-            self.exhaustion = nbt.get_float("foodExhaustionLevel");
+            l.food.level = nbt.get_int("foodLevel");
+            l.food.timer = nbt.get_int("foodTickTimer");
+            l.food.saturation = nbt.get_float("foodSaturationLevel");
+            l.food.exhaustion = nbt.get_float("foodExhaustionLevel");
         }
+        self.fall_distance = nbt.get_float("FallDistance");
         self.experience_bar = nbt.get_float("XpP");
         self.experience_level = nbt.get_int("XpLevel");
         self.experience_total = nbt.get_int("XpTotal");
@@ -97,9 +105,8 @@ impl Player {
             self.flying = abilities.get_bool("flying");
         }
         // The watched values: health, absorption, score.
-        self.entity
-            .set_absorption(nbt.get_float("AbsorptionAmount"));
-        self.entity.set_health(self.health);
+        self.entity.set_absorption(self.living.absorption);
+        self.entity.set_health(self.living.health);
         self.entity.set_score(nbt.get_int("Score"));
         // EntityPlayer: Inventory + SelectedItemSlot.
         self.inventory.read_player_nbt(nbt, items);
@@ -121,23 +128,18 @@ impl Player {
             }
         };
         // Entity
-        default("FallDistance", Tag::Float(0.0));
         default("Fire", Tag::Short(0));
         default("Air", Tag::Short(300));
         default("Invulnerable", Tag::Byte(0));
         default("PortalCooldown", Tag::Int(0));
         // EntityLivingBase
-        default("HurtTime", Tag::Short(0));
-        default("DeathTime", Tag::Short(0));
         default("AttackTime", Tag::Short(0));
-        default("AbsorptionAmount", Tag::Float(0.0));
         // EntityPlayer
         default("Inventory", Tag::List(NbtList::default()));
         default("SelectedItemSlot", Tag::Int(0));
         default("Sleeping", Tag::Byte(0));
         default("SleepTimer", Tag::Short(0));
         default("Score", Tag::Int(0));
-        default("foodTickTimer", Tag::Int(0));
         default("EnderItems", Tag::List(NbtList::default()));
 
         c.insert(
@@ -164,16 +166,22 @@ impl Player {
             c.set_long("UUIDMost", most as i64);
             c.set_long("UUIDLeast", least as i64);
         }
-        c.set_float("HealF", self.health);
-        c.set_short("Health", self.health.ceil() as i16);
+        let l = &self.living;
+        c.set_float("FallDistance", self.fall_distance);
+        c.set_float("HealF", l.health);
+        c.set_short("Health", l.health.ceil() as i16);
+        c.set_short("HurtTime", l.hurt_time as i16);
+        c.set_short("DeathTime", l.death_time as i16);
+        c.set_float("AbsorptionAmount", l.absorption);
         c.set_float("XpP", self.experience_bar);
         c.set_int("XpLevel", self.experience_level);
         c.set_int("XpTotal", self.experience_total);
         c.set_int("Score", self.entity.score());
         self.inventory.write_player_nbt(&mut c);
-        c.set_int("foodLevel", self.food);
-        c.set_float("foodSaturationLevel", self.saturation);
-        c.set_float("foodExhaustionLevel", self.exhaustion);
+        c.set_int("foodLevel", l.food.level);
+        c.set_int("foodTickTimer", l.food.timer);
+        c.set_float("foodSaturationLevel", l.food.saturation);
+        c.set_float("foodExhaustionLevel", l.food.exhaustion);
 
         let caps = self.abilities();
         let mut abilities = NbtCompound::new();

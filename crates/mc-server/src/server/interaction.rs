@@ -177,6 +177,9 @@ impl Server {
 
     /// `processPlayerDigging`.
     pub(super) fn handle_digging(&mut self, index: usize, p: &PlayerDigging) {
+        if self.players[index].living.health <= 0.0 {
+            return;
+        }
         match p.status {
             4 => self.drop_held_item(index, false),
             3 => self.drop_held_item(index, true),
@@ -230,7 +233,7 @@ impl Server {
 
     /// `renderBrokenItemStack`'s `EntityPlayer.playSound("random.break")`:
     /// `playSoundToNearExcept`, so the player's own client plays it alone.
-    fn play_break_sound(&self, index: usize, pitch: f32) {
+    pub(super) fn play_break_sound(&self, index: usize, pitch: f32) {
         let pos = self.players[index].pos;
         let packet = SoundEffect::new("random.break", pos.0, pos.1, pos.2, 0.8, pitch);
         self.send_to_all_near(Some(index), pos, 16.0, &packet);
@@ -380,7 +383,7 @@ impl Server {
         if p.xp_cooldown > 0 {
             p.xp_cooldown -= 1;
         }
-        if p.health <= 0.0 {
+        if p.living.health <= 0.0 {
             return;
         }
         let half = f64::from(0.6_f32 / 2.0);
@@ -616,6 +619,9 @@ impl Server {
 
     /// `processPlayerBlockPlacement`.
     pub(super) fn handle_placement(&mut self, index: usize, p: &PlayerBlockPlacement) {
+        if self.players[index].living.health <= 0.0 {
+            return;
+        }
         let (x, y, z) = (p.x, i32::from(p.y), p.z);
         let side = i32::from(p.direction);
         let held = self.players[index].inventory.current_stack().cloned();

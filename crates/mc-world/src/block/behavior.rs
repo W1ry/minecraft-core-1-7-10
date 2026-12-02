@@ -517,6 +517,11 @@ pub trait BlockBehavior: Send + Sync + Debug {
         None
     }
 
+    /// `onFallenUpon` by a player landing on the block.
+    fn on_fallen_upon(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, fall_distance: f32) {
+        let _ = (w, x, y, z, fall_distance);
+    }
+
     /// `onBlockClicked`: a player started hitting the block.
     fn on_block_clicked(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
         let _ = (w, x, y, z);
@@ -2207,7 +2212,7 @@ impl Farmland {
 
 impl BlockBehavior for Farmland {
     fn ports(&self, hook: &str) -> bool {
-        // onFallenUpon (trampling) needs living entities falling.
+        // onFallenUpon: players only (mobs are not ported).
         matches!(
             hook,
             "updateTick"
@@ -2215,7 +2220,16 @@ impl BlockBehavior for Farmland {
                 | "getItemDropped"
                 | "getCollisionBoundingBoxFromPool"
                 | "getItem"
+                | "onFallenUpon"
         )
+    }
+
+    fn on_fallen_upon(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, fall_distance: f32) {
+        // A player tramples it whatever mobGriefing says.
+        if w.rand().next_float() < fall_distance - 0.5 {
+            let dirt = w.blocks().id_from_name("dirt").unwrap_or(3);
+            w.set_block_with_flags(x, y, z, dirt, 0, 3);
+        }
     }
 
     fn reach(&self) -> i32 {

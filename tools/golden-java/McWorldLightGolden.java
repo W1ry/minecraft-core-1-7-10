@@ -545,6 +545,87 @@ public class McWorldLightGolden {
             bits(f.getFloat(miner.getFoodStats())));
     }
 
+    static final net.minecraft.util.DamageSource[] SOURCES = {
+        net.minecraft.util.DamageSource.inFire, net.minecraft.util.DamageSource.onFire,
+        net.minecraft.util.DamageSource.lava, net.minecraft.util.DamageSource.inWall,
+        net.minecraft.util.DamageSource.drown, net.minecraft.util.DamageSource.starve,
+        net.minecraft.util.DamageSource.cactus, net.minecraft.util.DamageSource.fall,
+        net.minecraft.util.DamageSource.outOfWorld, net.minecraft.util.DamageSource.generic,
+    };
+
+    static Field foodField(String name) throws Exception {
+        Field f = net.minecraft.util.FoodStats.class.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
+
+    /** Armour piece slot (0 boots .. 3 helmet): item (0: none), damage, an enchantment. */
+    static void armor(int slot, int item, int damage, int ench, int lvl) {
+        op("armor", slot, item, damage, ench, lvl);
+        ItemStack s = null;
+        if (item != 0) {
+            s = new ItemStack(Item.getItemById(item), 1, damage);
+            if (ench >= 0) s.addEnchantment(net.minecraft.enchantment.Enchantment.enchantmentsList[ench], lvl);
+        }
+        miner.inventory.armorInventory[slot] = s;
+    }
+
+    /** The miner's health, absorption and food; no hurt resistance; the
+     *  player, enchantment and world rands seeded. */
+    static void health(float health, float absorption, int food, float sat, float exh, int timer, int seed) throws Exception {
+        op("health", bits(health), bits(absorption), food, bits(sat), bits(exh), timer, seed);
+        miner.setHealth(health);
+        miner.setAbsorptionAmount(absorption);
+        net.minecraft.util.FoodStats f = miner.getFoodStats();
+        foodField("foodLevel").setInt(f, food);
+        foodField("foodSaturationLevel").setFloat(f, sat);
+        foodField("foodExhaustionLevel").setFloat(f, exh);
+        foodField("foodTimer").setInt(f, timer);
+        miner.hurtResistantTime = 0;
+        Field last = net.minecraft.entity.EntityLivingBase.class.getDeclaredField("lastDamage");
+        last.setAccessible(true);
+        last.setFloat(miner, 0.0F);
+        miner.getRNG().setSeed(seed);
+        Field er = net.minecraft.enchantment.EnchantmentHelper.class.getDeclaredField("enchantmentRand");
+        er.setAccessible(true);
+        ((Random) er.get(null)).setSeed(seed + 1);
+        world.rand.setSeed(seed + 2);
+    }
+
+    /** The miner's state after a step: health, absorption, hurt resistance,
+     *  food, saturation, exhaustion, timer, armour damages (-1: none). */
+    static void healthState(String name, int result) throws Exception {
+        net.minecraft.util.FoodStats f = miner.getFoodStats();
+        int[] armor = new int[4];
+        for (int i = 0; i < 4; i++) {
+            ItemStack s = miner.inventory.armorInventory[i];
+            armor[i] = s == null ? -1 : s.getMetadata();
+        }
+        op(name, result, bits(miner.getHealth()), bits(miner.getAbsorptionAmount()), miner.hurtResistantTime,
+            f.getFoodLevel(), bits(f.getSaturationLevel()), bits(foodField("foodExhaustionLevel").getFloat(f)),
+            foodField("foodTimer").getInt(f), armor[0], armor[1], armor[2], armor[3]);
+    }
+
+    /** EntityPlayer.attackEntityFrom(source, amount). */
+    static void hurt(int source, float amount) throws Exception {
+        op("hurt", source, bits(amount));
+        boolean r = miner.attackEntityFrom(SOURCES[source], amount);
+        healthState("hurt_state", r ? 1 : 0);
+    }
+
+    /** EntityPlayerMP.onUpdate's hurtResistantTime countdown, n ticks. */
+    static void resist(int n) {
+        op("resist", n);
+        for (int i = 0; i < n; i++) if (miner.hurtResistantTime > 0) --miner.hurtResistantTime;
+    }
+
+    /** FoodStats.onUpdate, n times. */
+    static void foodTicks(int n) throws Exception {
+        op("food_ticks", n);
+        for (int i = 0; i < n; i++) miner.getFoodStats().onUpdate(miner);
+        healthState("food_state", 0);
+    }
+
     static void seed(long s) {
         op("seed", (int) s);
         world.rand.setSeed(s);
@@ -1850,6 +1931,60 @@ public class McWorldLightGolden {
         playerHarvest(6, 50, 6);
         playerHarvest(8, 50, 6);
         snapshot();
+        // Health: armour (with protection, fire protection and feather
+        // falling), absorption, hurt resistance, sources that bypass armour,
+        // creative-only sources, armour breaking; then food: hunger from
+        // exhaustion, regeneration, starvation by difficulty.
+        armor(0, 313, 0, 2, 4);
+        armor(1, 312, 0, 0, 3);
+        armor(2, 303, 0, -1, 0);
+        armor(3, 298, 54, 1, 2);
+        health(20.0F, 4.0F, 20, 5.0F, 0.0F, 0, 5);
+        hurt(9, 3.0F);
+        hurt(6, 6.0F);
+        hurt(6, 2.0F);
+        hurt(6, 8.0F);
+        resist(9);
+        hurt(2, 4.0F);
+        resist(20);
+        hurt(7, 6.0F);
+        resist(20);
+        hurt(0, 3.0F);
+        resist(20);
+        hurt(4, 2.0F);
+        resist(20);
+        hurt(5, 1.0F);
+        resist(20);
+        hurt(8, 4.0F);
+        resist(20);
+        hurt(6, 0.0F);
+        hurt(6, 12.0F);
+        resist(12);
+        hurt(6, 1.0F);
+        for (int s = 0; s < 4; s++) armor(s, 0, 0, -1, 0);
+        health(15.0F, 0.0F, 20, 2.0F, 3.5F, 70, 9);
+        foodTicks(1);
+        hurt(9, 0.5F);
+        foodTicks(9);
+        foodTicks(80);
+        foodTicks(200);
+        health(12.0F, 0.0F, 17, 0.0F, 39.0F, 0, 9);
+        foodTicks(10);
+        health(12.0F, 0.0F, 17, 0.0F, 0.0F, 0, 9);
+        foodTicks(5);
+        for (int d = 0; d < 4; d++) {
+            difficulty(d);
+            health(12.0F, 0.0F, 0, 0.0F, 4.5F, 79, 9);
+            foodTicks(1);
+            health(12.0F, 0.0F, 10, 0.0F, 4.5F, 0, 9);
+            foodTicks(1);
+            health(1.5F, 0.0F, 0, 0.0F, 0.0F, 79, 9);
+            foodTicks(1);
+            health(10.5F, 0.0F, 0, 0.0F, 0.0F, 79, 9);
+            foodTicks(1);
+        }
+        difficulty(2);
+
         // Ice by hand on its own: water is left on the stone below.
         fill(1, 50, 1, 14, 53, 14, 0, 0);
         fill(8, 50, 8, 8, 50, 8, 79, 0);

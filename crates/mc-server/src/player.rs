@@ -104,12 +104,18 @@ pub struct Player {
     pub game_type: GameType,
     /// Smoothed round-trip time in ms (`EntityPlayerMP.ping`).
     pub ping: i32,
-    /// Health / food / XP shown to the client.
-    pub health: f32,
-    pub(crate) food: i32,
-    pub(crate) saturation: f32,
-    /// `FoodStats.foodExhaustionLevel`.
-    pub(crate) exhaustion: f32,
+    /// Health, absorption, hurt timers and `FoodStats`.
+    pub living: mc_world::living::PlayerHealth,
+    /// `getCombatTracker()`.
+    pub(crate) combat: mc_world::living::CombatTracker,
+    /// `fallDistance`.
+    pub(crate) fall_distance: f32,
+    /// `inWater` (updated by `handleWaterMovement`).
+    pub(crate) in_water: bool,
+    /// `field_147101_bU`: ticks of spawn protection left.
+    pub(crate) spawn_invulnerable: i32,
+    /// Dead and taken out of the world (`setDead`), waiting to respawn.
+    pub removed: bool,
     /// `ticksExisted` (counted once per server tick).
     pub(crate) ticks_existed: i32,
     /// `xpCooldown`: ticks before the next orb may be taken.
@@ -194,10 +200,12 @@ impl Player {
             on_ground: false,
             game_type,
             ping: 0,
-            health: 20.0,
-            food: 20,
-            saturation: 5.0,
-            exhaustion: 0.0,
+            living: mc_world::living::PlayerHealth::default(),
+            combat: mc_world::living::CombatTracker::default(),
+            fall_distance: 0.0,
+            in_water: false,
+            spawn_invulnerable: 60,
+            removed: false,
             ticks_existed: 0,
             xp_cooldown: 0,
             last_levelup_tick: 0,
@@ -307,7 +315,7 @@ impl Player {
     /// `EntityPlayer.addExhaustion` (nothing while damage is disabled).
     pub(crate) fn add_exhaustion(&mut self, amount: f32) {
         if !self.abilities().invulnerable {
-            self.exhaustion = (self.exhaustion + amount).min(40.0);
+            self.living.food.add_exhaustion(amount);
         }
     }
 
@@ -374,19 +382,19 @@ impl Player {
     }
 
     /// `EntityPlayerMP.onUpdateEntity`: push changed health/food and XP.
-    fn sync_stats(&mut self) {
-        let hungry = self.saturation == 0.0;
-        if self.health != self.sent.health
-            || self.food != self.sent.food
-            || hungry != self.sent.was_hungry
+    pub(crate) fn sync_stats(&mut self) {
+        let food = self.living.food;
+        let health = self.living.health;
+        let hungry = food.saturation == 0.0;
+        if health != self.sent.health || food.level != self.sent.food || hungry != self.sent.was_hungry
         {
             self.connection.send(clientbound::UpdateHealth {
-                health: self.health,
-                food: self.food as i16,
-                saturation: self.saturation,
+                health,
+                food: food.level as i16,
+                saturation: food.saturation,
             });
-            self.sent.health = self.health;
-            self.sent.food = self.food;
+            self.sent.health = health;
+            self.sent.food = food.level;
             self.sent.was_hungry = hungry;
         }
         if self.experience_total != self.sent.experience_total {
@@ -463,7 +471,6 @@ impl Player {
         let id = self.entity_id;
         self.entity
             .update(id, self.rotation.0, &self.inventory, items);
-        self.sync_stats();
         self.pos = target;
         self.rotation = rotation;
         self.on_ground = on_ground;
@@ -482,6 +489,65 @@ impl Player {
             }
         }
         self.filter_chunk_queue(view_radius);
+    }
+
+    /// `PlayerManager.removePlayer`: stop watching every chunk.
+    pub fn stop_watching(&mut self) {
+        let chunks: Vec<ChunkPos> = self.watching.drain().collect();
+        for pos in chunks {
+            if let Ok(unload) = clientbound::ChunkData::unload(pos.0, pos.1) {
+                self.connection.send(unload);
+            }
+        }
+        self.chunk_queue.clear();
+    }
+
+    /// `recreatePlayerEntity` + `EntityPlayer.clonePlayer`: reset the player
+    /// for respawn at `pos`.
+    pub(crate) fn reset_for_respawn(&mut self, pos: (f64, f64, f64), keep_inventory: bool) {
+        self.pos = pos;
+        self.last_pos = pos;
+        self.rotation = (0.0, 0.0);
+        self.on_ground = false;
+        self.living = mc_world::living::PlayerHealth::default();
+        self.combat = mc_world::living::CombatTracker::default();
+        self.fall_distance = 0.0;
+        self.in_water = false;
+        self.spawn_invulnerable = 60;
+        self.removed = false;
+        self.ticks_existed = 0;
+        self.xp_cooldown = 0;
+        self.last_levelup_tick = 0;
+        self.dig = mc_world::dig::DigState::default();
+        self.flying = false;
+        let score = if keep_inventory {
+            self.entity.score()
+        } else {
+            self.inventory = PlayerInventory::default();
+            self.experience_total = 0;
+            self.experience_level = 0;
+            self.experience_bar = 0.0;
+            0
+        };
+        self.window = PlayerWindow::default();
+        // The new EntityPlayerMP: full health, the kept score.
+        self.entity = PlayerEntity::new(0.0);
+        self.entity.set_score(score);
+        self.entity.set_health(self.living.health);
+        self.saved = self.saved.take().and_then(|mut nbt| {
+            nbt.remove("EnderItems").map(|ender| {
+                let mut fresh = mc_core::nbt::NbtCompound::default();
+                fresh.insert("EnderItems", ender);
+                fresh
+            })
+        });
+        self.sent = SentStats {
+            health: -1.0e8,
+            food: -99_999_999,
+            was_hungry: true,
+            experience_total: -99_999_999,
+        };
+        self.has_moved = false;
     }
 
     fn watch(&mut self, pos: ChunkPos) {

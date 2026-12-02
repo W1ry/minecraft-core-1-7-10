@@ -163,13 +163,16 @@ impl Entry {
     /// `updatePlayerEntity(watcher)`.
     fn update_player_entity(&mut self, players: &[Player], watcher: usize, items: &ItemRegistry) {
         let w = &players[watcher];
-        if w.entity_id == self.entity_id {
+        if w.removed || w.entity_id == self.entity_id {
             return;
         }
         let Some(me) = find(players, self.entity_id) else {
             return;
         };
         let tracked = &players[me];
+        if tracked.removed {
+            return;
+        }
         // (double) (encodedPosX / 32): integer division first.
         let dx = w.pos.0 - f64::from(self.encoded.0 / 32);
         let dz = w.pos.2 - f64::from(self.encoded.2 / 32);
@@ -415,6 +418,9 @@ impl ObjectEntry {
     /// `updatePlayerEntity(watcher)`.
     fn update_player_entity(&mut self, players: &mut [Player], watcher: usize, e: &WorldEntity) {
         let w = &mut players[watcher];
+        if w.removed {
+            return;
+        }
         let dx = w.pos.0 - f64::from(self.encoded.0 / 32);
         let dz = w.pos.2 - f64::from(self.encoded.2 / 32);
         let r = f64::from(self.range);
@@ -696,6 +702,9 @@ impl EntityTracker {
             let Some(index) = find(players, id) else {
                 continue;
             };
+            if players[index].removed {
+                continue;
+            }
             for e in &mut self.entries {
                 if e.entity_id != id {
                     e.update_player_entity(players, index, items);

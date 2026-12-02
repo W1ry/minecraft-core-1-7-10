@@ -172,6 +172,14 @@ pub struct World {
     pub do_daylight_cycle: bool,
     /// The `doTileDrops` game rule.
     pub tile_drops: bool,
+    /// The `keepInventory` game rule.
+    pub keep_inventory: bool,
+    /// The `naturalRegeneration` game rule.
+    pub natural_regeneration: bool,
+    /// The `doMobLoot` game rule.
+    pub do_mob_loot: bool,
+    /// `EnchantmentHelper.enchantmentRand`.
+    pub enchantment_rand: JavaRandom,
     /// `skylightSubtracted`: the time of day's dimming of sky light.
     skylight_subtracted: i32,
     /// The `doFireTick` game rule.
@@ -292,6 +300,10 @@ impl World {
             world_time: 0,
             do_daylight_cycle: true,
             tile_drops: true,
+            keep_inventory: false,
+            natural_regeneration: true,
+            do_mob_loot: true,
+            enchantment_rand: JavaRandom::new_unseeded(),
             skylight_subtracted: mc_world::light::skylight_subtracted(0),
             fire_tick: true,
             difficulty: 1,
@@ -389,9 +401,32 @@ impl World {
         boxes
     }
 
+    /// `dropXpOnBlockBreak`-style orbs at a position (an entity's death).
+    pub fn spawn_xp(&mut self, pos: (f64, f64, f64), amount: i32) {
+        let mut amount = amount;
+        while amount > 0 {
+            let value = mc_world::entity::xp::xp_split(amount);
+            amount -= value;
+            let base = self.new_entity_base();
+            let orb = EntityXpOrb::new(base, pos.0, pos.1, pos.2, value, &mut self.math_random);
+            let view = Lighting::new(
+                &mut self.columns,
+                &self.blocks,
+                self.has_sky,
+                &mut self.light_queue,
+            );
+            self.entities.spawn(&view, WorldEntity::XpOrb(orb));
+        }
+    }
+
     /// `World.rand`.
     pub fn rand(&mut self) -> &mut JavaRandom {
         &mut self.rand
+    }
+
+    /// `World.rand` and `EnchantmentHelper.enchantmentRand` together.
+    pub fn rands(&mut self) -> (&mut JavaRandom, &mut JavaRandom) {
+        (&mut self.rand, &mut self.enchantment_rand)
     }
 
     /// `playSoundEffect` / `playSoundAtEntity` from outside a world edit.

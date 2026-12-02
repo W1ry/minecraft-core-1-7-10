@@ -560,6 +560,22 @@ fn expected_clientbound(name: &str) -> Clientbound {
             .into(),
         ),
         "s11_spawn_xp_orb" => play(s::SpawnExperienceOrb::new(42, [-12.34, 70.5, 1000.99], 1237).into()),
+        "s07_respawn" => play(
+            s::Respawn {
+                dimension: -1,
+                difficulty: mc_protocol::types::Difficulty::Hard,
+                game_type: GameType::Adventure,
+                level_type: "flat".into(),
+            }
+            .into(),
+        ),
+        "s19_entity_status" => play(
+            s::EntityStatus {
+                entity_id: -42,
+                status: 2,
+            }
+            .into(),
+        ),
         "s0e_spawn_object_no_data" => play(
             s::SpawnObject::new(
                 42,

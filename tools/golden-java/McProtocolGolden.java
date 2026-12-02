@@ -340,6 +340,12 @@ public class McProtocolGolden {
         packet("s03_time_zero_frozen", P, true, new S03PacketTimeUpdate(5L, 0L, false));
         packet("s03_time_running", P, true, new S03PacketTimeUpdate(24000L, 18000L, true));
         packet("s05_spawn", P, true, new S05PacketSpawnPosition(0, 64, 0));
+        packet("s07_respawn", P, true, new S07PacketRespawn(-1, net.minecraft.world.EnumDifficulty.HARD,
+            net.minecraft.world.WorldType.FLAT, net.minecraft.world.WorldSettings.GameType.ADVENTURE));
+        S19PacketEntityStatus entityStatus = new S19PacketEntityStatus();
+        set(entityStatus, "field_149164_a", -42);
+        set(entityStatus, "field_149163_b", (byte) 2);
+        packet("s19_entity_status", P, true, entityStatus);
         packet("s06_health", P, true, new S06PacketUpdateHealth(20.0F, 20, 5.0F));
         packet("s09_held_item", P, true, new S09PacketHeldItemChange(3));
         packet("s1f_experience", P, true, new S1FPacketSetExperience(0.5F, 1234, 17));

@@ -409,6 +409,31 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         found
     }
 
+    /// `handleMaterialAcceleration`'s answer alone, for an entity the
+    /// current does not push here (a player: the client moves it).
+    #[must_use]
+    pub fn reaches_material(&self, bb: &AxisAlignedBB, material: &str) -> bool {
+        let [x0, x1, y0, y1, z0, z1] = block_range(bb);
+        if !self.check_chunks_exist(x0, y0, z0, x1, y1, z1) {
+            return false;
+        }
+        for x in x0..x1 {
+            for y in y0..y1 {
+                for z in z0..z1 {
+                    if self.material_name(x, y, z) != material {
+                        continue;
+                    }
+                    let meta = i32::from(self.block_metadata(x, y, z));
+                    let surface = f64::from((y + 1) as f32 - liquid_height_percent(meta));
+                    if f64::from(y1) >= surface {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// `BlockLiquid.getFlowVector(world, x, y, z)` of the liquid there.
     #[must_use]
     pub fn flow_vector(&self, x: i32, y: i32, z: i32) -> Vec3 {

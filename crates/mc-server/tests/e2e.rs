@@ -2281,3 +2281,157 @@ async fn sand_falls_when_its_support_is_broken() {
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn survival_player_takes_fall_damage() {
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-fall-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_with(dir.clone(), &[("gamemode", "0"), ("pvp", "true")]).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    walk_east(&mut alex, &alex_spawn, 0).await;
+    let steve_id = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SpawnPlayer(s) if s.name == "Steve" => Some(s.entity_id),
+        _ => None,
+    })
+    .await;
+
+    // Fall ~10 blocks (14.0 -> 4.0) and land on the flat world surface;
+    // the next packet's onUpdateEntity sends the new health.
+    for (y, on_ground) in [(14.0, false), (4.0, false), (4.0, true), (4.0, true)] {
+        steve
+            .play(serverbound::PlayerPosition {
+                x: feet.0,
+                y,
+                stance: y + 1.62,
+                z: feet.2,
+                on_ground,
+            })
+            .await;
+    }
+
+    let health = next_matching(&mut steve, |p| match p {
+        PlayClientbound::UpdateHealth(h) if h.health < 20.0 => Some(h.health),
+        _ => None,
+    })
+    .await;
+    assert!(health < 20.0 && health > 0.0, "expected fall damage, got {health}");
+
+    let status = next_matching(&mut alex, |p| match p {
+        PlayClientbound::EntityStatus(s) if s.entity_id == steve_id && s.status == 2 => Some(*s),
+        _ => None,
+    })
+    .await;
+    assert_eq!(status.status, 2);
+
+    drop(steve);
+    drop(alex);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn void_death_drops_inventory_and_respawns() {
+    use mc_core::nbt::{NbtCompound, NbtList, Tag};
+    use mc_protocol::types::ClientStatusAction;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-void-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let id = mc_core::util::offline_player_uuid("Steve");
+    let mut diamond = NbtCompound::new();
+    diamond.set_byte("Slot", 0);
+    diamond.set_short("id", 264);
+    diamond.set_byte("Count", 1);
+    diamond.set_short("Damage", 0);
+    let mut inventory = NbtList::default();
+    inventory.push(Tag::Compound(diamond));
+    let mut saved = NbtCompound::new();
+    saved.set_list("Inventory", inventory);
+    saved.set_int("playerGameType", 0);
+    let path = players.join(format!("{}.dat", id.hyphenated()));
+    let mut f = std::fs::File::create(&path).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+
+    let mut dead_health = false;
+    let mut death_chat = false;
+    let mut dropped_item = false;
+    for _ in 0..120 {
+        steve
+            .play(serverbound::PlayerPosition {
+                x: feet.0,
+                y: -65.0,
+                stance: -65.0 + 1.62,
+                z: feet.2,
+                on_ground: false,
+            })
+            .await;
+        while let Ok(pkt) = tokio::time::timeout(Duration::from_millis(5), steve.recv_play()).await {
+            match pkt {
+                PlayClientbound::UpdateHealth(h) if h.health <= 0.0 => dead_health = true,
+                PlayClientbound::Chat(c) => {
+                    let json = c.message.to_json();
+                    if json.contains("death.attack.outOfWorld")
+                        || json.contains("death.fell.accident.generic")
+                    {
+                        death_chat = true;
+                    }
+                }
+                PlayClientbound::SpawnObject(o) if o.kind == 2 => dropped_item = true,
+                PlayClientbound::KeepAlive(k) => {
+                    steve.play(serverbound::KeepAlive { key: k.key }).await;
+                }
+                _ => {}
+            }
+        }
+        if dead_health && death_chat && dropped_item {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(dead_health, "expected S06 with health <= 0");
+    assert!(death_chat, "expected death message chat");
+    assert!(dropped_item, "expected dropped inventory item");
+
+    steve
+        .play(serverbound::ClientStatus {
+            status: ClientStatusAction::PerformRespawn,
+        })
+        .await;
+    next_matching(&mut steve, |p| match p {
+        PlayClientbound::Respawn(_) => Some(()),
+        _ => None,
+    })
+    .await;
+    let respawn_pos = spawn_of(&mut steve).await;
+    walk_east(&mut steve, &respawn_pos, 0).await;
+    let fresh_health = next_matching(&mut steve, |p| match p {
+        PlayClientbound::UpdateHealth(h) if h.health == 20.0 => Some(h.health),
+        _ => None,
+    })
+    .await;
+    assert_eq!(fresh_health, 20.0);
+
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -17,6 +17,7 @@ pub mod entity;
 pub mod inventory;
 pub mod item;
 pub mod light;
+pub mod living;
 pub mod random_tick;
 pub mod raytrace;
 pub mod tick;

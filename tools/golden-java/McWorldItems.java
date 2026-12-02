@@ -137,6 +137,16 @@ public class McWorldItems {
                     .append(efficiency.getFloat(t)).append("), ");
             }
         }
+        // ItemArmor: (item id, damageReduceAmount).
+        StringBuilder armor = new StringBuilder();
+        for (Map.Entry<Integer, Item> e : items.entrySet()) {
+            if (e.getValue() instanceof ItemArmor) {
+                armor.append("(").append(e.getKey()).append(", ").append(((ItemArmor) e.getValue()).damageReduceAmount).append("), ");
+            }
+        }
+        line("");
+        line("/// `ItemArmor`: (item id, `damageReduceAmount`).");
+        line("pub const ITEM_ARMOR: &[(u16, i32)] = &[" + armor + "];");
         line("");
         line("/// `ItemTool`: (item id, `toolMaterial.getHarvestLevel()`, `efficiencyOnProperMaterial`).");
         line("pub const ITEM_TOOLS: &[(u16, i32, f32)] = &[" + tools + "];");

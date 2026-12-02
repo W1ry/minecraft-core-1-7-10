@@ -81,6 +81,63 @@ impl PacketBody for JoinGame {
     }
 }
 
+/// `S07PacketRespawn`: the client starts a new world (after death or a
+/// dimension change).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Respawn {
+    /// Dimension (`writeInt`).
+    pub dimension: i32,
+    /// Difficulty.
+    pub difficulty: Difficulty,
+    /// Game mode (no hardcore bit).
+    pub game_type: GameType,
+    /// `WorldType.getWorldTypeName()`.
+    pub level_type: String,
+}
+
+impl PacketBody for Respawn {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            dimension: r.read_i32()?,
+            difficulty: Difficulty::from_id(i32::from(r.read_u8()?))?,
+            game_type: GameType::from_id(i32::from(r.read_u8()?)),
+            level_type: canonical_world_type(&r.read_string(16)?).to_owned(),
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.dimension);
+        w.put_u8(self.difficulty.id() as u8);
+        w.put_u8(self.game_type.id() as u8);
+        w.put_string(&self.level_type)
+    }
+}
+
+/// `S19PacketEntityStatus` (id `0x1A`): an entity event (2 hurt, 3 dead,
+/// ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityStatus {
+    /// Entity id (`writeInt`).
+    pub entity_id: i32,
+    /// The event.
+    pub status: i8,
+}
+
+impl PacketBody for EntityStatus {
+    fn decode(r: &mut PacketReader) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            entity_id: r.read_i32()?,
+            status: r.read_i8()?,
+        })
+    }
+
+    fn encode(&self, w: &mut BytesMut) -> Result<(), ProtocolError> {
+        w.put_i32(self.entity_id);
+        w.put_i8(self.status);
+        Ok(())
+    }
+}
+
 /// `S02PacketChat`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chat {

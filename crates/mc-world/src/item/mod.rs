@@ -69,6 +69,7 @@ pub struct ToolMaterial {
 pub struct ItemRegistry {
     registry: NamespacedRegistry<VanillaItem>,
     tools: rustc_hash::FxHashMap<u16, ToolMaterial>,
+    armor: rustc_hash::FxHashMap<u16, i32>,
 }
 
 impl ItemRegistry {
@@ -89,6 +90,9 @@ impl ItemRegistry {
         for &(id, harvest_level, efficiency) in vanilla::ITEM_TOOLS {
             reg.register_tool(id, ToolMaterial { harvest_level, efficiency });
         }
+        for &(id, points) in vanilla::ITEM_ARMOR {
+            reg.register_armor(id, points);
+        }
         reg
     }
 
@@ -101,6 +105,17 @@ impl ItemRegistry {
     /// Gives item `id` (an `ItemTool`) its tool material.
     pub fn register_tool(&mut self, id: u16, material: ToolMaterial) {
         self.tools.insert(id, material);
+    }
+
+    /// Gives item `id` (an `ItemArmor`) its `damageReduceAmount`.
+    pub fn register_armor(&mut self, id: u16, points: i32) {
+        self.armor.insert(id, points);
+    }
+
+    /// `ItemArmor.damageReduceAmount` (`None` for other items).
+    #[must_use]
+    pub fn armor_points(&self, id: u16) -> Option<i32> {
+        self.armor.get(&id).copied()
     }
 
     /// The tool material of an `ItemTool`.

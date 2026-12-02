@@ -21,6 +21,7 @@ use tracing::{info, warn};
 
 use crate::lists::ServerLists;
 
+pub(crate) mod health;
 pub(crate) mod interaction;
 use crate::persistence::SaveWorker;
 use crate::player::Player;
@@ -205,6 +206,9 @@ impl Server {
         world.world_time = info.world_time;
         world.do_daylight_cycle = info.game_rules.get_bool("doDaylightCycle");
         world.tile_drops = info.game_rules.get_bool("doTileDrops");
+        world.keep_inventory = info.game_rules.get_bool("keepInventory");
+        world.natural_regeneration = info.game_rules.get_bool("naturalRegeneration");
+        world.do_mob_loot = info.game_rules.get_bool("doMobLoot");
         world.fire_tick = info.game_rules.get_bool("doFireTick");
         // MinecraftServer: hardcore worlds are always hard.
         world.difficulty = if props.hardcore {
@@ -363,7 +367,14 @@ impl Server {
         // then chunks.
         for i in 0..self.players.len() {
             // updateEntityWithOptionalForce: ticksExisted, then onUpdate.
-            self.players[i].ticks_existed = self.players[i].ticks_existed.wrapping_add(1);
+            let player = &mut self.players[i];
+            player.ticks_existed = player.ticks_existed.wrapping_add(1);
+            if player.spawn_invulnerable > 0 {
+                player.spawn_invulnerable -= 1;
+            }
+            if player.living.hurt_resistant_time > 0 {
+                player.living.hurt_resistant_time -= 1;
+            }
             self.update_block_removing(i);
             let player = &mut self.players[i];
             player.sync_inventory_window(&self.items);
@@ -499,6 +510,12 @@ impl Server {
             PlayServerbound::PlayerDigging(p) => return self.handle_digging(index, p),
             PlayServerbound::PlayerBlockPlacement(p) => return self.handle_placement(index, p),
             PlayServerbound::EntityAction(p) => return self.handle_entity_action(index, p.action),
+            PlayServerbound::ClientStatus(p) => {
+                if p.status == mc_protocol::types::ClientStatusAction::PerformRespawn {
+                    self.respawn(index);
+                }
+                return;
+            }
             // processAnimation: type 1 swings the arm.
             PlayServerbound::Animation(p) => {
                 if p.animation == 1 {
@@ -581,8 +598,12 @@ impl Server {
             let bb = self.players[index].bounding_box();
             self.world.edit(|w| w.player_block_collisions(&bb));
         }
-        if let Some(pos) = picked_at {
-            self.pickup_items(index, pos);
+        if let Some(at) = picked_at {
+            self.update_living(index, at);
+            let (new_y, on_ground) = (self.players[index].pos.1, self.players[index].on_ground);
+            // handleFalling comes after onUpdateEntity: its S06 waits for
+            // the next movement packet, as in vanilla.
+            self.handle_falling(index, new_y - at.1, on_ground);
         }
         // dropPlayerItemWithRandomChoice(stack, true), then
         // setAgeToCreativeDespawnTime.
