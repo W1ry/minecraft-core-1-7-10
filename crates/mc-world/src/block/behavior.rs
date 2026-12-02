@@ -208,6 +208,21 @@ pub trait BlockWorld {
         let _ = (x, y, z);
         None
     }
+    /// The `TileEntityJukebox` at a position.
+    fn jukebox_tile(&self, x: i32, y: i32, z: i32) -> Option<crate::tile::JukeboxTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of a jukebox tile entity (also replaces the one
+    /// there).
+    fn set_jukebox_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::JukeboxTile) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of a jukebox tile entity.
+    fn remove_jukebox_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::JukeboxTile> {
+        let _ = (x, y, z);
+        None
+    }
     /// `markBlockForUpdate(x, y, z)`: the block (and its tile entity's
     /// description) goes to the players again.
     fn mark_block_for_update(&mut self, x: i32, y: i32, z: i32) {
@@ -5981,6 +5996,124 @@ impl BlockBehavior for PistonMoving {
     }
 }
 
+/// `BlockJukebox` + `TileEntityJukebox`: holds a record (metadata 1),
+/// ejects it on a right-click or when broken; comparators read the
+/// record's number.
+#[derive(Debug)]
+struct Jukebox {
+    id: u16,
+}
+
+impl Jukebox {
+    /// `func_149925_e`: the record pops out (aux effect 1005 with 0 stops
+    /// the music), the jukebox empties (metadata 0) and the record flies
+    /// out as an item.
+    fn eject(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let Some(tile) = w.jukebox_tile(x, y, z) else {
+            return;
+        };
+        let Some(record) = tile.record else {
+            return;
+        };
+        w.play_aux_sfx(false, 1005, x, y, z, 0);
+        // World.playRecord(null): nothing on a server.
+        w.set_jukebox_tile(x, y, z, crate::tile::JukeboxTile { record: None, ..tile });
+        notify_comparators(w, x, y, z, self.id);
+        w.set_metadata_with_notify(x, y, z, 0, 2);
+        let f = 0.7_f32;
+        let dx = f64::from(w.rand().next_float() * f) + f64::from(1.0 - f) * 0.5;
+        let dy = f64::from(w.rand().next_float() * f) + f64::from(1.0 - f) * 0.2 + 0.6;
+        let dz = f64::from(w.rand().next_float() * f) + f64::from(1.0 - f) * 0.5;
+        w.drop_item(f64::from(x) + dx, f64::from(y) + dy, f64::from(z) + dz, record);
+    }
+
+    /// `func_149926_b` (from `ItemRecord.onItemUse`): a copy of the stack
+    /// goes in and the jukebox is marked full (metadata 1).
+    pub(crate) fn insert(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, record: crate::item::ItemStack) {
+        let Some(tile) = w.jukebox_tile(x, y, z) else {
+            return;
+        };
+        let id = w.block(x, y, z);
+        w.set_jukebox_tile(x, y, z, crate::tile::JukeboxTile { record: Some(record), ..tile });
+        notify_comparators(w, x, y, z, id);
+        w.set_metadata_with_notify(x, y, z, 1, 2);
+    }
+}
+
+impl BlockBehavior for Jukebox {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onBlockAdded"
+                | "breakBlock"
+                | "dropBlockAsItemWithChance"
+                | "onBlockActivated"
+                | "onBlockEventReceived"
+                | "createNewTileEntity"
+                | "hasComparatorInputOverride"
+                | "getComparatorInputOverride"
+        )
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // Chunk.func_150807_a: a new, empty TileEntityJukebox.
+        if w.jukebox_tile(x, y, z).is_none() {
+            w.set_jukebox_tile(x, y, z, crate::tile::JukeboxTile::new(None));
+        }
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        self.eject(w, x, y, z);
+        w.remove_jukebox_tile(x, y, z);
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if w.metadata(x, y, z) == 0 {
+            return false;
+        }
+        self.eject(w, x, y, z);
+        true
+    }
+
+    fn comparator_input_override(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _side: i32,
+    ) -> i32 {
+        // The record's id + 1 - record_13's id (1 for "13" .. 12 for "wait").
+        let record_13 = w
+            .items()
+            .unwrap_or(fallback_items())
+            .id_of("record_13")
+            .map_or(0, i32::from);
+        w.jukebox_tile(x, y, z)
+            .and_then(|t| t.record)
+            .map_or(0, |r| i32::from(r.item) + 1 - record_13)
+    }
+}
+
+/// `ItemRecord.onItemUse` on a jukebox: an empty jukebox takes a copy of
+/// the stack (aux effect 1005 with the record's id plays it); whether it
+/// was used.
+pub fn use_record(
+    w: &mut dyn BlockWorld,
+    x: i32,
+    y: i32,
+    z: i32,
+    stack: &mut crate::item::ItemStack,
+) -> bool {
+    if w.blocks().id_from_name("jukebox") != Some(w.block(x, y, z)) || w.metadata(x, y, z) != 0 {
+        return false;
+    }
+    Jukebox::insert(w, x, y, z, stack.clone());
+    w.play_aux_sfx(false, 1005, x, y, z, i32::from(stack.item));
+    stack.size -= 1;
+    true
+}
+
 /// `BlockCake`: on a solid material; a hungry player eats a slice (food 2,
 /// saturation 0.1) per right-click or hit, the sixth slice removes it;
 /// drops nothing.
@@ -8597,6 +8730,7 @@ pub(crate) fn vanilla_behavior(
         "BlockDoublePlant" => Arc::new(DoublePlant { id }),
         "BlockFlowerPot" => Arc::new(FlowerPot { id }),
         "BlockCake" => Arc::new(Cake),
+        "BlockJukebox" => Arc::new(Jukebox { id }),
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),
         }),

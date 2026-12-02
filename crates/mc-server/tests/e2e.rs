@@ -1998,6 +1998,88 @@ async fn a_hungry_player_eats_cake() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The next `S28` 1005 (a record starting, or stopping with 0) at a
+/// jukebox with the given data.
+async fn record_effect(c: &mut Client, at: (i32, i32, i32), data: i32) -> i32 {
+    next_matching(c, |p| match p {
+        PlayClientbound::Effect(e)
+            if e.effect_id == 1005 && (e.x, i32::from(e.y), e.z) == at && e.data == data =>
+        {
+            Some(e.data)
+        }
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_plays_in_a_jukebox_and_pops_out() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-jukebox-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    walk_east(&mut alex, &alex_spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let jukebox = (ground.0, 4, ground.2);
+    wait_for_chunk(&mut alex, (jukebox.0 >> 4, jukebox.2 >> 4)).await;
+    let click = |at: (i32, i32, i32), stack: Option<ItemStackWire>| serverbound::PlayerBlockPlacement {
+        x: at.0,
+        y: at.1 as u8,
+        z: at.2,
+        direction: 1,
+        stack,
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    };
+    let wire = |item_id: i16| ItemStackWire {
+        item_id,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    // A jukebox, then record "cat" (2257) clicked into it: everyone near
+    // hears it (S28 1005 with the record id).
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(wire(84)),
+        })
+        .await;
+    steve.play(click(ground, Some(wire(84)))).await;
+    assert_eq!(block_change_at(&mut steve, jukebox).await.block_id, 84);
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(wire(2257)),
+        })
+        .await;
+    steve.play(click(jukebox, Some(wire(2257)))).await;
+    assert_eq!(record_effect(&mut alex, jukebox, 2257).await, 2257);
+    // An empty hand takes it out again: the music stops (1005 with 0).
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: None,
+        })
+        .await;
+    steve.play(click(jukebox, None)).await;
+    assert_eq!(record_effect(&mut alex, jukebox, 0).await, 0);
+    drop((steve, alex));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;

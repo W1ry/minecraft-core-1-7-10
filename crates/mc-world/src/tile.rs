@@ -554,6 +554,66 @@ impl NoteTile {
     }
 }
 
+/// `BlockJukebox.TileEntityJukebox`: the record in the jukebox.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JukeboxTile {
+    /// Identity in the chunk.
+    pub serial: u64,
+    /// `func_145856_a()`: the record (a copy of the stack put in).
+    pub record: Option<ItemStack>,
+}
+
+impl JukeboxTile {
+    /// `new TileEntityJukebox()`: empty.
+    #[must_use]
+    pub fn new(record: Option<ItemStack>) -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            record,
+        }
+    }
+
+    /// `writeToNBT`: `id = "RecordPlayer"`, `x`, `y`, `z`, and with a
+    /// record `RecordItem` (the stack) and `Record` (its item id).
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "RecordPlayer");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        if let Some(record) = &self.record {
+            let mut item = NbtCompound::default();
+            record.write_nbt(&mut item);
+            c.set_compound("RecordItem", item);
+            c.set_int("Record", i32::from(record.item));
+        }
+        c
+    }
+
+    /// `readFromNBT`: `RecordItem` when it is a compound, else a `Record`
+    /// id above 0 as one record (damage 0).
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound, items: &ItemRegistry) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "RecordPlayer" {
+            return None;
+        }
+        let record = if let Some(Tag::Compound(item)) = c.get("RecordItem") {
+            ItemStack::read_nbt(item, items)
+        } else {
+            let id = c.get_int("Record");
+            u16::try_from(id)
+                .ok()
+                .filter(|_| id > 0 && items.get(id).is_some())
+                .map(|id| ItemStack::new(id, 1, 0))
+        };
+        Some((
+            (c.get_int("x"), c.get_int("y"), c.get_int("z")),
+            Self::new(record),
+        ))
+    }
+}
+
 /// `TileEntityFlowerPot`: the item in the pot (`None` when empty) and its
 /// data value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1343,6 +1403,31 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             .chunk(x >> 4, z >> 4)?
             .flower_pots
             .get(&local_key(x, y, z))
+    }
+
+    /// The jukebox tile entity at a position.
+    #[must_use]
+    pub fn jukebox_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&JukeboxTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .jukeboxes
+            .get(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_jukebox_tile(&mut self, x: i32, y: i32, z: i32, t: JukeboxTile) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.jukeboxes.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_jukebox_tile(&mut self, x: i32, y: i32, z: i32) -> Option<JukeboxTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.jukeboxes.remove(&local_key(x, y, z))
     }
 
     pub(crate) fn store_flower_pot_tile(&mut self, x: i32, y: i32, z: i32, t: FlowerPotTile) {

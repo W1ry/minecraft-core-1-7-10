@@ -933,6 +933,18 @@ fn lighting_matches_vanilla() {
                                     a[6] as u16,
                                     a[7] as u8,
                                 );
+                            // No tile entity is left behind
+                            // (Chunk.removeTileEntity).
+                            let key = mc_world::tile::local_key(x, y, z);
+                            let c = light.chunks.0.get_mut(&(x >> 4, z >> 4)).unwrap();
+                            c.pistons.remove(&key);
+                            c.chests.remove(&key);
+                            c.furnaces.remove(&key);
+                            c.comparators.remove(&key);
+                            c.daylight_detectors.remove(&key);
+                            c.notes.remove(&key);
+                            c.flower_pots.remove(&key);
+                            c.jukeboxes.remove(&key);
                         }
                     }
                 }
@@ -1540,6 +1552,26 @@ fn flower_pot_nbt_round_trip_matches_vanilla() {
         assert_eq!((tile.item, tile.data), want);
         assert_eq!(tile.to_nbt(x, y, z), vanilla_tag);
     }
+}
+
+#[test]
+fn jukebox_nbt_round_trip_matches_vanilla() {
+    let items = ItemRegistry::vanilla();
+    let tag = |hex: &str| {
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        mc_core::nbt::read(bytes.as_slice()).unwrap()
+    };
+    let [full, legacy, rewritten] = vectors::JUKEBOX_NBT_HEX.map(tag);
+    let ((x, y, z), tile) = mc_world::tile::JukeboxTile::from_nbt(&full, &items).expect("jukebox nbt");
+    assert_eq!((x, y, z), (12, 70, -3));
+    assert_eq!(tile.record.as_ref().map(|r| (r.item, r.size)), Some((2262, 1)));
+    assert_eq!(tile.to_nbt(x, y, z), full);
+    // A tag with only `Record` reads as that record, written in full.
+    let (_, old) = mc_world::tile::JukeboxTile::from_nbt(&legacy, &items).expect("legacy nbt");
+    assert_eq!(old.to_nbt(x, y, z), rewritten);
 }
 
 #[test]

@@ -311,6 +311,8 @@ public class McWorldLightGolden {
                     if (a[y >> 4] == null) a[y >> 4] = new ExtendedBlockStorage(y >> 4 << 4, true);
                     a[y >> 4].setExtBlockID(x & 15, y & 15, z & 15, b);
                     a[y >> 4].setExtBlockMetadata(x & 15, y & 15, z & 15, meta);
+                    // No tile entity is left behind (Chunk.removeTileEntity).
+                    chunk(x >> 4, z >> 4).removeTileEntity(x & 15, y, z & 15);
                 }
     }
 
@@ -3010,6 +3012,44 @@ public class McWorldLightGolden {
         foodSet(20, 5.0F);
         fill(1, 70, 1, 14, 76, 14, 0, 0);
 
+        // Jukeboxes: records put in by ItemRecord.onItemUse (refused on a
+        // full jukebox and on other blocks), a comparator behind one
+        // reading the record's number, records ejected by a right-click,
+        // by the jukebox being replaced, and by a survival harvest.
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        fill(1, 70, 1, 14, 70, 14, 1, 0);
+        setBlock(5, 71, 4, 84, 0);
+        use(404, 0, 5, 70, 5, 1, 8, 16, 8, 0.0F);
+        setBlock(5, 71, 6, 55, 0);
+        setBlock(8, 71, 4, 84, 0);
+        seed(91);
+        activate(5, 71, 4);
+        use(2258, 0, 5, 71, 4, 1, 8, 16, 8, 0.0F);
+        use(2260, 0, 5, 71, 4, 1, 8, 16, 8, 0.0F);
+        use(2259, 0, 1, 70, 1, 1, 8, 16, 8, 0.0F);
+        use(2266, 0, 8, 71, 4, 1, 8, 16, 8, 0.0F);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        snapshot();
+        activate(5, 71, 4);
+        activate(5, 71, 4);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        snapshot();
+        setBlock(8, 71, 4, 0, 0);
+        use(2256, 0, 5, 71, 4, 1, 8, 16, 8, 0.0F);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        hold(0, 0, 0, 0, 0, 0, 0, 4);
+        minerAt(7 * 16, 71 * 16, 7 * 16, true);
+        playerHarvest(5, 71, 4);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        snapshot();
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        ticks(2);
+        snapshot();
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;
@@ -3043,6 +3083,30 @@ public class McWorldLightGolden {
         for (byte b : nnbtBytes.toByteArray()) nhex.append(String.format("%02x", b & 0xff));
         String noteNbtHex = nhex.toString();
 
+        String[] jukeboxNbtHex = new String[3];
+        {
+            net.minecraft.block.BlockJukebox.TileEntityJukebox jb = new net.minecraft.block.BlockJukebox.TileEntityJukebox();
+            jb.xCoord = 12; jb.yCoord = 70; jb.zCoord = -3;
+            jb.func_145857_a(new ItemStack(Item.getItemById(2262), 1, 0));
+            NBTTagCompound full = new NBTTagCompound();
+            jb.writeToNBT(full);
+            NBTTagCompound legacy = new NBTTagCompound();
+            legacy.setString("id", "RecordPlayer");
+            legacy.setInteger("x", 12); legacy.setInteger("y", 70); legacy.setInteger("z", -3);
+            legacy.setInteger("Record", 2263);
+            net.minecraft.block.BlockJukebox.TileEntityJukebox jl = new net.minecraft.block.BlockJukebox.TileEntityJukebox();
+            jl.readFromNBT(legacy);
+            NBTTagCompound rewritten = new NBTTagCompound();
+            jl.writeToNBT(rewritten);
+            NBTTagCompound[] tags = {full, legacy, rewritten};
+            for (int i = 0; i < 3; i++) {
+                ByteArrayOutputStream jbytes = new ByteArrayOutputStream();
+                CompressedStreamTools.write(tags[i], new DataOutputStream(jbytes));
+                StringBuilder jhex = new StringBuilder();
+                for (byte b : jbytes.toByteArray()) jhex.append(String.format("%02x", b & 0xff));
+                jukeboxNbtHex[i] = jhex.toString();
+            }
+        }
         String[] potNbtHex = new String[2];
         for (int i = 0; i < 2; i++) {
             net.minecraft.tileentity.TileEntityFlowerPot nbtPot = i == 0
@@ -3075,6 +3139,8 @@ public class McWorldLightGolden {
         out.append("pub const DAYLIGHT_NBT_HEX: &str = \"").append(daylightNbtHex).append("\";\n");
         out.append("/// Vanilla-written `TileEntityNote` NBT (uncompressed).\n");
         out.append("pub const NOTE_NBT_HEX: &str = \"").append(noteNbtHex).append("\";\n");
+        out.append("/// Vanilla-written `TileEntityJukebox` NBT (uncompressed): with record 2262, a legacy Record-only tag (2263), and that tag read and written again.\n");
+        out.append("pub const JUKEBOX_NBT_HEX: [&str; 3] = [\"").append(jukeboxNbtHex[0]).append("\", \"").append(jukeboxNbtHex[1]).append("\", \"").append(jukeboxNbtHex[2]).append("\"];\n");
         out.append("/// Vanilla-written `TileEntityFlowerPot` NBT (uncompressed): a red flower 5, then an empty pot.\n");
         out.append("pub const FLOWER_POT_NBT_HEX: [&str; 2] = [\"").append(potNbtHex[0]).append("\", \"").append(potNbtHex[1]).append("\"];\n");
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));

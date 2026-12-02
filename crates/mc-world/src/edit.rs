@@ -260,6 +260,7 @@ pub fn places_blocks(item: &VanillaItem) -> bool {
                 | "ItemFlintAndSteel"
                 | "ItemFireball"
                 | "ItemRedstone"
+                | "ItemRecord"
         )
 }
 
@@ -538,6 +539,18 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
         z: i32,
     ) -> Option<crate::tile::FlowerPotTile> {
         Lighting::remove_flower_pot_tile(self, x, y, z)
+    }
+    fn jukebox_tile(&self, x: i32, y: i32, z: i32) -> Option<crate::tile::JukeboxTile> {
+        self.jukebox_tile_at(x, y, z).cloned()
+    }
+    fn set_jukebox_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::JukeboxTile) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        self.store_jukebox_tile(x, y, z, tile);
+    }
+    fn remove_jukebox_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::JukeboxTile> {
+        Lighting::remove_jukebox_tile(self, x, y, z)
     }
     fn mark_block_for_update(&mut self, x: i32, y: i32, z: i32) {
         self.marks.push((x, y, z));
@@ -1400,6 +1413,13 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 return self.use_igniter(item, stack, (x, y, z), side);
             }
             "ItemSeeds" | "ItemSeedFood" => return self.use_seeds(item, stack, (x, y, z), side),
+            "ItemRecord" => {
+                return if crate::block::behavior::use_record(self, x, y, z, stack) {
+                    PlaceOutcome::Used(None)
+                } else {
+                    PlaceOutcome::Refused
+                };
+            }
             // Cocoa beans; bone meal (15) is not ported.
             "ItemDye" if stack.damage() == 3 => return self.use_cocoa(stack, (x, y, z), side, hit),
             "ItemReed" => {
