@@ -927,9 +927,25 @@ async fn block_change_at(
     c: &mut Client,
     pos: (i32, i32, i32),
 ) -> mc_protocol::packets::play::clientbound::BlockChange {
+    // A single change comes as S23; several in one chunk in the same tick
+    // (grass spreading nearby, say) as S22.
     loop {
         match c.recv_play().await {
             PlayClientbound::BlockChange(b) if (b.x, i32::from(b.y), b.z) == pos => return b,
+            PlayClientbound::MultiBlockChange(m)
+                if (m.chunk_x, m.chunk_z) == (pos.0 >> 4, pos.2 >> 4) =>
+            {
+                let key = ((pos.0 & 15) << 12 | (pos.2 & 15) << 8 | pos.1) as u16;
+                if let Some(&(_, state)) = m.records.iter().rev().find(|(p, _)| *p == key) {
+                    return mc_protocol::packets::play::clientbound::BlockChange {
+                        x: pos.0,
+                        y: pos.1 as u8,
+                        z: pos.2,
+                        block_id: i32::from(state >> 4),
+                        metadata: (state & 15) as u8,
+                    };
+                }
+            }
             PlayClientbound::KeepAlive(k) => c.play(serverbound::KeepAlive { key: k.key }).await,
             _ => {}
         }
