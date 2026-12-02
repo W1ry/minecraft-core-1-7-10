@@ -119,6 +119,11 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     /// `World.skylightSubtracted`: how much sky light the time of day takes
     /// away ([`skylight_subtracted`]).
     pub skylight_subtracted: i32,
+    /// `World.worldInfo.getWorldTime()`: used for celestial angle in
+    /// `BlockDaylightDetector`.
+    pub world_time: i64,
+    /// Item registry, if available (used for `calcRedstoneFromInventory`).
+    pub items: Option<&'a crate::item::ItemRegistry>,
     /// `playAuxSFXAtEntity` calls, for the caller to send.
     pub effects: Vec<crate::edit::AuxEffect>,
     /// Wear on the tool used in this edit (`ItemHoe`'s `damageItem(1)`),
@@ -194,6 +199,8 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             drops: Vec::new(),
             tile_drops: true,
             skylight_subtracted: 0,
+            world_time: 0,
+            items: None,
             effects: Vec::new(),
             falling: Vec::new(),
             tool_damage: 0,
@@ -884,11 +891,9 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
     }
 }
 
-/// `World.calculateSkylightSubtracted(1.0)` at a world time (without rain
-/// or thunder): 0 by day up to 11 at night.
+/// `WorldProvider.calculateCelestialAngle(worldTime, 1.0)`.
 #[must_use]
-pub fn skylight_subtracted(world_time: i64) -> i32 {
-    // WorldProvider.calculateCelestialAngle(time, 1.0).
+pub fn celestial_angle(world_time: i64) -> f32 {
     let ticks = (world_time % 24000) as i32;
     let mut angle = (ticks as f32 + 1.0) / 24000.0 - 0.25;
     if angle < 0.0 {
@@ -899,7 +904,20 @@ pub fn skylight_subtracted(world_time: i64) -> i32 {
     }
     let raw = angle;
     angle = 1.0 - (((f64::from(angle) * std::f64::consts::PI).cos() + 1.0) / 2.0) as f32;
-    angle = raw + (angle - raw) / 3.0;
+    raw + (angle - raw) / 3.0
+}
+
+/// `World.getCelestialAngleRadians(1.0)`.
+#[must_use]
+pub fn celestial_angle_radians(world_time: i64) -> f32 {
+    celestial_angle(world_time) * std::f32::consts::PI * 2.0
+}
+
+/// `World.calculateSkylightSubtracted(1.0)` at a world time (without rain
+/// or thunder): 0 by day up to 11 at night.
+#[must_use]
+pub fn skylight_subtracted(world_time: i64) -> i32 {
+    let angle = celestial_angle(world_time);
     let mut v = 1.0 - (mc_core::math::cos(angle * std::f32::consts::PI * 2.0) * 2.0 + 0.5);
     v = v.clamp(0.0, 1.0);
     v = 1.0 - v;

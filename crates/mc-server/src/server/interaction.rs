@@ -576,8 +576,15 @@ impl Server {
         let change = self.world.block_change(x, y, z);
         let data = change.block_id + (i32::from(change.metadata) << 12);
         self.play_aux_sfx(Some(index), 2001, x, y, z, data);
+        let shears = self.players[index]
+            .inventory
+            .current_stack()
+            .and_then(|s| self.world.items().get(i32::from(s.item)))
+            .is_some_and(|d| d.class == "ItemShears");
         // check_harvest passed above, so this cannot be refused.
-        let _ = self.world.edit(|w| w.harvest_block(x, y, z, true));
+        let _ = self
+            .world
+            .edit(|w| w.harvest_block_with_tool(x, y, z, true, shears));
         self.send_block(index, x, y, z);
     }
 

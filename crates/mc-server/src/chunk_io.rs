@@ -71,6 +71,39 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
                 );
                 list.push(t.to_nbt(x, y, z));
             }
+            let mut comparator_keys: Vec<_> = chunk.comparators.keys().copied().collect();
+            comparator_keys.sort_unstable();
+            for k in comparator_keys {
+                let t = &chunk.comparators[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
+            let mut dl_keys: Vec<_> = chunk.daylight_detectors.keys().copied().collect();
+            dl_keys.sort_unstable();
+            for k in dl_keys {
+                let t = &chunk.daylight_detectors[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
+            let mut note_keys: Vec<_> = chunk.notes.keys().copied().collect();
+            note_keys.sort_unstable();
+            for k in note_keys {
+                let t = &chunk.notes[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
             list
         },
         tile_ticks: chunk.extras.tile_ticks.clone(),
@@ -111,6 +144,19 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegist
             chunk
                 .furnaces
                 .insert(mc_world::tile::local_key(x, y, z), furnace);
+        } else if let Some(((x, y, z), comp)) = mc_world::tile::ComparatorTile::from_nbt(&t) {
+            chunk
+                .comparators
+                .insert(mc_world::tile::local_key(x, y, z), comp);
+        } else if let Some(((x, y, z), dl)) = mc_world::tile::DaylightDetectorTile::from_nbt(&t)
+        {
+            chunk
+                .daylight_detectors
+                .insert(mc_world::tile::local_key(x, y, z), dl);
+        } else if let Some(((x, y, z), note)) = mc_world::tile::NoteTile::from_nbt(&t) {
+            chunk
+                .notes
+                .insert(mc_world::tile::local_key(x, y, z), note);
         } else {
             raw.push(t);
         }

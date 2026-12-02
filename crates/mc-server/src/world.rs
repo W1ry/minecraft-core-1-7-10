@@ -346,6 +346,10 @@ impl World {
         &self.blocks
     }
 
+    pub fn items(&self) -> &ItemRegistry {
+        &self.items
+    }
+
     /// Consumes a workbench open request recorded by `BlockWorkbench.onBlockActivated`.
     pub fn take_open_workbench(&mut self) -> Option<(i32, i32, i32)> {
         self.open_workbench.take()
@@ -507,6 +511,15 @@ impl World {
         }
     }
 
+    /// `World.func_147453_f`: notifies adjacent comparators after a container
+    /// inventory change.
+    pub fn notify_comparators(&mut self, (x, y, z): (i32, i32, i32)) {
+        self.edit(|w| {
+            let block = w.block_id(x, y, z);
+            mc_world::block::behavior::notify_comparators(w, x, y, z, block);
+        });
+    }
+
     /// `TileEntityChest.openChest()` on `upper` and optional `lower`,
     /// returning `(inventory_name, is_custom_name, slot_count)`.
     pub fn open_chest_tiles(
@@ -601,6 +614,7 @@ impl World {
     pub fn update_entities(&mut self) {
         let tile_drops = self.tile_drops;
         let skylight = self.skylight_subtracted;
+        let world_time = self.world_time;
         let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
         let total_time = self.total_time;
         let boxes = self.entity_boxes();
@@ -616,6 +630,8 @@ impl World {
             .with_torch_toggles(&mut self.torch_toggles);
             view.tile_drops = tile_drops;
             view.skylight_subtracted = skylight;
+            view.world_time = world_time;
+            view.items = Some(&self.items);
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
             view.total_time = total_time;
@@ -760,6 +776,7 @@ impl World {
     pub fn tick_chunks(&mut self, players: &[(f64, f64, f64)], radius: i32) {
         let tile_drops = self.tile_drops;
         let skylight = self.skylight_subtracted;
+        let world_time = self.world_time;
         let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
         let total_time = self.total_time;
         let boxes = self.entity_boxes();
@@ -775,6 +792,8 @@ impl World {
             .with_torch_toggles(&mut self.torch_toggles);
             view.tile_drops = tile_drops;
             view.skylight_subtracted = skylight;
+            view.world_time = world_time;
+            view.items = Some(&self.items);
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
             view.total_time = total_time;
@@ -802,6 +821,7 @@ impl World {
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Lighting<'_, Columns>) -> R) -> R {
         let tile_drops = self.tile_drops;
         let skylight = self.skylight_subtracted;
+        let world_time = self.world_time;
         let (fire_tick, difficulty) = (self.fire_tick, self.difficulty);
         let total_time = self.total_time;
         let boxes = self.entity_boxes();
@@ -817,6 +837,8 @@ impl World {
             .with_torch_toggles(&mut self.torch_toggles);
             view.tile_drops = tile_drops;
             view.skylight_subtracted = skylight;
+            view.world_time = world_time;
+            view.items = Some(&self.items);
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
             view.total_time = total_time;
@@ -1231,6 +1253,21 @@ impl World {
                     .collect();
                 furnace_keys.sort_unstable();
                 for (k, serial) in furnace_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
+                let mut dl_keys: Vec<_> = column
+                    .chunk
+                    .daylight_detectors
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                dl_keys.sort_unstable();
+                for (k, serial) in dl_keys {
                     let (x, y, z) = (
                         cx * 16 + i32::from(k & 15),
                         i32::from(k >> 8),

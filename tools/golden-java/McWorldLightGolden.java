@@ -25,7 +25,10 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.tileentity.TileEntityComparator;
+import net.minecraft.tileentity.TileEntityDaylightDetector;
 import net.minecraft.tileentity.TileEntityFurnace;
+import net.minecraft.tileentity.TileEntityNote;
 import net.minecraft.util.ChunkCoordinates;
 import net.minecraft.util.IChatComponent;
 import net.minecraft.init.Bootstrap;
@@ -127,7 +130,7 @@ public class McWorldLightGolden {
             "BlockTorch", "BlockFlower", "BlockTallGrass", "BlockDeadBush", "BlockMushroom", "BlockDynamicLiquid",
             "BlockGrass", "BlockMycelium", "BlockIce", "BlockSnowBlock", "BlockSnow", "BlockOldLeaf", "BlockNewLeaf",
             "BlockFarmland", "BlockCrops", "BlockCarrot", "BlockPotato", "BlockCactus", "BlockReed",
-            "BlockStem", "BlockVine", "BlockFire", "BlockStaticLiquid", "BlockRedstoneTorch"));
+            "BlockStem", "BlockVine", "BlockFire", "BlockStaticLiquid", "BlockRedstoneTorch", "BlockRedstoneOre"));
 
         void setLcg(int lcg, int countdown) throws Exception {
             this.updateLCG = lcg;
@@ -385,6 +388,18 @@ public class McWorldLightGolden {
     static void activate(int x, int y, int z) {
         boolean r = world.getBlock(x, y, z).onBlockActivated(world, x, y, z, player, 1, 0.5F, 0.5F, 0.5F);
         op("activate", x, y, z, r ? 1 : 0);
+    }
+
+    /** Block.onBlockClicked by the player. */
+    static void clickBlock(int x, int y, int z) {
+        world.getBlock(x, y, z).onBlockClicked(world, x, y, z, player);
+        op("click_block", x, y, z);
+    }
+
+    /** Block.onEntityWalking by the player. */
+    static void walkBlock(int x, int y, int z) {
+        world.getBlock(x, y, z).onEntityWalking(world, x, y, z, player);
+        op("walk_block", x, y, z);
     }
 
     /** ItemInWorldManager.removeBlock. */
@@ -772,6 +787,11 @@ public class McWorldLightGolden {
         op("chest_put", x, y, z, slot, item, count, dmg);
         TileEntityChest te = (TileEntityChest) world.getTileEntity(x, y, z);
         te.setInventorySlotContents(slot, new ItemStack(Item.getItemById(item), count, dmg));
+    }
+
+    /** TileEntityComparator.getOutputSignal. */
+    static void comparatorOut(int x, int y, int z) {
+        op("comparator_out", x, y, z, ((TileEntityComparator) world.getTileEntity(x, y, z)).getOutputSignal());
     }
 
     static void chestOpen(int x, int y, int z) {
@@ -2462,6 +2482,276 @@ public class McWorldLightGolden {
         hurt(7, 30.0F);
         emitDeath();
 
+        // === Remaining redstone blocks ===
+        // 1. BlockRedstoneComparator + TileEntityComparator
+        fill(1, 49, 1, 14, 56, 14, 0, 0);
+        fill(1, 49, 1, 14, 49, 14, 1, 0);
+        // Comparator at (5, 50, 5) facing +Z (yaw 0 -> facing +Z), dust at (5, 50, 6..7), lever at (5, 50, 3) on stone (5, 50, 4).
+        setBlock(5, 50, 4, 1, 0);
+        use(404, 0, 5, 49, 5, 1, 8, 16, 8, 0.0F);
+        setBlock(5, 50, 6, 55, 0);
+        setBlock(5, 50, 7, 55, 0);
+        setBlock(5, 50, 3, 69, 4); // lever on north face of (5,50,4)
+        ticks(4);
+        snapshot();
+        activate(5, 50, 3); // lever on -> input 15 -> comparator outputs 15
+        ticks(4);
+        snapshot();
+        // Side input: wire at (6, 50, 5) powered to 14 by lever at (7, 50, 5), rear input reduced to 13 via dust at (5, 50, 4).
+        setBlock(5, 50, 4, 55, 0);
+        setBlock(5, 50, 3, 55, 0);
+        setBlock(5, 50, 2, 1, 0);
+        setBlock(5, 50, 1, 69, 4);
+        activate(5, 50, 1); // rear dust at (5,50,4) is 13
+        setBlock(6, 50, 5, 55, 0);
+        setBlock(7, 50, 5, 1, 0);
+        setBlock(8, 50, 5, 69, 1);
+        activate(8, 50, 5); // side input = 14 > rear 13 -> compare mode turns off!
+        ticks(4);
+        snapshot();
+        // Toggle to subtract mode (right-click -> 0.55F), rear=13, side=14 -> 0; turn off side -> 13.
+        activate(5, 50, 5);
+        ticks(4);
+        snapshot();
+        activate(8, 50, 5); // side off
+        ticks(4);
+        snapshot();
+        // Side = 10 via dust line: (6,50,5) <- (7,50,5) <- ... lever at (12,50,5)
+        setBlock(8, 50, 5, 55, 0);
+        setBlock(9, 50, 5, 55, 0);
+        setBlock(10, 50, 5, 55, 0);
+        setBlock(11, 50, 5, 1, 0);
+        setBlock(12, 50, 5, 69, 1);
+        activate(12, 50, 5); // side = 10, rear = 13 -> subtract output = 3!
+        ticks(4);
+        snapshot();
+        // Toggle back to compare mode (0.5F): rear=13 >= side=10 -> outputs 13.
+        activate(5, 50, 5);
+        ticks(4);
+        snapshot();
+        // Equal rear and side inputs (14 and 14) keep a compare-mode
+        // comparator on; in subtract mode a side input above the rear one
+        // gives 0, not a negative signal.
+        fill(1, 50, 1, 14, 52, 14, 0, 0);
+        use(404, 0, 5, 49, 10, 1, 8, 16, 8, 0.0F);
+        setBlock(5, 50, 11, 55, 0);
+        setBlock(5, 50, 9, 55, 0);
+        setBlock(5, 50, 8, 55, 0);
+        setBlock(5, 50, 7, 152, 0);
+        setBlock(6, 50, 10, 55, 0);
+        setBlock(7, 50, 10, 55, 0);
+        setBlock(8, 50, 10, 152, 0);
+        ticks(4);
+        comparatorOut(5, 50, 10);
+        snapshot();
+        setBlock(7, 50, 10, 152, 0);
+        activate(5, 50, 10);
+        ticks(4);
+        comparatorOut(5, 50, 10);
+        snapshot();
+        // Chest behind comparator: chest at (5, 50, 4), comparator at (5, 50, 5), dust at (5, 50, 6).
+        fill(1, 50, 1, 14, 52, 14, 0, 0);
+        use(54, 0, 5, 49, 4, 1, 8, 16, 8, 0.0F);
+        use(404, 0, 5, 49, 5, 1, 8, 16, 8, 0.0F);
+        setBlock(5, 50, 6, 55, 0);
+        chestPut(5, 50, 4, 0, 1, 64, 0);
+        ticks(4);
+        snapshot();
+        // Double chest + stone block between chest and comparator.
+        fill(4, 50, 3, 6, 50, 6, 0, 0);
+        use(54, 0, 5, 49, 3, 1, 8, 16, 8, 0.0F);
+        use(54, 0, 4, 49, 3, 1, 8, 16, 8, 0.0F);
+        setBlock(5, 50, 4, 1, 0);
+        use(404, 0, 5, 49, 5, 1, 8, 16, 8, 0.0F);
+        setBlock(5, 50, 6, 55, 0);
+        chestPut(5, 50, 3, 0, 1, 64, 0);
+        ticks(4);
+        snapshot();
+        // Furnace behind comparator at fresh spot (9, 50, 4..6).
+        use(61, 0, 9, 49, 4, 1, 8, 16, 8, 0.0F);
+        use(404, 0, 9, 49, 5, 1, 8, 16, 8, 0.0F);
+        setBlock(9, 50, 6, 55, 0);
+        furnacePut(9, 50, 4, 0, 15, 64, 0);
+        ticks(4);
+        snapshot();
+        // Repeater locked by powered comparator beside it + priority -1 into another diode.
+        fill(1, 50, 1, 14, 52, 14, 0, 0);
+        use(356, 0, 5, 49, 5, 1, 8, 16, 8, 0.0F); // repeater facing +Z
+        use(404, 0, 4, 49, 5, 1, 8, 16, 8, -90.0F); // comparator facing +X into repeater's side
+        setBlock(3, 50, 5, 152, 0); // redstone block behind comparator
+        setBlock(5, 50, 4, 152, 0); // redstone block behind repeater
+        ticks(4);
+        snapshot();
+        // Break ground under comparator.
+        setBlock(4, 49, 5, 0, 0);
+        ticks(2);
+        snapshot();
+
+        // 2. BlockRedstoneLight (lamp)
+        fill(1, 49, 1, 14, 56, 14, 0, 0);
+        fill(1, 49, 1, 14, 49, 14, 1, 0);
+        setBlock(5, 50, 5, 123, 0);
+        setBlock(6, 50, 5, 1, 0);
+        setBlock(7, 50, 5, 69, 1);
+        activate(7, 50, 5); // turns lamp on immediately
+        snapshot();
+        activate(7, 50, 5); // turns lever off -> 4-tick delay!
+        ticks(3);
+        snapshot(); // still lit after 3 ticks
+        ticks(1);
+        snapshot(); // turns off on tick 4!
+        // Place unlit lamp next to powered lever, and lit lamp unpowered.
+        activate(7, 50, 5);
+        setBlock(5, 50, 5, 0, 0);
+        setBlock(5, 50, 5, 123, 0); // onBlockAdded turns it on
+        snapshot();
+        setBlock(8, 50, 8, 124, 0); // unpowered lit lamp -> 4 ticks to turn off
+        ticks(4);
+        snapshot();
+        // Harvest lit lamp in survival -> drops unlit lamp (123).
+        minerAt(5 * 16 + 8, 50 * 16, 5 * 16 + 8, true);
+        hold(278, 0, 0, 0, 0, 0, 0, 101);
+        playerHarvest(5, 50, 5);
+        snapshot();
+
+        // 3. BlockRedstoneOre
+        fill(1, 49, 1, 14, 56, 14, 0, 0);
+        fill(1, 49, 1, 14, 49, 14, 1, 0);
+        setBlock(5, 50, 5, 73, 0);
+        clickBlock(5, 50, 5); // lights up + consumes 18 rand floats
+        snapshot();
+        randomTicks(5, 50, 5, 5); // turns back off
+        snapshot();
+        walkBlock(5, 50, 5); // lights up on walk
+        snapshot();
+        randomTicks(5, 50, 5, 5);
+        activate(5, 50, 5); // lights up on right-click
+        snapshot();
+        // Harvest: iron pickaxe (no fortune), diamond pickaxe Fortune III, Silk Touch.
+        setBlock(6, 50, 5, 73, 0);
+        setBlock(7, 50, 5, 73, 0);
+        hold(257, 0, 0, 0, 0, 0, 0, 102);
+        playerHarvest(5, 50, 5);
+        hold(278, 0, 35, 3, 0, 0, 0, 103);
+        playerHarvest(6, 50, 5);
+        hold(278, 0, 33, 1, 0, 0, 0, 104);
+        playerHarvest(7, 50, 5);
+        snapshot();
+
+        // 4. BlockDaylightDetector + TileEntityDaylightDetector (at 10, 60, 10)
+        fill(9, 59, 9, 14, 66, 14, 0, 0);
+        fill(9, 59, 9, 14, 59, 14, 1, 0);
+        setBlock(10, 60, 10, 151, 0);
+        setBlock(10, 60, 11, 55, 0);
+        timeOfDay(6000); // noon
+        ticks((int) (20 - (world.getTotalWorldTime() % 20)));
+        snapshot();
+        timeOfDay(1000); // morning
+        ticks(20);
+        snapshot();
+        timeOfDay(18000); // midnight
+        ticks(20);
+        snapshot();
+        // Around sunrise and sunset the angle's pull towards noon decides
+        // the level.
+        for (long t : new long[] {23000, 23500, 500, 3000, 9000, 11500, 12500, 13000}) {
+            timeOfDay(t);
+            ticks(20);
+            snapshot();
+        }
+        timeOfDay(6000);
+        setBlock(10, 62, 10, 1, 0); // shade above
+        ticks(20);
+        snapshot();
+        timeOfDay(6000);
+
+        // 5. BlockTripWireHook + BlockTripWire (at 5, 63, 3..7)
+        fill(1, 62, 1, 14, 66, 14, 0, 0);
+        fill(1, 62, 1, 14, 62, 14, 1, 0);
+        setBlock(5, 63, 3, 1, 0);
+        setBlock(5, 63, 7, 1, 0);
+        use(131, 0, 5, 63, 3, 3, 8, 8, 16, 0.0F); // hook at (5,63,4) facing +Z
+        use(131, 0, 5, 63, 7, 2, 8, 8, 0, 0.0F);  // hook at (5,63,6) facing -Z
+        use(287, 0, 5, 62, 5, 1, 8, 16, 8, 0.0F); // tripwire at (5,63,5)
+        setBlock(4, 63, 4, 55, 0);
+        ticks(2);
+        snapshot();
+        // Spawn item on tripwire -> triggers hooks + dust!
+        spawnItem(5 * 16 + 8, 63 * 16 + 2, 5 * 16 + 8, 1, 1, 5990);
+        ticks(2);
+        snapshot();
+        // Item despawns -> wire & hooks turn off after 10 ticks (a
+        // snapshot every tick shows when).
+        for (int i = 0; i < 20; i++) { ticks(1); snapshot(); }
+        // Player stands on tripwire -> triggers; moves away -> turns off.
+        stand(5 * 16 + 8, 63 * 16, 5 * 16 + 8);
+        ticks(2);
+        snapshot();
+        stand(0, 0, 0);
+        for (int i = 0; i < 14; i++) { ticks(1); snapshot(); }
+        // Shears harvest disarms wire without triggering hooks.
+        hold(359, 0, 0, 0, 0, 0, 0, 105);
+        playerHarvest(5, 63, 5);
+        ticks(2);
+        snapshot();
+
+        // 6. BlockNote + TileEntityNote (at 10, 63, 10)
+        setBlock(10, 63, 10, 25, 0); // over stone -> bd (1)
+        activate(10, 63, 10); // pitch 1, S24 + note.bd
+        clickBlock(10, 63, 10); // left-click plays pitch 1 without cycling
+        setBlock(11, 63, 10, 1, 0);
+        setBlock(12, 63, 10, 69, 1);
+        activate(12, 63, 10); // rising edge -> plays pitch 1
+        activate(12, 63, 10); // falling edge -> silent
+        setBlock(10, 62, 10, 12, 0); // sand -> snare (2)
+        activate(10, 63, 10); // pitch 2
+        setBlock(10, 62, 10, 20, 0); // glass -> hat (3)
+        activate(10, 63, 10); // pitch 3
+        setBlock(10, 62, 10, 5, 0); // planks -> bassattack (4)
+        activate(10, 63, 10); // pitch 4
+        setBlock(10, 62, 10, 2, 0); // grass -> harp (0)
+        activate(10, 63, 10); // pitch 5
+        setBlock(10, 64, 10, 1, 0); // block above -> silent
+        activate(10, 63, 10); // pitch 6, silent
+        setBlock(10, 64, 10, 0, 0);
+        // Twenty more clicks: the pitch wraps from 24 back to 0.
+        for (int i = 0; i < 20; i++) activate(10, 63, 10);
+        ticks(2);
+        snapshot();
+
+        // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
+        TileEntityComparator nbtComp = new TileEntityComparator();
+        nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;
+        nbtComp.setOutputSignal(9);
+        NBTTagCompound ctag = new NBTTagCompound();
+        nbtComp.writeToNBT(ctag);
+        ByteArrayOutputStream cnbtBytes = new ByteArrayOutputStream();
+        CompressedStreamTools.write(ctag, new DataOutputStream(cnbtBytes));
+        StringBuilder chex2 = new StringBuilder();
+        for (byte b : cnbtBytes.toByteArray()) chex2.append(String.format("%02x", b & 0xff));
+        String comparatorNbtHex = chex2.toString();
+
+        TileEntityDaylightDetector nbtDl = new TileEntityDaylightDetector();
+        nbtDl.xCoord = 7; nbtDl.yCoord = 70; nbtDl.zCoord = 11;
+        NBTTagCompound dtag = new NBTTagCompound();
+        nbtDl.writeToNBT(dtag);
+        ByteArrayOutputStream dnbtBytes = new ByteArrayOutputStream();
+        CompressedStreamTools.write(dtag, new DataOutputStream(dnbtBytes));
+        StringBuilder dhex = new StringBuilder();
+        for (byte b : dnbtBytes.toByteArray()) dhex.append(String.format("%02x", b & 0xff));
+        String daylightNbtHex = dhex.toString();
+
+        TileEntityNote nbtNote = new TileEntityNote();
+        nbtNote.xCoord = -4; nbtNote.yCoord = 65; nbtNote.zCoord = 8;
+        nbtNote.note = 17;
+        NBTTagCompound ntag = new NBTTagCompound();
+        nbtNote.writeToNBT(ntag);
+        ByteArrayOutputStream nnbtBytes = new ByteArrayOutputStream();
+        CompressedStreamTools.write(ntag, new DataOutputStream(nnbtBytes));
+        StringBuilder nhex = new StringBuilder();
+        for (byte b : nnbtBytes.toByteArray()) nhex.append(String.format("%02x", b & 0xff));
+        String noteNbtHex = nhex.toString();
+
         StringBuilder out = new StringBuilder();
         out.append("// Generated by tools/golden-java/McWorldLightGolden.java from the vanilla 1.7.10\n");
         out.append("// World/Chunk lighting code. Do not edit.\n\n");
@@ -2473,6 +2763,12 @@ public class McWorldLightGolden {
         out.append("pub const CHEST_NBT_HEX: &str = \"").append(chestNbtHex).append("\";\n");
         out.append("/// Vanilla-written `TileEntityFurnace` NBT (uncompressed).\n");
         out.append("pub const FURNACE_NBT_HEX: &str = \"").append(furnaceNbtHex).append("\";\n");
+        out.append("/// Vanilla-written `TileEntityComparator` NBT (uncompressed).\n");
+        out.append("pub const COMPARATOR_NBT_HEX: &str = \"").append(comparatorNbtHex).append("\";\n");
+        out.append("/// Vanilla-written `TileEntityDaylightDetector` NBT (uncompressed).\n");
+        out.append("pub const DAYLIGHT_NBT_HEX: &str = \"").append(daylightNbtHex).append("\";\n");
+        out.append("/// Vanilla-written `TileEntityNote` NBT (uncompressed).\n");
+        out.append("pub const NOTE_NBT_HEX: &str = \"").append(noteNbtHex).append("\";\n");
         Files.write(new File(args[0]).toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
         System.out.println("wrote " + args[0] + " (" + snapshotCount + " snapshots)");
     }

@@ -18,6 +18,10 @@ use super::vanilla::{SLABS, STAIR_MODELS};
 pub trait BlockWorld {
     /// Block properties.
     fn blocks(&self) -> &BlockRegistry;
+    /// Item properties, if provided.
+    fn items(&self) -> Option<&crate::item::ItemRegistry> {
+        None
+    }
     /// `getBlock(x, y, z)` as a registered id (air outside the world).
     fn block(&self, x: i32, y: i32, z: i32) -> u16;
     /// `getBlockMetadata(x, y, z)`.
@@ -116,6 +120,74 @@ pub trait BlockWorld {
     fn keep_furnace_inventory(&self) -> bool {
         false
     }
+    /// The `TileEntityComparator` at a position.
+    fn comparator_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::ComparatorTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// Mutable access to the `TileEntityComparator` at a position.
+    fn comparator_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::ComparatorTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of a comparator tile entity.
+    fn set_comparator_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::ComparatorTile) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of a comparator tile entity.
+    fn remove_comparator_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::ComparatorTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of a daylight detector tile entity (it starts ticking).
+    fn set_daylight_detector_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        tile: crate::tile::DaylightDetectorTile,
+    ) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of a daylight detector tile entity.
+    fn remove_daylight_detector_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::DaylightDetectorTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// The `TileEntityNote` at a position.
+    fn note_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::NoteTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// Mutable access to the `TileEntityNote` at a position.
+    fn note_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::tile::NoteTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of a note tile entity.
+    fn set_note_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::NoteTile) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of a note tile entity.
+    fn remove_note_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::NoteTile> {
+        let _ = (x, y, z);
+        None
+    }
     /// `addBlockEvent(x, y, z, block, id, param)`.
     fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32);
     /// `EntityPlayer.displayGUIWorkbench(x, y, z)`.
@@ -203,6 +275,19 @@ pub trait BlockWorld {
     fn block_light(&self, x: i32, y: i32, z: i32) -> i32;
     /// `getSavedLightValue(Block, x, y, z)`.
     fn saved_block_light(&self, x: i32, y: i32, z: i32) -> i32;
+    /// `getSavedLightValue(Sky, x, y, z)`.
+    fn saved_sky_light(&self, x: i32, y: i32, z: i32) -> i32 {
+        let _ = (x, y, z);
+        0
+    }
+    /// `World.skylightSubtracted`.
+    fn skylight_subtracted(&self) -> i32 {
+        0
+    }
+    /// `World.getCelestialAngleRadians(1.0)`.
+    fn celestial_angle_radians(&self) -> f32 {
+        0.0
+    }
 }
 
 /// The entity placing a block (`EntityLivingBase` in `onBlockPlacedBy`).
@@ -515,6 +600,45 @@ pub trait BlockBehavior: Send + Sync + Debug {
         creative: bool,
     ) {
         let _ = (w, x, y, z, metadata, creative);
+    }
+
+    /// `onBlockHarvested(metadata, player)` with tool information (`shears`).
+    #[allow(clippy::too_many_arguments)]
+    fn on_block_harvested_with_shears(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        creative: bool,
+        shears: bool,
+    ) {
+        let _ = shears;
+        self.on_block_harvested(w, x, y, z, metadata, creative);
+    }
+
+    /// `onPostBlockPlaced(x, y, z, metadata)`, after `onBlockPlacedBy`.
+    fn on_post_block_placed(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, metadata: u8) {
+        let _ = (w, x, y, z, metadata);
+    }
+
+    /// `onEntityWalking(x, y, z, entity)`.
+    fn on_entity_walking(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let _ = (w, x, y, z);
+    }
+
+    /// `getComparatorInputOverride(x, y, z, side)`.
+    fn comparator_input_override(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+    ) -> i32 {
+        let _ = (w, x, y, z, side);
+        0
     }
 
     /// Why this block's scheduled update cannot run here yet (`None` = it
@@ -5932,6 +6056,32 @@ struct Chest {
     chest_type: i32,
 }
 
+fn fallback_items() -> &'static crate::item::ItemRegistry {
+    static ITEMS: std::sync::OnceLock<crate::item::ItemRegistry> = std::sync::OnceLock::new();
+    ITEMS.get_or_init(crate::item::ItemRegistry::vanilla)
+}
+
+/// `World.func_147453_f`: notifies adjacent comparators (including through a
+/// normal cube) when a block's comparator output changes.
+pub fn notify_comparators(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, block: u16) {
+    for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+        let (nx, nz) = (x + dx, z + dz);
+        let id = w.block(nx, y, nz);
+        let is_comp = |id: u16| {
+            w.blocks().id_from_name("unpowered_comparator") == Some(id)
+                || w.blocks().id_from_name("powered_comparator") == Some(id)
+        };
+        if is_comp(id) {
+            w.notify_block(nx, y, nz, block);
+        } else if is_normal_cube(w, nx, y, nz) {
+            let (fx, fz) = (nx + dx, nz + dz);
+            if is_comp(w.block(fx, y, fz)) {
+                w.notify_block(fx, y, fz, block);
+            }
+        }
+    }
+}
+
 impl Chest {
     fn is_full(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
         w.blocks()
@@ -6218,6 +6368,32 @@ impl BlockBehavior for Chest {
             false
         }
     }
+
+    fn comparator_input_override(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _side: i32,
+    ) -> i32 {
+        let Some(tile) = w.chest_tile(x, y, z) else {
+            return 0;
+        };
+        let items = w.items().unwrap_or(fallback_items());
+        let mate = [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
+            .into_iter()
+            .find(|&(nx, nz)| w.block(nx, y, nz) == self.id)
+            .and_then(|(nx, nz)| w.chest_tile(nx, y, nz));
+        if let Some(mate) = mate {
+            let mut combined = [const { None }; 54];
+            combined[..27].clone_from_slice(&tile.contents);
+            combined[27..].clone_from_slice(&mate.contents);
+            calc_redstone_from_inventory(&combined, 64, items)
+        } else {
+            calc_redstone_from_inventory(&tile.contents, 64, items)
+        }
+    }
 }
 
 /// Drops every non-empty slot of an inventory with vanilla container-break
@@ -6358,6 +6534,1175 @@ impl BlockBehavior for Furnace {
             return;
         };
         drop_inventory_contents(w, x, y, z, tile.contents);
+        let block = w.block(x, y, z);
+        notify_comparators(w, x, y, z, block);
+    }
+
+    fn comparator_input_override(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _side: i32,
+    ) -> i32 {
+        let Some(tile) = w.furnace_tile(x, y, z) else {
+            return 0;
+        };
+        let items = w.items().unwrap_or(fallback_items());
+        calc_redstone_from_inventory(&tile.contents, 64, items)
+    }
+}
+
+/// `BlockRedstoneComparator`: compare and subtract modes, side inputs,
+/// `getComparatorInputOverride` behind it, and `TileEntityComparator`.
+#[derive(Debug)]
+struct Comparator {
+    id: u16,
+    powered: bool,
+}
+
+impl Comparator {
+    fn dir(meta: i32) -> usize {
+        (meta & 3) as usize
+    }
+
+    fn is_powered_state(&self, meta: i32) -> bool {
+        self.powered || (meta & 8) != 0
+    }
+
+    fn is_subtract(meta: i32) -> bool {
+        (meta & 4) == 4
+    }
+
+    fn unpowered_id(&self, w: &dyn BlockWorld) -> u16 {
+        if !self.powered {
+            self.id
+        } else {
+            w.blocks()
+                .id_from_name("unpowered_comparator")
+                .unwrap_or(self.id)
+        }
+    }
+
+    fn input_strength(w: &dyn BlockWorld, x: i32, y: i32, z: i32, meta: i32) -> i32 {
+        let mut strength = Repeater::input(w, x, y, z, meta);
+        let d = Self::dir(meta);
+        let (bx, bz) = (x + DIODE_DX[d], z + DIODE_DZ[d]);
+        let opp_side = DIODE_FACING[(d + 2) % 4];
+        let back_id = w.block(bx, y, bz);
+        if let Some(def) = w.blocks().def(back_id)
+            && def.info.has_comparator_output
+            && let Some(b) = w.blocks().behavior(back_id)
+        {
+            strength = b.comparator_input_override(w, bx, y, bz, opp_side);
+        } else if strength < 15 && is_normal_cube(w, bx, y, bz) {
+            let (bx2, bz2) = (bx + DIODE_DX[d], bz + DIODE_DZ[d]);
+            let back2_id = w.block(bx2, y, bz2);
+            if let Some(def) = w.blocks().def(back2_id)
+                && def.info.has_comparator_output
+                && let Some(b) = w.blocks().behavior(back2_id)
+            {
+                strength = b.comparator_input_override(w, bx2, y, bz2, opp_side);
+            }
+        }
+        strength
+    }
+
+    fn side_input(w: &dyn BlockWorld, x: i32, y: i32, z: i32, meta: i32) -> i32 {
+        let side = |bx: i32, bz: i32, s: i32| {
+            let id = w.block(bx, y, bz);
+            if w.blocks().def(id).is_some_and(|d| d.info.can_provide_power) {
+                if w.blocks().id_from_name("redstone_wire") == Some(id) {
+                    i32::from(w.metadata(bx, y, bz))
+                } else {
+                    strong_power(w, bx, y, bz, s)
+                }
+            } else {
+                0
+            }
+        };
+        match Self::dir(meta) {
+            0 | 2 => side(x - 1, z, 4).max(side(x + 1, z, 5)),
+            _ => side(x, z + 1, 3).max(side(x, z - 1, 2)),
+        }
+    }
+
+    fn output_strength(w: &dyn BlockWorld, x: i32, y: i32, z: i32, meta: i32) -> i32 {
+        let inp = Self::input_strength(w, x, y, z, meta);
+        if !Self::is_subtract(meta) {
+            inp
+        } else {
+            (inp - Self::side_input(w, x, y, z, meta)).max(0)
+        }
+    }
+
+    fn getting_input(w: &dyn BlockWorld, x: i32, y: i32, z: i32, meta: i32) -> bool {
+        let inp = Self::input_strength(w, x, y, z, meta);
+        if inp >= 15 {
+            true
+        } else if inp == 0 {
+            false
+        } else {
+            let side = Self::side_input(w, x, y, z, meta);
+            side == 0 || inp >= side
+        }
+    }
+
+    fn update_output(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let meta = i32::from(w.metadata(x, y, z));
+        let out = Self::output_strength(w, x, y, z, meta);
+        let prev = w.comparator_tile(x, y, z).map_or(0, |t| t.output_signal);
+        if let Some(t) = w.comparator_tile_mut(x, y, z) {
+            t.output_signal = out;
+        }
+        if prev != out || !Self::is_subtract(meta) {
+            let getting = Self::getting_input(w, x, y, z, meta);
+            let was_powered = self.is_powered_state(meta);
+            if was_powered && !getting {
+                w.set_metadata_with_notify(x, y, z, meta & !8, 2);
+            } else if !was_powered && getting {
+                w.set_metadata_with_notify(x, y, z, meta | 8, 2);
+            }
+            self.notify_front(w, x, y, z);
+        }
+    }
+
+    fn notify_front(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let ((fx, fy, fz), side) = Repeater::front(x, y, z, i32::from(w.metadata(x, y, z)));
+        w.notify_block(fx, fy, fz, self.id);
+        w.notify_neighbours_except(fx, fy, fz, self.id, side);
+    }
+
+    fn notify_all(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        for (dx, dy, dz) in [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+            (0, -1, 0),
+            (0, 1, 0),
+        ] {
+            w.notify_neighbours(x + dx, y + dy, z + dz, self.id);
+        }
+    }
+
+    fn refuse_back_comparator(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let d = Self::dir(i32::from(w.metadata(x, y, z)));
+        let (bx, bz) = (x + DIODE_DX[d], z + DIODE_DZ[d]);
+        let check = |px: i32, pz: i32| {
+            let id = w.block(px, y, pz);
+            if w.blocks()
+                .def(id)
+                .is_some_and(|def| def.info.has_comparator_output)
+                && !w
+                    .blocks()
+                    .behavior(id)
+                    .is_some_and(|b| b.ports("getComparatorInputOverride"))
+            {
+                Some("hasComparatorInputOverride")
+            } else {
+                None
+            }
+        };
+        check(bx, bz).or_else(|| {
+            if is_normal_cube(w, bx, y, bz) {
+                check(bx + DIODE_DX[d], bz + DIODE_DZ[d])
+            } else {
+                None
+            }
+        })
+    }
+}
+
+impl BlockBehavior for Comparator {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "getItemDropped"
+                | "canPlaceBlockAt"
+                | "onBlockActivated"
+                | "onBlockPlacedBy"
+                | "canBlockStay"
+                | "isProvidingWeakPower"
+                | "isProvidingStrongPower"
+                | "onBlockEventReceived"
+                | "onBlockDestroyedByPlayer"
+                | "getItem"
+                | "createNewTileEntity"
+        )
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        Repeater::can_stay(w, x, y, z) && default_can_place(w, x, y, z)
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+            .or_else(|| Self::refuse_back_comparator(w, x, y, z))
+            .or_else(|| {
+                if Repeater::can_stay(w, x, y, z) {
+                    None
+                } else {
+                    w.check_reactions(x, y, z, self.id)
+                }
+            })
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+            .or_else(|| Self::refuse_back_comparator(w, x, y, z))
+            .or_else(|| Repeater::refuse_front(w, x, y, z))
+    }
+
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+            .or_else(|| Self::refuse_back_comparator(w, x, y, z))
+            .or_else(|| Repeater::refuse_front(w, x, y, z))
+    }
+
+    fn refuse_break(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        Repeater::refuse_front(w, x, y, z)
+    }
+
+    fn refuse_activate(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+            .or_else(|| Self::refuse_back_comparator(w, x, y, z))
+            .or_else(|| Repeater::refuse_front(w, x, y, z))
+            .or_else(|| w.check_notify(x, y, z))
+    }
+
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        let facing = mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 3;
+        let meta = (facing + 2) % 4;
+        w.set_metadata_with_notify(x, y, z, meta, 3);
+        if Self::getting_input(w, x, y, z, meta) {
+            w.schedule_update(x, y, z, self.id, 1);
+        }
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        self.notify_front(w, x, y, z);
+        w.set_comparator_tile(x, y, z, crate::tile::ComparatorTile::new());
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        w.remove_comparator_tile(x, y, z);
+        self.notify_front(w, x, y, z);
+    }
+
+    fn on_block_destroyed_by_player(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _metadata: u8,
+    ) {
+        if self.powered {
+            self.notify_all(w, x, y, z);
+        }
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let meta = i32::from(w.metadata(x, y, z));
+        let powered = self.is_powered_state(meta);
+        let new_subtract = !Self::is_subtract(meta);
+        let new_meta = (if new_subtract { 4 } else { 0 })
+            | (if powered { 8 } else { 0 })
+            | (meta & 3);
+        w.play_sound(
+            "random.click",
+            f64::from(x) + 0.5,
+            f64::from(y) + 0.5,
+            f64::from(z) + 0.5,
+            0.3,
+            if new_subtract { 0.55 } else { 0.5 },
+        );
+        w.set_metadata_with_notify(x, y, z, new_meta, 2);
+        self.update_output(w, x, y, z);
+        true
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if !Repeater::can_stay(w, x, y, z) {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+            self.notify_all(w, x, y, z);
+            return;
+        }
+        if w.tick_scheduled_this_tick(x, y, z, self.id) {
+            return;
+        }
+        let meta = i32::from(w.metadata(x, y, z));
+        let out = Self::output_strength(w, x, y, z, meta);
+        let prev = w.comparator_tile(x, y, z).map_or(0, |t| t.output_signal);
+        if out != prev || self.is_powered_state(meta) != Self::getting_input(w, x, y, z, meta) {
+            let d = Self::dir(meta);
+            let (ox, oz) = (x - DIODE_DX[d], z - DIODE_DZ[d]);
+            let ahead = is_diode(w, w.block(ox, y, oz))
+                && Self::dir(i32::from(w.metadata(ox, y, oz))) != d;
+            let priority = if ahead { -1 } else { 0 };
+            w.schedule_update_with_priority(x, y, z, self.id, 2, priority);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if self.powered {
+            let meta = i32::from(w.metadata(x, y, z));
+            let unpowered = self.unpowered_id(w);
+            w.set_block_with_flags(x, y, z, unpowered, meta | 8, 4);
+        }
+        self.update_output(w, x, y, z);
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        // Items.comparator.
+        Some(404)
+    }
+
+    fn weak_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        let meta = i32::from(w.metadata(x, y, z));
+        if !self.is_powered_state(meta) {
+            return 0;
+        }
+        if matches!(
+            (Self::dir(meta), side),
+            (0, 3) | (1, 4) | (2, 2) | (3, 5)
+        ) {
+            w.comparator_tile(x, y, z).map_or(0, |t| t.output_signal)
+        } else {
+            0
+        }
+    }
+
+    fn strong_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        self.weak_power(w, x, y, z, side)
+    }
+
+    fn on_block_event(
+        &self,
+        _w: &mut dyn BlockWorld,
+        _x: i32,
+        _y: i32,
+        _z: i32,
+        _id: i32,
+        _param: i32,
+    ) -> bool {
+        false
+    }
+}
+
+/// `BlockRedstoneLight`: redstone lamp, 4-tick delay before turning off.
+#[derive(Debug)]
+struct RedstoneLamp {
+    id: u16,
+    lit: bool,
+}
+
+impl RedstoneLamp {
+    fn other(&self, w: &dyn BlockWorld) -> Option<u16> {
+        w.blocks().id_from_name(if self.lit {
+            "redstone_lamp"
+        } else {
+            "lit_redstone_lamp"
+        })
+    }
+
+    fn sync(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let powered = indirectly_powered(w, x, y, z);
+        if self.lit && !powered {
+            w.schedule_update(x, y, z, self.id, 4);
+        } else if !self.lit
+            && powered
+            && let Some(lit_id) = self.other(w)
+        {
+            w.set_block_with_flags(x, y, z, lit_id, 0, 2);
+        }
+    }
+}
+
+impl BlockBehavior for RedstoneLamp {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "getItemDropped"
+                | "getItem"
+                | "createStackedBlock"
+        )
+    }
+
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+    }
+
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        self.sync(w, x, y, z);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        self.sync(w, x, y, z);
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if self.lit
+            && !indirectly_powered(w, x, y, z)
+            && let Some(unlit_id) = self.other(w)
+        {
+            w.set_block_with_flags(x, y, z, unlit_id, 0, 2);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        w.blocks().id_from_name("redstone_lamp")
+    }
+}
+
+/// `BlockRedstoneOre`: lights on click/walk/activate, turns off on random tick,
+/// drops 4..5 + fortune redstone dust and 1..5 XP.
+#[derive(Debug)]
+struct RedstoneOre {
+    lit: bool,
+}
+
+impl RedstoneOre {
+    fn activate(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // func_150186_m: 6 particle attempts, 3 nextFloat() each.
+        for _ in 0..6 {
+            let _ = w.rand().next_float();
+            let _ = w.rand().next_float();
+            let _ = w.rand().next_float();
+        }
+        if !self.lit
+            && let Some(lit_id) = w.blocks().id_from_name("lit_redstone_ore")
+        {
+            w.set_block_with_flags(x, y, z, lit_id, 0, 3);
+        }
+    }
+}
+
+impl BlockBehavior for RedstoneOre {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "quantityDropped"
+                | "getItemDropped"
+                | "dropBlockAsItemWithChance"
+                | "onBlockActivated"
+                | "onEntityWalking"
+                | "onBlockClicked"
+                | "tickRate"
+                | "quantityDroppedWithBonus"
+                | "createStackedBlock"
+        )
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        30
+    }
+
+    fn on_block_clicked(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        self.activate(w, x, y, z);
+    }
+
+    fn on_entity_walking(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        self.activate(w, x, y, z);
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        self.activate(w, x, y, z);
+        false
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if self.lit
+            && let Some(unlit_id) = w.blocks().id_from_name("redstone_ore")
+        {
+            w.set_block_with_flags(x, y, z, unlit_id, 0, 3);
+        }
+    }
+
+    fn quantity_dropped(&self, w: &mut dyn BlockWorld, _metadata: u8, fortune: i32) -> i32 {
+        let base = 4 + w.rand().next_int_bounded(2);
+        let bonus = w.rand().next_int_bounded(fortune.max(0) + 1);
+        base + bonus
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        // Items.redstone.
+        Some(331)
+    }
+
+    fn drop_as_item(
+        &self,
+        own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        fortune: i32,
+    ) -> bool {
+        drop_items_default(w, own, Some(self), x, y, z, metadata, fortune);
+        let xp = 1 + w.rand().next_int_bounded(5);
+        w.drop_xp(x, y, z, xp);
+        true
+    }
+}
+
+/// `BlockDaylightDetector`: weak power from sky light and sun angle every 20 ticks.
+#[derive(Debug)]
+struct DaylightDetector;
+
+impl BlockBehavior for DaylightDetector {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "setBlockBoundsBasedOnState"
+                | "isProvidingWeakPower"
+                | "onBlockEventReceived"
+                | "createNewTileEntity"
+        )
+    }
+
+    fn weak_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, _side: i32) -> i32 {
+        i32::from(w.metadata(x, y, z))
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        w.set_daylight_detector_tile(x, y, z, crate::tile::DaylightDetectorTile::new());
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        w.remove_daylight_detector_tile(x, y, z);
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if !w.has_sky() {
+            return;
+        }
+        let prev = i32::from(w.metadata(x, y, z));
+        let sky = w.saved_sky_light(x, y, z) - w.skylight_subtracted();
+        let mut angle = w.celestial_angle_radians();
+        if angle < std::f32::consts::PI {
+            angle += (0.0 - angle) * 0.2;
+        } else {
+            angle += (std::f32::consts::PI * 2.0 - angle) * 0.2;
+        }
+        let val = sky as f32 * mc_core::math::cos(angle);
+        let power = ((val + 0.5).floor() as i32).clamp(0, 15);
+        if prev != power {
+            w.set_metadata_with_notify(x, y, z, power, 3);
+        }
+    }
+}
+
+/// `BlockTripWireHook`: pairs up to 40 blocks apart across tripwire, powers on trigger.
+#[derive(Debug)]
+struct TripWireHook {
+    id: u16,
+}
+
+impl TripWireHook {
+    const ROTATE_OPPOSITE: [usize; 4] = [2, 3, 0, 1];
+
+    fn notify_hook_neighbors(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, dir: usize, id: u16) {
+        w.notify_neighbours(x, y, z, id);
+        match dir {
+            3 => w.notify_neighbours(x - 1, y, z, id),
+            1 => w.notify_neighbours(x + 1, y, z, id),
+            0 => w.notify_neighbours(x, y, z - 1, id),
+            2 => w.notify_neighbours(x, y, z + 1, id),
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn play_hook_sound(
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        attached: bool,
+        powered: bool,
+        was_attached: bool,
+        was_powered: bool,
+    ) {
+        let (fx, fy, fz) = (f64::from(x) + 0.5, f64::from(y) + 0.1, f64::from(z) + 0.5);
+        if powered && !was_powered {
+            w.play_sound("random.click", fx, fy, fz, 0.4, 0.6);
+        } else if !powered && was_powered {
+            w.play_sound("random.click", fx, fy, fz, 0.4, 0.5);
+        } else if attached && !was_attached {
+            w.play_sound("random.click", fx, fy, fz, 0.4, 0.7);
+        } else if !attached && was_attached {
+            let pitch = 1.2 / (w.rand().next_float() * 0.2 + 0.9);
+            w.play_sound("random.bowhit", fx, fy, fz, 0.4, pitch);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_line(
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        being_broken: bool,
+        meta: i32,
+        notify_self: bool,
+        wire_dist: i32,
+        wire_meta: i32,
+    ) {
+        let Some(hook_id) = w.blocks().id_from_name("tripwire_hook") else {
+            return;
+        };
+        let Some(wire_id) = w.blocks().id_from_name("tripwire") else {
+            return;
+        };
+        let dir = (meta & 3) as usize;
+        let was_attached = (meta & 4) == 4;
+        let was_powered = (meta & 8) == 8;
+        let mut attached = !being_broken;
+        let mut powered = false;
+        let suspended = !has_solid_top_surface(w, x, y - 1, z);
+        let (dx, dz) = (DIODE_DX[dir], DIODE_DZ[dir]);
+        let mut other_dist = 0;
+        let mut wires = [0_i32; 42];
+
+        for k in 1..42 {
+            let (bx, bz) = (x + dx * k, z + dz * k);
+            let b = w.block(bx, y, bz);
+            if b == hook_id {
+                let bm = i32::from(w.metadata(bx, y, bz));
+                if (bm & 3) as usize == Self::ROTATE_OPPOSITE[dir] {
+                    other_dist = k;
+                }
+                break;
+            }
+            if b != wire_id && k != wire_dist {
+                wires[k as usize] = -1;
+                attached = false;
+            } else {
+                let wm = if k == wire_dist {
+                    wire_meta
+                } else {
+                    i32::from(w.metadata(bx, y, bz))
+                };
+                let not_disarmed = (wm & 8) != 8;
+                let triggered = (wm & 1) == 1;
+                let w_suspended = (wm & 2) == 2;
+                attached &= w_suspended == suspended;
+                powered |= not_disarmed && triggered;
+                wires[k as usize] = wm;
+                if k == wire_dist {
+                    w.schedule_update(x, y, z, hook_id, 10);
+                    attached &= not_disarmed;
+                }
+            }
+        }
+
+        attached &= other_dist > 1;
+        powered &= attached;
+        let flags = (if attached { 4 } else { 0 }) | (if powered { 8 } else { 0 });
+        let new_meta = (dir as i32) | flags;
+
+        if other_dist > 0 {
+            let (ox, oz) = (x + dx * other_dist, z + dz * other_dist);
+            let opp = Self::ROTATE_OPPOSITE[dir];
+            w.set_metadata_with_notify(ox, y, oz, (opp as i32) | flags, 3);
+            Self::notify_hook_neighbors(w, ox, y, oz, opp, hook_id);
+            Self::play_hook_sound(w, ox, y, oz, attached, powered, was_attached, was_powered);
+        }
+
+        Self::play_hook_sound(w, x, y, z, attached, powered, was_attached, was_powered);
+
+        if !being_broken {
+            w.set_metadata_with_notify(x, y, z, new_meta, 3);
+            if notify_self {
+                Self::notify_hook_neighbors(w, x, y, z, dir, hook_id);
+            }
+        }
+
+        if was_attached != attached {
+            for k in 1..other_dist {
+                let wm = wires[k as usize];
+                if wm >= 0 {
+                    let (wx, wz) = (x + dx * k, z + dz * k);
+                    let updated = if attached { wm | 4 } else { wm & !4 };
+                    w.set_metadata_with_notify(wx, y, wz, updated, 3);
+                }
+            }
+        }
+    }
+}
+
+impl BlockBehavior for TripWireHook {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "breakBlock"
+                | "canPlaceBlockOnSide"
+                | "canPlaceBlockAt"
+                | "onBlockPlaced"
+                | "onPostBlockPlaced"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+                | "isProvidingWeakPower"
+                | "isProvidingStrongPower"
+                | "tickRate"
+        )
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        10
+    }
+
+    fn can_place_block_on_side(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+    ) -> bool {
+        (side == 2 && is_normal_cube(w, x, y, z + 1))
+            || (side == 3 && is_normal_cube(w, x, y, z - 1))
+            || (side == 4 && is_normal_cube(w, x + 1, y, z))
+            || (side == 5 && is_normal_cube(w, x - 1, y, z))
+    }
+
+    fn can_place_block_at(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        is_normal_cube(w, x - 1, y, z)
+            || is_normal_cube(w, x + 1, y, z)
+            || is_normal_cube(w, x, y, z - 1)
+            || is_normal_cube(w, x, y, z + 1)
+    }
+
+    fn on_block_placed_in(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        side: i32,
+        _hit: (f32, f32, f32),
+        _metadata: i32,
+    ) -> i32 {
+        if side == 2 && normal_cube_default(w, x, y, z + 1, true) {
+            2
+        } else if side == 3 && normal_cube_default(w, x, y, z - 1, true) {
+            0
+        } else if side == 4 && normal_cube_default(w, x + 1, y, z, true) {
+            1
+        } else if side == 5 && normal_cube_default(w, x - 1, y, z, true) {
+            3
+        } else {
+            0
+        }
+    }
+
+    fn on_post_block_placed(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, metadata: u8) {
+        Self::update_line(w, x, y, z, false, i32::from(metadata), false, -1, 0);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        neighbor: u16,
+    ) {
+        if neighbor == self.id {
+            return;
+        }
+        if !self.can_place_block_at(w, x, y, z) {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+            return;
+        }
+        let meta = w.metadata(x, y, z);
+        let dir = meta & 3;
+        let detached = (!is_normal_cube(w, x - 1, y, z) && dir == 3)
+            || (!is_normal_cube(w, x + 1, y, z) && dir == 1)
+            || (!is_normal_cube(w, x, y, z - 1) && dir == 0)
+            || (!is_normal_cube(w, x, y, z + 1) && dir == 2);
+        if detached {
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let meta = i32::from(w.metadata(x, y, z));
+        Self::update_line(w, x, y, z, false, meta, true, -1, 0);
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, metadata: u8) {
+        let meta = i32::from(metadata);
+        let was_attached = (meta & 4) == 4;
+        let was_powered = (meta & 8) == 8;
+        if was_attached || was_powered {
+            Self::update_line(w, x, y, z, true, meta, false, -1, 0);
+        }
+        if was_powered {
+            Self::notify_hook_neighbors(w, x, y, z, (meta & 3) as usize, self.id);
+        }
+    }
+
+    fn weak_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, _side: i32) -> i32 {
+        if (w.metadata(x, y, z) & 8) == 8 {
+            15
+        } else {
+            0
+        }
+    }
+
+    fn strong_power(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32, side: i32) -> i32 {
+        let meta = i32::from(w.metadata(x, y, z));
+        if (meta & 8) != 8 {
+            return 0;
+        }
+        if matches!(
+            (meta & 3, side),
+            (2, 2) | (0, 3) | (1, 4) | (3, 5)
+        ) {
+            15
+        } else {
+            0
+        }
+    }
+}
+
+/// `BlockTripWire`: string line between two tripwire hooks.
+#[derive(Debug)]
+struct TripWire {
+    id: u16,
+}
+
+impl TripWire {
+    fn notify_hooks(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, meta: i32) {
+        let Some(hook_id) = w.blocks().id_from_name("tripwire_hook") else {
+            return;
+        };
+        for dir in 0..2 {
+            for k in 1..42 {
+                let (bx, bz) = (x + DIODE_DX[dir] * k, z + DIODE_DZ[dir] * k);
+                let b = w.block(bx, y, bz);
+                if b == hook_id {
+                    let hm = i32::from(w.metadata(bx, y, bz));
+                    if (hm & 3) as usize == TripWireHook::ROTATE_OPPOSITE[dir] {
+                        TripWireHook::update_line(w, bx, y, bz, false, hm, true, k, meta);
+                    }
+                    break;
+                }
+                if b != self.id {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn check_triggered(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let mut meta = i32::from(w.metadata(x, y, z));
+        let was_triggered = (meta & 1) == 1;
+        let suspended = (meta & 2) == 2;
+        let attached = (meta & 4) == 4;
+        let (min_y, max_y) = if !suspended {
+            (0.0, 0.09375)
+        } else if !attached {
+            (0.0, 0.5)
+        } else {
+            (0.0625, 0.15625)
+        };
+        let bb = mc_core::math::AxisAlignedBB::new(
+            f64::from(x),
+            f64::from(y) + min_y,
+            f64::from(z),
+            f64::from(x) + 1.0,
+            f64::from(y) + max_y,
+            f64::from(z) + 1.0,
+        );
+        let triggered = w.entities_touching(&bb, false) > 0;
+        if triggered && !was_triggered {
+            meta |= 1;
+        } else if !triggered && was_triggered {
+            meta &= !1;
+        }
+        if triggered != was_triggered {
+            w.set_metadata_with_notify(x, y, z, meta, 3);
+            self.notify_hooks(w, x, y, z, meta);
+        }
+        if triggered {
+            w.schedule_update(x, y, z, self.id, 10);
+        }
+    }
+}
+
+impl BlockBehavior for TripWire {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "getItemDropped"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+                | "onEntityCollidedWithBlock"
+                | "onBlockHarvested"
+                | "tickRate"
+                | "getItem"
+        )
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        10
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        _w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        // Items.string.
+        Some(287)
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        let meta = w.metadata(x, y, z);
+        let suspended = (meta & 2) == 2;
+        let no_solid = !has_solid_top_surface(w, x, y - 1, z);
+        if suspended != no_solid {
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let meta = if has_solid_top_surface(w, x, y - 1, z) {
+            0
+        } else {
+            2
+        };
+        w.set_metadata_with_notify(x, y, z, meta, 3);
+        self.notify_hooks(w, x, y, z, meta);
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, metadata: u8) {
+        self.notify_hooks(w, x, y, z, i32::from(metadata) | 1);
+    }
+
+    fn on_block_harvested_with_shears(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        metadata: u8,
+        _creative: bool,
+        shears: bool,
+    ) {
+        if shears {
+            w.set_metadata_with_notify(x, y, z, i32::from(metadata) | 8, 4);
+        }
+    }
+
+    fn on_entity_collided(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if (w.metadata(x, y, z) & 1) != 1 {
+            self.check_triggered(w, x, y, z);
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if (w.metadata(x, y, z) & 1) == 1 {
+            self.check_triggered(w, x, y, z);
+        }
+    }
+}
+
+/// `BlockNote`: pitch cycling, instrument from block below, S24 + sound on trigger.
+#[derive(Debug)]
+struct NoteBlock {
+    id: u16,
+}
+
+impl NoteBlock {
+    fn trigger(w: &mut dyn BlockWorld, id: u16, x: i32, y: i32, z: i32, note: u8) {
+        let above = w.block(x, y + 1, z);
+        if w.blocks().def(above).is_none_or(|d| d.material.name == "air") {
+            let below = w.block(x, y - 1, z);
+            let mat = w.blocks().def(below).map_or("air", |d| d.material.name);
+            let instrument = match mat {
+                "rock" => 1,
+                "sand" => 2,
+                "glass" => 3,
+                "wood" => 4,
+                _ => 0,
+            };
+            w.add_block_event(x, y, z, id, instrument, i32::from(note));
+        }
+    }
+}
+
+impl BlockBehavior for NoteBlock {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "onBlockActivated"
+                | "onBlockClicked"
+                | "onBlockEventReceived"
+                | "createNewTileEntity"
+        )
+    }
+
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        w.set_note_tile(x, y, z, crate::tile::NoteTile::new());
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        w.remove_note_tile(x, y, z);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        let powered = indirectly_powered(w, x, y, z);
+        if let Some(tile) = w.note_tile(x, y, z).copied()
+            && tile.previous_redstone_state != powered
+        {
+            if powered {
+                Self::trigger(w, self.id, x, y, z, tile.note);
+            }
+            if let Some(t) = w.note_tile_mut(x, y, z) {
+                t.previous_redstone_state = powered;
+            }
+        }
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if let Some(t) = w.note_tile_mut(x, y, z) {
+            t.change_pitch();
+            let note = t.note;
+            Self::trigger(w, self.id, x, y, z, note);
+        }
+        true
+    }
+
+    fn on_block_clicked(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if let Some(t) = w.note_tile(x, y, z).copied() {
+            Self::trigger(w, self.id, x, y, z, t.note);
+        }
+    }
+
+    fn on_block_event(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        id: i32,
+        param: i32,
+    ) -> bool {
+        let pitch = 2.0_f64.powf(f64::from(param - 12) / 12.0) as f32;
+        let sound = match id {
+            1 => "note.bd",
+            2 => "note.snare",
+            3 => "note.hat",
+            4 => "note.bassattack",
+            _ => "note.harp",
+        };
+        w.play_sound(
+            sound,
+            f64::from(x) + 0.5,
+            f64::from(y) + 0.5,
+            f64::from(z) + 0.5,
+            3.0,
+            pitch,
+        );
+        true
     }
 }
 
@@ -6547,6 +7892,21 @@ pub(crate) fn vanilla_behavior(
             id,
             powered: blocks.def(id)?.info.name == "minecraft:powered_repeater",
         }),
+        "BlockRedstoneComparator" => Arc::new(Comparator {
+            id,
+            powered: blocks.def(id)?.info.name == "minecraft:powered_comparator",
+        }),
+        "BlockRedstoneLight" => Arc::new(RedstoneLamp {
+            id,
+            lit: blocks.def(id)?.info.name == "minecraft:lit_redstone_lamp",
+        }),
+        "BlockRedstoneOre" => Arc::new(RedstoneOre {
+            lit: blocks.def(id)?.info.name == "minecraft:lit_redstone_ore",
+        }),
+        "BlockDaylightDetector" => Arc::new(DaylightDetector),
+        "BlockTripWireHook" => Arc::new(TripWireHook { id }),
+        "BlockTripWire" => Arc::new(TripWire { id }),
+        "BlockNote" => Arc::new(NoteBlock { id }),
         "BlockRedstoneTorch" => Arc::new(RedstoneTorch {
             torch: Torch { id },
             lit: blocks.def(id)?.info.name == "minecraft:redstone_torch",

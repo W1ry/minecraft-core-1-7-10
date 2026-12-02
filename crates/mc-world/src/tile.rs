@@ -405,6 +405,155 @@ pub struct OpenChestViewer {
     pub lower: Option<(i32, i32, i32)>,
 }
 
+/// `TileEntityComparator`: stores the comparator's `OutputSignal` (0..=15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComparatorTile {
+    /// Identity in the chunk.
+    pub serial: u64,
+    /// `outputSignal`.
+    pub output_signal: i32,
+}
+
+impl Default for ComparatorTile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ComparatorTile {
+    /// `new TileEntityComparator()`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            output_signal: 0,
+        }
+    }
+
+    /// `writeToNBT`: `id = "Comparator"`, `x`, `y`, `z`, `OutputSignal`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "Comparator");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        c.set_int("OutputSignal", self.output_signal);
+        c
+    }
+
+    /// `readFromNBT` of a `Comparator` tile entity.
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "Comparator" {
+            return None;
+        }
+        let mut t = Self::new();
+        t.output_signal = c.get_int("OutputSignal");
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), t))
+    }
+}
+
+/// `TileEntityDaylightDetector`: updates its block's power every 20 ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DaylightDetectorTile {
+    /// Identity in the ticking list.
+    pub serial: u64,
+}
+
+impl Default for DaylightDetectorTile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DaylightDetectorTile {
+    /// `new TileEntityDaylightDetector()`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// `writeToNBT`: `id = "DLDetector"`, `x`, `y`, `z`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "DLDetector");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        c
+    }
+
+    /// `readFromNBT` of a `DLDetector` tile entity.
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "DLDetector" {
+            return None;
+        }
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), Self::new()))
+    }
+}
+
+/// `TileEntityNote`: note pitch (`0..=24`) and rising-edge redstone memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteTile {
+    /// Identity in the chunk.
+    pub serial: u64,
+    /// `note` (`0..=24`).
+    pub note: u8,
+    /// `previousRedstoneState` (not saved to NBT).
+    pub previous_redstone_state: bool,
+}
+
+impl Default for NoteTile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NoteTile {
+    /// `new TileEntityNote()`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            note: 0,
+            previous_redstone_state: false,
+        }
+    }
+
+    /// `changePitch()`: cycles `note` through `0..=24`.
+    pub fn change_pitch(&mut self) {
+        self.note = (self.note + 1) % 25;
+    }
+
+    /// `writeToNBT`: `id = "Music"`, `x`, `y`, `z`, `note`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "Music");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        c.set_byte("note", self.note as i8);
+        c
+    }
+
+    /// `readFromNBT` of a `Music` tile entity.
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "Music" {
+            return None;
+        }
+        let mut t = Self::new();
+        t.note = c.get_byte("note").clamp(0, 24) as u8;
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), t))
+    }
+}
+
 /// The key of a block inside its chunk.
 #[must_use]
 pub fn local_key(x: i32, y: i32, z: i32) -> u16 {
@@ -569,6 +718,65 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         c.furnaces.get_mut(&local_key(x, y, z))
     }
 
+    /// The comparator tile entity at a position.
+    #[must_use]
+    pub fn comparator_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&ComparatorTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .comparators
+            .get(&local_key(x, y, z))
+    }
+
+    /// Mutable access to the comparator tile entity at a position.
+    pub fn comparator_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut ComparatorTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.comparators.get_mut(&local_key(x, y, z))
+    }
+
+    /// The daylight detector tile entity at a position.
+    #[must_use]
+    pub fn daylight_detector_tile_at(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&DaylightDetectorTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .daylight_detectors
+            .get(&local_key(x, y, z))
+    }
+
+    /// The note tile entity at a position.
+    #[must_use]
+    pub fn note_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&NoteTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .notes
+            .get(&local_key(x, y, z))
+    }
+
+    /// Mutable access to the note tile entity at a position.
+    pub fn note_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut NoteTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.notes.get_mut(&local_key(x, y, z))
+    }
+
     /// `TileEntityChest.openChest()`: increments `numPlayersUsing`, queues
     /// block event 1, and notifies neighbours at `(x, y, z)` and `(x, y - 1, z)`.
     pub fn open_chest_tile(&mut self, x: i32, y: i32, z: i32) {
@@ -644,6 +852,11 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 .is_some_and(|t| t.serial == serial)
             {
                 self.update_furnace_tile(pos, items, furnace_recipes);
+            } else if self
+                .daylight_detector_tile_at(pos.0, pos.1, pos.2)
+                .is_some_and(|t| t.serial == serial)
+            {
+                self.update_daylight_detector_tile(pos);
             }
             let still = self
                 .piston_tile_at(pos.0, pos.1, pos.2)
@@ -653,6 +866,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     .is_some_and(|t| t.serial == serial)
                 || self
                     .furnace_tile_at(pos.0, pos.1, pos.2)
+                    .is_some_and(|t| t.serial == serial)
+                || self
+                    .daylight_detector_tile_at(pos.0, pos.1, pos.2)
                     .is_some_and(|t| t.serial == serial);
             if still {
                 i += 1;
@@ -719,6 +935,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 c.modified = true;
             }
             self.update_furnace_block_state(now_burning, x, y, z);
+        }
+        if dirty {
+            let block = self.block_id(x, y, z);
+            crate::block::behavior::notify_comparators(self, x, y, z, block);
         }
     }
 
@@ -1016,6 +1236,80 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
         c.modified = true;
         c.furnaces.remove(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_comparator_tile(&mut self, x: i32, y: i32, z: i32, t: ComparatorTile) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.comparators.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_comparator_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<ComparatorTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.comparators.remove(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_daylight_detector_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        t: DaylightDetectorTile,
+    ) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.daylight_detectors.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_daylight_detector_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<DaylightDetectorTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.daylight_detectors.remove(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_note_tile(&mut self, x: i32, y: i32, z: i32, t: NoteTile) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.notes.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_note_tile(&mut self, x: i32, y: i32, z: i32) -> Option<NoteTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.notes.remove(&local_key(x, y, z))
+    }
+
+    /// `TileEntityDaylightDetector.updateEntity`: every 20 ticks, updates the
+    /// daylight detector's metadata from sky light and the sun angle.
+    fn update_daylight_detector_tile(&mut self, (x, y, z): (i32, i32, i32)) {
+        if self.total_time % 20 != 0 {
+            return;
+        }
+        let id = self.block_id(x, y, z);
+        let Some(b) = self.blocks.behavior(id).cloned() else {
+            return;
+        };
+        if self
+            .blocks
+            .def(id)
+            .is_some_and(|d| d.info.class == "BlockDaylightDetector")
+        {
+            b.update_tick(self, x, y, z);
+        }
     }
 }
 

@@ -148,6 +148,7 @@ fn lighting_matches_vanilla() {
     let mut sounds = Vec::new();
     // World.skylightSubtracted, as the generator sets it.
     let mut skylight = 0;
+    let mut world_time = 0i64;
     // World.difficultySetting and Item.itemRand, as the generator sets them.
     let mut difficulty = 2;
     let mut item_rand = JavaRandom::new(0);
@@ -277,6 +278,7 @@ fn lighting_matches_vanilla() {
                 a[0]
             );
             skylight = a[1];
+            world_time = i64::from(a[0]);
             continue;
         }
         if name == "seed_world" {
@@ -906,6 +908,8 @@ fn lighting_matches_vanilla() {
             .with_item_rand(&mut item_rand)
             .with_torch_toggles(&mut toggles);
         light.skylight_subtracted = skylight;
+        light.world_time = world_time;
+        light.items = Some(&items);
         light.difficulty = difficulty;
         light.total_time = now;
         match name {
@@ -1028,6 +1032,15 @@ fn lighting_matches_vanilla() {
                 });
                 assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
             }
+            "click_block" => {
+                let id = light.block_id(a[0], a[1], a[2]);
+                if let Some(b) = blocks.behavior(id).cloned() {
+                    b.on_block_clicked(&mut light, a[0], a[1], a[2]);
+                }
+            }
+            "walk_block" => {
+                light.entity_walk(a[0], a[1], a[2]);
+            }
             "drop_block" => light.drop_block_as_item(a[0], a[1], a[2], a[3]),
             "stand" => {
                 // The generator's player stands there (yOffset 0).
@@ -1143,6 +1156,8 @@ fn lighting_matches_vanilla() {
                             .with_item_rand(&mut item_rand)
                             .with_torch_toggles(&mut toggles);
                         view.skylight_subtracted = skylight;
+                        view.world_time = world_time;
+                        view.items = Some(&items);
                         view.difficulty = difficulty;
                         view.total_time = now;
                         view.pending_this_tick = rest;
@@ -1183,6 +1198,8 @@ fn lighting_matches_vanilla() {
                             .with_item_rand(&mut item_rand)
                             .with_torch_toggles(&mut toggles);
                         view.skylight_subtracted = skylight;
+                        view.world_time = world_time;
+                        view.items = Some(&items);
                         view.difficulty = difficulty;
                         view.total_time = now;
                         view.entity_boxes = entities.boxes();
@@ -1215,6 +1232,9 @@ fn lighting_matches_vanilla() {
                         .with_item_rand(&mut item_rand)
                         .with_torch_toggles(&mut toggles);
                     view.total_time = now;
+                    view.skylight_subtracted = skylight;
+                    view.world_time = world_time;
+                    view.items = Some(&items);
                     entities.update(&mut view, &items);
                     view.entity_boxes = entities.boxes();
                     let furnace_recipes = mc_world::crafting::FurnaceRecipes::vanilla();
@@ -1263,7 +1283,14 @@ fn lighting_matches_vanilla() {
             "chest_put" => {
                 let tile = light.chest_tile_mut(a[0], a[1], a[2]).expect("chest tile");
                 tile.contents[a[3] as usize] = Some(ItemStack::new(a[4] as u16, a[5], a[6]));
+                let block = light.block_id(a[0], a[1], a[2]);
+                mc_world::block::behavior::notify_comparators(&mut light, a[0], a[1], a[2], block);
             }
+            "comparator_out" => assert_eq!(
+                light.comparator_tile_at(a[0], a[1], a[2]).map(|t| t.output_signal),
+                Some(a[3]),
+                "step {step}: {name} {a:?}"
+            ),
             "chest_open" => {
                 light.open_chest_tile(a[0], a[1], a[2]);
             }
@@ -1417,4 +1444,47 @@ fn furnace_nbt_round_trip_matches_vanilla() {
     assert_eq!(tile.contents[2], Some(ItemStack::new(265, 3, 0)));
     let round_tripped = tile.to_nbt(x, y, z);
     assert_eq!(round_tripped, vanilla_tag);
+}
+
+#[test]
+fn comparator_nbt_round_trip_matches_vanilla() {
+    let hex = vectors::COMPARATOR_NBT_HEX;
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let vanilla_tag = mc_core::nbt::read(bytes.as_slice()).unwrap();
+    let ((x, y, z), tile) =
+        mc_world::tile::ComparatorTile::from_nbt(&vanilla_tag).expect("comparator nbt");
+    assert_eq!((x, y, z), (3, 64, -2));
+    assert_eq!(tile.output_signal, 9);
+    assert_eq!(tile.to_nbt(x, y, z), vanilla_tag);
+}
+
+#[test]
+fn daylight_detector_nbt_round_trip_matches_vanilla() {
+    let hex = vectors::DAYLIGHT_NBT_HEX;
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let vanilla_tag = mc_core::nbt::read(bytes.as_slice()).unwrap();
+    let ((x, y, z), tile) =
+        mc_world::tile::DaylightDetectorTile::from_nbt(&vanilla_tag).expect("dl nbt");
+    assert_eq!((x, y, z), (7, 70, 11));
+    assert_eq!(tile.to_nbt(x, y, z), vanilla_tag);
+}
+
+#[test]
+fn note_nbt_round_trip_matches_vanilla() {
+    let hex = vectors::NOTE_NBT_HEX;
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let vanilla_tag = mc_core::nbt::read(bytes.as_slice()).unwrap();
+    let ((x, y, z), tile) = mc_world::tile::NoteTile::from_nbt(&vanilla_tag).expect("note nbt");
+    assert_eq!((x, y, z), (-4, 65, 8));
+    assert_eq!(tile.note, 17);
+    assert_eq!(tile.to_nbt(x, y, z), vanilla_tag);
 }

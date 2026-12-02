@@ -2047,6 +2047,88 @@ async fn mining_diamond_ore_gives_experience() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lever_lights_a_lamp_and_plays_a_note_block() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-lamp-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let (gx, gz) = (feet.0.floor() as i32 + 2, feet.2.floor() as i32);
+    let place = |item_id: i16, at: (i32, i32, i32)| serverbound::PlayerBlockPlacement {
+        x: at.0,
+        y: at.1 as u8,
+        z: at.2,
+        direction: 1,
+        stack: Some(ItemStackWire {
+            item_id,
+            count: 1,
+            damage: 0,
+            tag: None,
+        }),
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    };
+    // A lamp and a note block on the grass, each with a lever beside it.
+    for (item, at) in [
+        (123, (gx, 3, gz)),
+        (69, (gx + 1, 3, gz)),
+        (25, (gx, 3, gz + 2)),
+        (69, (gx + 1, 3, gz + 2)),
+    ] {
+        steve
+            .play(serverbound::CreativeInventoryAction {
+                slot: 36,
+                stack: place(item, at).stack,
+            })
+            .await;
+        steve.play(place(item, at)).await;
+        let placed = block_change_at(&mut steve, (at.0, 4, at.2)).await;
+        assert_eq!(placed.block_id, i32::from(item), "placed {item}");
+    }
+    let flip = |at: (i32, i32, i32)| serverbound::PlayerBlockPlacement {
+        x: at.0,
+        y: at.1 as u8,
+        z: at.2,
+        direction: 1,
+        stack: None,
+        facing_x: 0.5,
+        facing_y: 0.5,
+        facing_z: 0.5,
+    };
+    // The lever beside the lamp lights it.
+    steve.play(flip((gx + 1, 4, gz))).await;
+    // With the lever in the same tick, so S23 or S22.
+    let lit = block_change_at(&mut steve, (gx, 4, gz)).await;
+    assert_eq!(lit.block_id, 124, "the lamp is lit");
+    // The lever beside the note block plays it: a block event and the
+    // harp note (grass below).
+    steve.play(flip((gx + 1, 4, gz + 2))).await;
+    let event = next_matching(&mut steve, |p| match p {
+        PlayClientbound::BlockAction(b) if (b.x, i32::from(b.y), b.z) == (gx, 4, gz + 2) => {
+            Some(*b)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!((event.block_id, event.event_id, event.param), (25, 0, 0));
+    next_matching(&mut steve, |p| match p {
+        PlayClientbound::SoundEffect(s) if s.name == "note.harp" => Some(()),
+        _ => None,
+    })
+    .await;
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_piston_extends_on_a_lever() {
     use mc_protocol::types::ItemStackWire;
 

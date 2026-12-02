@@ -238,6 +238,7 @@ const REED_ITEMS: &[(&str, &str)] = &[
     ("minecraft:cake", "cake"),
     ("minecraft:repeater", "unpowered_repeater"),
     ("minecraft:comparator", "unpowered_comparator"),
+    ("minecraft:string", "tripwire"),
     ("minecraft:cauldron", "cauldron"),
     ("minecraft:brewing_stand", "brewing_stand"),
     ("minecraft:flower_pot", "flower_pot"),
@@ -310,6 +311,9 @@ fn in_world(x: i32, z: i32) -> bool {
 impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn blocks(&self) -> &BlockRegistry {
         self.blocks
+    }
+    fn items(&self) -> Option<&crate::item::ItemRegistry> {
+        self.items
     }
     fn block(&self, x: i32, y: i32, z: i32) -> u16 {
         self.block_at(x, y, z)
@@ -454,6 +458,68 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn keep_furnace_inventory(&self) -> bool {
         self.keep_furnace_inventory
     }
+    fn comparator_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::ComparatorTile> {
+        self.comparator_tile_at(x, y, z)
+    }
+    fn comparator_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::ComparatorTile> {
+        Lighting::comparator_tile_mut(self, x, y, z)
+    }
+    fn set_comparator_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::ComparatorTile) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        self.store_comparator_tile(x, y, z, tile);
+    }
+    fn remove_comparator_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::ComparatorTile> {
+        Lighting::remove_comparator_tile(self, x, y, z)
+    }
+    fn set_daylight_detector_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        tile: crate::tile::DaylightDetectorTile,
+    ) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        let serial = tile.serial;
+        self.store_daylight_detector_tile(x, y, z, tile);
+        self.tiles_added.push(((x, y, z), serial));
+    }
+    fn remove_daylight_detector_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::DaylightDetectorTile> {
+        Lighting::remove_daylight_detector_tile(self, x, y, z)
+    }
+    fn note_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::NoteTile> {
+        self.note_tile_at(x, y, z)
+    }
+    fn note_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::tile::NoteTile> {
+        Lighting::note_tile_mut(self, x, y, z)
+    }
+    fn set_note_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::NoteTile) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        self.store_note_tile(x, y, z, tile);
+    }
+    fn remove_note_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::NoteTile> {
+        Lighting::remove_note_tile(self, x, y, z)
+    }
     fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: u16, id: i32, param: i32) {
         self.block_events.push(crate::tile::BlockEvent {
             pos: (x, y, z),
@@ -578,6 +644,15 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn saved_block_light(&self, x: i32, y: i32, z: i32) -> i32 {
         self.saved_light(crate::light::LightType::Block, x, y, z)
+    }
+    fn saved_sky_light(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.saved_light(crate::light::LightType::Sky, x, y, z)
+    }
+    fn skylight_subtracted(&self) -> i32 {
+        self.skylight_subtracted
+    }
+    fn celestial_angle_radians(&self) -> f32 {
+        crate::light::celestial_angle_radians(self.world_time)
     }
     fn check_edit(&self, x: i32, y: i32, z: i32, block: u16) -> Option<&'static str> {
         self.check_set_block(x, y, z, block).err().map(|u| u.what)
@@ -875,12 +950,25 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         z: i32,
         creative: bool,
     ) -> Result<bool, Unsupported> {
+        self.harvest_block_with_tool(x, y, z, creative, false)
+    }
+
+    /// `ItemInWorldManager.removeBlock` with whether the player is holding
+    /// shears (`BlockTripWire.onBlockHarvested`).
+    pub fn harvest_block_with_tool(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        creative: bool,
+        shears: bool,
+    ) -> Result<bool, Unsupported> {
         self.check_harvest(x, y, z)?;
         let id = self.block_at(x, y, z);
         let meta = self.block_metadata(x, y, z);
         let behavior = self.behavior(id);
         if let Some(b) = &behavior {
-            b.on_block_harvested(self, x, y, z, meta, creative);
+            b.on_block_harvested_with_shears(self, x, y, z, meta, creative, shears);
         }
         let removed = self.set_block(x, y, z, 0, 0);
         if removed
@@ -961,7 +1049,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         self.check_player_harvest(x, y, z, held.as_ref(), items)?;
         let id = self.block_at(x, y, z);
         let meta = self.block_metadata(x, y, z);
-        let removed = self.harvest_block(x, y, z, false)?;
+        let shears = held
+            .as_ref()
+            .is_some_and(|s| items.get(i32::from(s.item)).is_some_and(|d| d.class == "ItemShears"));
+        let removed = self.harvest_block_with_tool(x, y, z, false, shears)?;
         let can = crate::dig::can_harvest_block(items, self.blocks, held.as_ref(), id);
         let mut broke = None;
         if let Some(stack) = held.as_mut() {
@@ -1504,6 +1595,8 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 && let Some(b) = &behavior
             {
                 b.on_block_placed_by_stack(self, x, y, z, placer, stack.custom_display_name());
+                let placed_meta = self.block_metadata(x, y, z);
+                b.on_post_block_placed(self, x, y, z, placed_meta);
             }
             self.play_place_sound(block, x, y, z);
             stack.size -= 1;
@@ -1685,6 +1778,8 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 && let Some(b) = &behavior
             {
                 b.on_block_placed_by_stack(self, x, y, z, placer, stack.custom_display_name());
+                let placed_meta = self.block_metadata(x, y, z);
+                b.on_post_block_placed(self, x, y, z, placed_meta);
             }
             self.play_place_sound(block, x, y, z);
             stack.size -= 1;
@@ -1739,7 +1834,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     match def.info.class {
                         "BlockCactus" => out.cactus = true,
                         "BlockWeb" => out.in_web = true,
-                        "BlockPressurePlate" | "BlockPressurePlateWeighted" | "BlockButtonWood" => {
+                        "BlockPressurePlate"
+                        | "BlockPressurePlateWeighted"
+                        | "BlockButtonWood"
+                        | "BlockTripWire" => {
                             if let Some(b) = self.behavior(id) {
                                 b.on_entity_collided(self, x, y, z);
                             }
@@ -1750,6 +1848,17 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             }
         }
         out
+    }
+
+    /// `Entity.moveEntity` walking hook: calls `onEntityWalking` on the block
+    /// at `(x, y, z)` when `ports("onEntityWalking")`.
+    pub fn entity_walk(&mut self, x: i32, y: i32, z: i32) {
+        let id = self.block_at(x, y, z);
+        if let Some(b) = self.behavior(id)
+            && b.ports("onEntityWalking")
+        {
+            b.on_entity_walking(self, x, y, z);
+        }
     }
 }
 
@@ -2155,9 +2264,9 @@ mod tests {
         let lever = blocks.id_from_name("lever").unwrap();
         world.set_block_with_flags(5, 5, 3, lever, 5, 2);
         assert!(world.check_set_block(4, 5, 3, 0).is_ok());
-        // A comparator two blocks away would be read: refused.
-        let comparator = blocks.id_from_name("unpowered_comparator").unwrap();
-        world.set_block_with_flags(3, 5, 5, comparator, 0, 2);
+        // A detector rail two blocks away would be read: refused.
+        let detector_rail = blocks.id_from_name("detector_rail").unwrap();
+        world.set_block_with_flags(3, 5, 5, detector_rail, 0, 2);
         assert_eq!(
             world.check_set_block(4, 5, 3, 0),
             Err(Unsupported {

@@ -652,10 +652,26 @@ impl Server {
             _ => {}
         }
         if moving {
-            // moveEntity's doBlockCollisions: plates, wooden buttons, cactus, web, fire/lava.
+            // moveEntity's doBlockCollisions: plates, wooden buttons, tripwires, cactus, web, fire/lava.
             self.refresh_player_boxes();
             let bb = self.players[index].bounding_box();
-            let hit = self.world.edit(|w| w.player_block_collisions(&bb));
+            let (px, py, pz) = self.players[index].pos;
+            let walk_pos =
+                if self.players[index].on_ground && !self.players[index].entity.sneaking() {
+                Some((
+                    mc_core::math::floor_double(px),
+                    mc_core::math::floor_double(py - 0.2),
+                    mc_core::math::floor_double(pz),
+                ))
+            } else {
+                None
+            };
+            let hit = self.world.edit(|w| {
+                if let Some((wx, wy, wz)) = walk_pos {
+                    w.entity_walk(wx, wy, wz);
+                }
+                w.player_block_collisions(&bb)
+            });
             self.handle_player_collisions(index, hit);
         }
         if let Some(at) = picked_at {

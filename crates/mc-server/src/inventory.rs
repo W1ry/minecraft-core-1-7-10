@@ -418,6 +418,10 @@ impl Player {
                         items,
                     );
                     world.mark_chest_modified(ch.upper, ch.lower);
+                    world.notify_comparators(ch.upper);
+                    if let Some(lower) = ch.lower {
+                        world.notify_comparators(lower);
+                    }
                     res
                 }
                 OpenKind::Furnace(fu) => {
@@ -445,6 +449,7 @@ impl Player {
                     if let Some(slot_tile) = world.furnace_tile_mut(pos) {
                         *slot_tile = tile;
                     }
+                    world.notify_comparators(pos);
                     res
                 }
             },
