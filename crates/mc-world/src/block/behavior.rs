@@ -5893,6 +5893,112 @@ impl BlockBehavior for PistonMoving {
     }
 }
 
+/// `BlockCocoa`: hangs on the side of a jungle log, grows on random ticks
+/// (stage `(meta & 12) >> 2`, up to 2) and drops one bean, three when
+/// grown.
+#[derive(Debug)]
+struct Cocoa {
+    id: u16,
+}
+
+impl Cocoa {
+    /// `canBlockStay`: a jungle log (`Blocks.log`, `meta & 3 == 3`) where
+    /// the pod faces (`Direction.offsetX/Z` of `meta & 3`).
+    fn can_stay(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        const OFFSET_X: [i32; 4] = [0, -1, 0, 1];
+        const OFFSET_Z: [i32; 4] = [1, 0, -1, 0];
+        let dir = usize::from(w.metadata(x, y, z) & 3);
+        let (lx, lz) = (x + OFFSET_X[dir], z + OFFSET_Z[dir]);
+        w.blocks().id_from_name("log") == Some(w.block(lx, y, lz)) && w.metadata(lx, y, lz) & 3 == 3
+    }
+
+    /// The pod drops when its log goes (flag 2: the neighbours are not
+    /// told).
+    fn drop_if_cant_stay(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if Self::can_stay(w, x, y, z) {
+            return false;
+        }
+        let meta = w.metadata(x, y, z);
+        drop_block_as_item(w, self.id, x, y, z, meta, 0);
+        w.set_block_with_flags(x, y, z, 0, 0, 2);
+        true
+    }
+}
+
+impl BlockBehavior for Cocoa {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "canBlockStay"
+                | "onBlockPlaced"
+                | "dropBlockAsItemWithChance"
+                | "getItem"
+                | "getDamageValue"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn on_block_placed(&self, side: i32, _hit: (f32, f32, f32), _metadata: i32) -> i32 {
+        // Direction.rotateOpposite[Direction.facingToDirection[side]], the
+        // top and bottom as north.
+        match side {
+            3 => 2,
+            4 => 3,
+            5 => 1,
+            _ => 0,
+        }
+    }
+
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if self.drop_if_cant_stay(w, x, y, z) {
+            return;
+        }
+        if w.rand().next_int_bounded(5) == 0 {
+            let meta = i32::from(w.metadata(x, y, z));
+            let stage = (meta & 12) >> 2;
+            if stage < 2 {
+                w.set_metadata_with_notify(x, y, z, (stage + 1) << 2 | meta & 3, 2);
+            }
+        }
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        self.drop_if_cant_stay(w, x, y, z);
+    }
+
+    fn drop_as_item(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        meta: u8,
+        _fortune: i32,
+    ) -> bool {
+        // No chance roll; cocoa beans are dye 3.
+        let count = if (meta & 12) >> 2 >= 2 { 3 } else { 1 };
+        for _ in 0..count {
+            drop_stack(w, x, y, z, crate::item::ItemStack::new(351, 1, 3));
+        }
+        true
+    }
+}
+
 /// `BlockCarpet`: on anything but air; drops (with its colour) when the
 /// block below goes.
 #[derive(Debug)]
@@ -7908,6 +8014,7 @@ pub(crate) fn vanilla_behavior(
             kind: PlantKind::NetherWart,
         }),
         "BlockCarpet" => Arc::new(Carpet { id }),
+        "BlockCocoa" => Arc::new(Cocoa { id }),
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),
         }),

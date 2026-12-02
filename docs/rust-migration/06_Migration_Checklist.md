@@ -406,7 +406,10 @@ Linked from [[00_Index]]. Follow **Phase A (Vertical Slice MVP)** first to reach
 - [x] Nether wart and carpets: `BlockNetherWart` (planted with `ItemSeeds` on soul sand, growing on random ticks in any light before BlockBush's ground check, one wart or two to four when grown plus fortune, without the chance roll) and `BlockCarpet` (on anything but air, popping off with its colour)
   - *Notes:*
     - **Golden:** a `McWorldLightGolden` scene plants warts (also refused on stone), grows them with seeded random ticks, harvests them by hand and with fortune III, pops one by removing its soul sand and one by turning it into stone, places carpets of three colours (one on another carpet, one refused over air) and pops one. Mutations of the growth chance and limit, the drop count and fortune, the soil and the carpet's support are caught.
-- [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), the remaining random-tick behaviours ( cocoa, fire, still lava's fire, saplings' trees), `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
+- [x] Cocoa: `BlockCocoa` (facing from the clicked side, the jungle-log check, growth on random ticks 1 in 5 up to stage 2, one bean or three without a chance roll, dropping with flag 2 when its log goes) and `ItemDye.onItemUse` for cocoa beans (sides of `Blocks.log` with `meta & 3 == 3`, air only, flag 2); bone meal is not ported
+  - *Notes:*
+    - **Golden:** a `McWorldLightGolden` scene places pods on all four sides (refused on top and on oak), grows them with seeded random ticks (tick by tick for two of them), harvests one grown and one young pod, removes one log and turns the other into oak. Mutations of the facing, the growth chance and limit, the drop count, the jungle check and the item's side and wood checks are caught.
+- [ ] Port `World` simulation (reading `BlockFastProps` in $O(1)$), the remaining random-tick behaviours ( fire, still lava's fire, saplings' trees), `SpawnerAnimals`, `Village*`, `Scoreboard`, structure generation and decoration for superflat features (`village`, `decoration`, `lake`, `dungeon`)
 - [ ] Pass `GenLayer` and `Bootstrap` golden tests
 
 ### Stage B6: `mc-server` (Full — `[[04_Modules/Server_Runtime_and_Modding]]`)

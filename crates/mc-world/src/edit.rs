@@ -1378,6 +1378,8 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 return self.use_igniter(item, stack, (x, y, z), side);
             }
             "ItemSeeds" | "ItemSeedFood" => return self.use_seeds(item, stack, (x, y, z), side),
+            // Cocoa beans; bone meal (15) is not ported.
+            "ItemDye" if stack.damage() == 3 => return self.use_cocoa(stack, (x, y, z), side, hit),
             "ItemReed" => {
                 let mut everyone = others.to_vec();
                 everyone.push(user.bounding_box);
@@ -1534,6 +1536,41 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             return PlaceOutcome::Unsupported(u);
         }
         self.set_block(x, y + 1, z, crop, 0);
+        stack.size -= 1;
+        PlaceOutcome::Used(None)
+    }
+
+    /// `ItemDye.onItemUse` with cocoa beans: on the side of a jungle log
+    /// (`Blocks.log`, `meta & 3 == 3`), a pod in the air beside it, placed
+    /// with flag 2 and `onBlockPlaced`'s facing.
+    fn use_cocoa(
+        &mut self,
+        stack: &mut ItemStack,
+        (x, y, z): (i32, i32, i32),
+        side: i32,
+        hit: (f32, f32, f32),
+    ) -> PlaceOutcome {
+        let log = self.blocks.id_from_name("log");
+        if log != Some(self.block_at(x, y, z)) || self.block_metadata(x, y, z) & 3 != 3 {
+            return PlaceOutcome::Refused;
+        }
+        if side == 0 || side == 1 {
+            return PlaceOutcome::Refused;
+        }
+        let (x, y, z) = offset(x, y, z, side);
+        let Some(cocoa) = self.blocks.id_from_name("cocoa") else {
+            return PlaceOutcome::Refused;
+        };
+        if !self.blocks.fast(self.block_at(x, y, z)).is_air {
+            return PlaceOutcome::Used(None);
+        }
+        if let Err(u) = self.check_set_block(x, y, z, cocoa) {
+            return PlaceOutcome::Unsupported(u);
+        }
+        let metadata = self
+            .behavior(cocoa)
+            .map_or(0, |b| b.on_block_placed(side, hit, 0));
+        self.set_block_with_flags(x, y, z, cocoa, metadata, 2);
         stack.size -= 1;
         PlaceOutcome::Used(None)
     }

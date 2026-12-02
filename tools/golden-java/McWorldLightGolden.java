@@ -2756,6 +2756,40 @@ public class McWorldLightGolden {
         snapshot();
         fill(1, 70, 1, 14, 76, 14, 0, 0);
 
+        // Cocoa on jungle logs: placed on each side (not on top, not on
+        // oak), growing on random ticks, harvested, and dropping when its
+        // log goes.
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        fill(1, 70, 1, 14, 70, 14, 1, 0);
+        fill(5, 71, 5, 5, 72, 5, 17, 3);
+        fill(8, 71, 5, 8, 71, 5, 17, 0);
+        use(351, 3, 5, 71, 5, 2, 8, 8, 0, 0.0F);
+        use(351, 3, 5, 71, 5, 3, 8, 8, 16, 0.0F);
+        use(351, 3, 5, 71, 5, 4, 0, 8, 8, 0.0F);
+        use(351, 3, 5, 71, 5, 5, 16, 8, 8, 0.0F);
+        use(351, 3, 5, 72, 5, 1, 8, 16, 8, 0.0F);
+        use(351, 3, 8, 71, 5, 2, 8, 8, 0, 0.0F);
+        use(351, 3, 5, 72, 5, 2, 8, 8, 0, 0.0F);
+        seed(77);
+        updateTick(5, 71, 4, 40);
+        updateTick(5, 71, 6, 3);
+        snapshot();
+        // Tick by tick: when each stage comes.
+        for (int i = 0; i < 12; i++) {
+            updateTick(4, 71, 5, 1);
+            updateTick(6, 71, 5, 1);
+            snapshot();
+        }
+        hold(0, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(5, 71, 4);
+        playerHarvest(5, 71, 6);
+        setBlock(5, 72, 5, 0, 0);
+        // The jungle log turned into oak: the pods left on it drop.
+        setBlock(5, 71, 5, 17, 0);
+        ticks(2);
+        snapshot();
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;
