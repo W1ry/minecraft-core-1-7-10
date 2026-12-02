@@ -85,4 +85,9 @@ Add an entry whenever a port turns up a new one. Cite the Java class and method,
 | Acacia and dark oak stairs (and fence gates) are missing from the fire table: they never catch fire. | `BlockFire.func_149843_e` | **Kept.** |
 | A fire that finds itself unsupported sets itself to air but carries on with the update: it still schedules a tick for the empty spot and can still spread from it. | `BlockFire.updateTick` | **Kept.** |
 | Fire's metadata can be left on the air block where a fire just went out (the update ages the empty spot). | `BlockFire.updateTick` | **Kept.** |
+| Selection bounds live in the block singleton: a brewing stand's and an end portal frame's stay at their item-render bounds after the first collision check anywhere, and a ladder, button or piston with impossible metadata keeps the bounds of the last one traced. | `Block.minX..maxZ`, `BlockBrewingStand`, `BlockEndPortalFrame`, `BlockLadder`, `BlockButton` | **Kept** (the port refuses those traces). |
+| Powered rails and detector rails decide their selection height from the raw metadata, so a powered ascending rail (8 + 2..5) is traced as a flat rail. | `BlockRailBase.setBlockBoundsBasedOnState` | **Kept.** |
+| A stair's `field_150152_N` is set by its first ray trace and never cleared, so its bounds stay at the last octant afterwards. | `BlockStairs.collisionRayTrace` | **Kept** (only the trace reads them). |
+| A bucket poured at the air just above the build limit (y = 256) is emptied although nothing is placed. | `ItemBucket.tryPlaceContainedLiquid` | **Kept.** |
+| A ray only stops at a still liquid with metadata 0, so the bucket's own metadata check never fails. | `ItemBucket.onItemRightClick` | **Kept.** |
 | A torch whose metadata is 0 (no facing) only gets one in `onBlockAdded` and its random tick; a ladder with metadata outside 2..5 drops on the next neighbour change. | `BlockTorch`, `BlockLadder` | **Kept.** |

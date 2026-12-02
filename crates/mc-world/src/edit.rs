@@ -1309,6 +1309,123 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     }
 }
 
+/// What a bucket's `onItemRightClick` did to the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BucketUse {
+    /// Nothing: the held stack stays as it is.
+    Nothing,
+    /// A source block was taken: the bucket becomes this filled bucket
+    /// (its item name).
+    Filled(&'static str),
+    /// The liquid was poured out: the bucket becomes an empty one.
+    Emptied,
+}
+
+impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
+    /// `Item.getMovingObjectPositionFromPlayer(world, player, liquids)`:
+    /// the block a player standing at `feet` and looking along `(yaw,
+    /// pitch)` aims at within five blocks of its eyes.
+    pub fn player_look_hit(
+        &self,
+        feet: (f64, f64, f64),
+        (yaw, pitch): (f32, f32),
+        liquids: bool,
+    ) -> Result<Option<crate::raytrace::RayHit>, Unsupported> {
+        use mc_core::math::{cos, sin};
+        // posY + 1.62 - yOffset (0 for EntityPlayerMP).
+        let start = [feet.0, feet.1 + 1.62, feet.2];
+        let pi = std::f32::consts::PI;
+        let cy = cos(-yaw * 0.017_453_292 - pi);
+        let sy = sin(-yaw * 0.017_453_292 - pi);
+        let cp = -cos(-pitch * 0.017_453_292);
+        let sp = sin(-pitch * 0.017_453_292);
+        let reach = 5.0;
+        let end = [
+            start[0] + f64::from(sy * cp) * reach,
+            start[1] + f64::from(sp) * reach,
+            start[2] + f64::from(cy * cp) * reach,
+        ];
+        self.ray_trace_blocks(start, end, liquids, !liquids, false)
+    }
+
+    /// `ItemBucket.onItemRightClick` at the block `hit` (from
+    /// [`Self::player_look_hit`], the spawn protection already checked): an
+    /// empty bucket takes a still source of water or lava, a full one
+    /// pours its liquid onto the face it looks at, washing away a block
+    /// that is neither solid nor a liquid.
+    pub fn use_bucket(
+        &mut self,
+        item: &VanillaItem,
+        hit: crate::raytrace::RayHit,
+    ) -> Result<BucketUse, Unsupported> {
+        let material = |w: &Self, x: i32, y: i32, z: i32| {
+            w.blocks.def(w.block_at(x, y, z)).map(|d| d.material)
+        };
+        let (x, y, z) = (hit.x, hit.y, hit.z);
+        if item.name == "minecraft:bucket" {
+            let filled = match material(self, x, y, z).map(|m| m.name) {
+                Some("water") => "minecraft:water_bucket",
+                Some("lava") => "minecraft:lava_bucket",
+                _ => return Ok(BucketUse::Nothing),
+            };
+            if self.block_metadata(x, y, z) != 0 {
+                return Ok(BucketUse::Nothing);
+            }
+            self.check_set_block(x, y, z, 0)?;
+            self.set_block(x, y, z, 0, 0);
+            return Ok(BucketUse::Filled(filled));
+        }
+        // tryPlaceContainedLiquid on the block next to the face looked at.
+        let fluid_name = if item.name == "minecraft:lava_bucket" {
+            "flowing_lava"
+        } else {
+            "flowing_water"
+        };
+        let Some(fluid) = self.blocks.id_from_name(fluid_name) else {
+            return Ok(BucketUse::Nothing);
+        };
+        let (x, y, z) = offset(x, y, z, hit.side);
+        let old = self.block_at(x, y, z);
+        let m = material(self, x, y, z);
+        let not_solid = m.is_none_or(|m| !m.solid);
+        let air = m.is_none_or(|m| m.name == "air");
+        if !air && !not_solid {
+            return Ok(BucketUse::Nothing);
+        }
+        if !(0..256).contains(&y) {
+            // Air outside the world: setBlock fails, the bucket empties.
+            return Ok(BucketUse::Emptied);
+        }
+        if self.is_hell_world() && fluid_name == "flowing_water" {
+            let pitch = 2.6 + (self.rand().next_float() - self.rand().next_float()) * 0.8;
+            self.sounds.push(WorldSound {
+                name: "random.fizz",
+                pos: (
+                    f64::from(x as f32 + 0.5),
+                    f64::from(y as f32 + 0.5),
+                    f64::from(z as f32 + 0.5),
+                ),
+                volume: 0.5,
+                pitch,
+            });
+            return Ok(BucketUse::Emptied);
+        }
+        let washed = not_solid && !m.is_some_and(|m| m.liquid) && !air;
+        if washed {
+            if let Some(u) = missing_hook(self.blocks, old, DROP_HOOKS) {
+                return Err(u);
+            }
+            self.check_set_block(x, y, z, 0)?;
+        }
+        self.check_set_block(x, y, z, fluid)?;
+        if washed {
+            crate::block::behavior::break_block_with_drops(self, x, y, z);
+        }
+        self.set_block(x, y, z, fluid, 0);
+        Ok(BucketUse::Emptied)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

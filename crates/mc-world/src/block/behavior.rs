@@ -1941,7 +1941,7 @@ impl BlockBehavior for Farmland {
 }
 
 /// `World.breakBlock(x, y, z, true)`: the break effect, the drops, then air.
-fn break_block_with_drops(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+pub(crate) fn break_block_with_drops(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
     let id = w.block(x, y, z);
     if w.blocks().fast(id).is_air {
         return;

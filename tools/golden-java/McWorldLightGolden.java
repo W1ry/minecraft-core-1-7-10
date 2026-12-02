@@ -342,6 +342,21 @@ public class McWorldLightGolden {
         harvest(x, y, z, false);
     }
 
+    /** ItemBucket.onItemRightClick by a survival player standing at (x, y,
+     *  z) and looking along (yaw, pitch), with an EntityPlayerMP's yOffset
+     *  of 0: the stack it gives back. */
+    static void bucket(int item, int size, double x, double y, double z, float yaw, float pitch) {
+        float yOffset = player.yOffset;
+        player.yOffset = 0.0F;
+        player.setPositionAndRotation(x, y, z, yaw, pitch);
+        player.capabilities.isCreativeMode = false;
+        ItemStack s = new ItemStack(Item.getItemById(item), size, 0);
+        ItemStack r = s.getItem().onItemRightClick(s, world, player);
+        player.yOffset = yOffset;
+        op("bucket", item, size, (int) Math.round(x * 16), (int) Math.round(y * 16), (int) Math.round(z * 16),
+            Float.floatToRawIntBits(yaw), Float.floatToRawIntBits(pitch), Item.getIdFromItem(r.getItem()), r.stackSize);
+    }
+
     /** World.difficultySetting. */
     static void difficulty(int d) {
         op("difficulty", d);
@@ -1128,6 +1143,30 @@ public class McWorldLightGolden {
         portal(13, 8, -19);
         portal(12, 6, -20);
         difficulty(2);
+
+        // Buckets (chunk (-2, -1)): taking water and lava sources (a stack
+        // of two buckets, flowing water passed over), pouring water and
+        // lava onto the ground, against a wall and onto tall grass (washed
+        // away), into a pit, and at the sky.
+        seed(9090);
+        setBlock(-24, 4, -8, 9, 0);
+        setBlock(-23, 4, -8, 8, 3);
+        setBlock(-21, 4, -8, 11, 0);
+        setBlock(-24, 5, -10, 31, 1);
+        fill(-22, 5, -5, -22, 7, -4, 1, 0);
+        bucket(325, 2, -26.5, 5.0, -7.5, -90.0F, 28.0F);
+        bucket(325, 1, -26.5, 5.0, -7.5, -90.0F, 22.0F);
+        bucket(325, 1, -23.5, 5.0, -7.5, -90.0F, 28.0F);
+        bucket(325, 1, -23.5, 5.0, -7.5, -90.0F, 28.0F);
+        bucket(326, 1, -26.5, 5.0, -7.5, -90.0F, 28.0F);
+        bucket(326, 1, -26.5, 5.0, -7.5, -123.69F, 24.2F);
+        bucket(327, 1, -21.5, 5.0, -2.5, 180.0F, 10.0F);
+        bucket(326, 1, -26.5, 5.0, -7.5, -90.0F, -60.0F);
+        bucket(326, 1, -26.5, 5.0, -12.5, 0.0F, 30.0F);
+        // At the edge of the reach, and a hair inside the source block's edge.
+        setBlock(-20, 4, -13, 9, 0);
+        bucket(325, 1, -24.5, 5.0, -12.5, -90.0F, 19.68F);
+        snapshot();
 
         // Random ticks (WorldServer.func_147456_g) around a player in
         // chunk (0, 0): the active chunks in HashSet order, the light check,

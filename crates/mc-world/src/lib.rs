@@ -17,6 +17,7 @@ pub mod inventory;
 pub mod item;
 pub mod light;
 pub mod random_tick;
+pub mod raytrace;
 pub mod tick;
 pub mod worldgen;
 

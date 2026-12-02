@@ -147,7 +147,7 @@ impl CollisionShape {
 }
 
 /// Bounds as `setBlockBounds(float...)` stores them.
-type Bounds = [f32; 6];
+pub(crate) type Bounds = [f32; 6];
 
 fn widen(b: Bounds) -> [f64; 6] {
     b.map(f64::from)
@@ -173,7 +173,7 @@ fn push(out: &mut Vec<AxisAlignedBB>, mask: &AxisAlignedBB, bb: AxisAlignedBB) {
 }
 
 impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
-    fn block_or_air(&self, x: i32, y: i32, z: i32) -> u16 {
+    pub(crate) fn block_or_air(&self, x: i32, y: i32, z: i32) -> u16 {
         let id = self.block_id(x, y, z);
         if self.blocks.def_exact(id).is_some() {
             id
@@ -182,7 +182,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         }
     }
 
-    fn is_named(&self, id: u16, name: &str) -> bool {
+    pub(crate) fn is_named(&self, id: u16, name: &str) -> bool {
         self.blocks.id_from_name(name) == Some(id)
     }
 
@@ -191,7 +191,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     }
 
     /// `BlockFence.canConnectFenceTo` / `BlockWall.canConnectWallTo`.
-    fn fence_connects(&self, own: u16, x: i32, y: i32, z: i32) -> bool {
+    pub(crate) fn fence_connects(&self, own: u16, x: i32, y: i32, z: i32) -> bool {
         let id = self.block_or_air(x, y, z);
         if id == own || self.is_named(id, "fence_gate") {
             return true;
@@ -202,7 +202,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     }
 
     /// `BlockPane.canPaneConnectToBlock`.
-    fn pane_connects(&self, own: u16, x: i32, y: i32, z: i32) -> bool {
+    pub(crate) fn pane_connects(&self, own: u16, x: i32, y: i32, z: i32) -> bool {
         let id = self.block_or_air(x, y, z);
         let Some(def) = self.blocks.def(id) else {
             return false;
@@ -358,7 +358,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     }
 
     /// `BlockDoor.func_150011_b(getFullMetadata(x, y, z))`.
-    fn door_bounds(&self, x: i32, y: i32, z: i32) -> Bounds {
+    pub(crate) fn door_bounds(&self, x: i32, y: i32, z: i32) -> Bounds {
         let meta = i32::from(self.block_metadata(x, y, z));
         let upper = meta & 8 != 0;
         let (lower, top) = if upper {

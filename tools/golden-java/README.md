@@ -79,6 +79,11 @@ javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minec
 java -cp "$OUT/classes;$OUT;$CP" McCollisionGolden crates/mc-world/tests/golden/collision_vectors.rs
 cargo test -p mc-world --test golden collision
 
+# mc-world ray tracing (World.rayTraceBlocks over every block and metadata)
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McRayTraceGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McRayTraceGolden crates/mc-world/tests/golden/raytrace_vectors.rs
+cargo test -p mc-world --test golden raytrace
+
 # mc-world biomes (table + getFloatTemperature samples)
 javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McWorldBiomes.java
 java -cp "$OUT/classes;$OUT;$CP" McWorldBiomes crates/mc-world/src/biome/vanilla.rs crates/mc-world/tests/golden/biome_vectors.rs

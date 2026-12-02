@@ -10,6 +10,10 @@ mod collision_vectors;
 mod collision;
 #[rustfmt::skip]
 #[allow(clippy::type_complexity)]
+mod raytrace_vectors;
+mod raytrace;
+#[rustfmt::skip]
+#[allow(clippy::type_complexity)]
 mod entity_item_vectors;
 mod entity_item;
 
@@ -332,6 +336,31 @@ fn lighting_matches_vanilla() {
                 assert_eq!(used, a[3] == 1, "step {step}: {name} {a:?}");
             }
             "drop_block" => light.drop_block_as_item(a[0], a[1], a[2], a[3]),
+            "bucket" => {
+                // ItemBucket.onItemRightClick, and the stack it gives back.
+                let item = items.get(a[0]).expect("a bucket");
+                let feet = (
+                    f64::from(a[2]) / 16.0,
+                    f64::from(a[3]) / 16.0,
+                    f64::from(a[4]) / 16.0,
+                );
+                let look = (f32::from_bits(a[5] as u32), f32::from_bits(a[6] as u32));
+                let liquids = item.name == "minecraft:bucket";
+                let hit = light.player_look_hit(feet, look, liquids).expect("ported");
+                let used = match hit {
+                    Some(hit) if !hit.miss => light.use_bucket(item, hit).expect("ported"),
+                    _ => mc_world::edit::BucketUse::Nothing,
+                };
+                let back = match used {
+                    mc_world::edit::BucketUse::Nothing => (a[0], a[1]),
+                    mc_world::edit::BucketUse::Emptied => (325, 1),
+                    mc_world::edit::BucketUse::Filled(name) if a[1] == 1 => {
+                        (i32::from(items.id_of(name).expect("a bucket")), 1)
+                    }
+                    mc_world::edit::BucketUse::Filled(_) => (a[0], a[1] - 1),
+                };
+                assert_eq!(back, (a[7], a[8]), "step {step}: {name} {a:?} hit {hit:?}");
+            }
             "portal" => {
                 let fire = blocks.id_from_name("fire").expect("fire");
                 let lit = matches!(

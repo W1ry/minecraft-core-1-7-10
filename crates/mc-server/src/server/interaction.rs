@@ -27,7 +27,7 @@ use mc_protocol::packets::play::serverbound::{PlayerBlockPlacement, PlayerDiggin
 use mc_protocol::types::GameType;
 use mc_world::ItemStack;
 use mc_world::block::behavior::Placer;
-use mc_world::edit::{PlaceOutcome, User, WorldSound, places_blocks};
+use mc_world::edit::{BucketUse, PlaceOutcome, User, WorldSound, places_blocks};
 use mc_world::entity::item as entity_item;
 use mc_world::inventory::{HOTBAR_SIZE, MAIN_SIZE, PLAYER_WINDOW_SLOTS};
 use tracing::debug;
@@ -488,11 +488,10 @@ impl Server {
         let build_limit = self.build_limit();
         let mut resync = false;
         if p.direction == 255 {
-            // tryUseItem: items without their own onItemRightClick do
-            // nothing; the others are not ported.
-            if held.is_none() {
+            let Some(stack) = held else {
                 return;
-            }
+            };
+            self.try_use_item(index, stack);
         } else if y >= build_limit - 1 && (side == 1 || y >= build_limit) {
             let message = ChatComponent::translation(
                 "build.tooHigh",
@@ -565,6 +564,85 @@ impl Server {
                 });
             }
         }
+    }
+
+    /// `ItemInWorldManager.tryUseItem`: the held item's `onItemRightClick`
+    /// (buckets; the other items' are not ported). When the stack changed,
+    /// it goes into the selected slot and the inventory is sent again.
+    fn try_use_item(&mut self, index: usize, mut stack: ItemStack) {
+        let Some(item) = self.items.get(i32::from(stack.item)) else {
+            return;
+        };
+        if item.class != "ItemBucket" {
+            if item.overrides.contains(&"onItemRightClick") {
+                debug!("onItemRightClick of {} is not ported", item.name);
+            }
+            return;
+        }
+        let player = &self.players[index];
+        let creative = player.game_type == GameType::Creative;
+        let liquids = item.name == "minecraft:bucket";
+        let hit = match self
+            .world
+            .view()
+            .player_look_hit(player.pos, player.rotation, liquids)
+        {
+            Ok(Some(hit)) if !hit.miss => hit,
+            Ok(_) => return,
+            Err(u) => {
+                debug!("not using {}: {u:?}", item.name);
+                return;
+            }
+        };
+        // World.canMineBlock: the spawn protection.
+        if self.is_block_protected(index, hit.x, hit.z) {
+            return;
+        }
+        let used = match self.world.edit(|w| w.use_bucket(item, hit)) {
+            Ok(used) => used,
+            Err(u) => {
+                debug!("not using {} at {hit:?}: {u:?}", item.name);
+                return;
+            }
+        };
+        // Creative players keep the stack they had (the same stack back:
+        // tryUseItem changes nothing).
+        if creative || used == BucketUse::Nothing {
+            return;
+        }
+        match used {
+            BucketUse::Filled(name) => {
+                let Some(filled) = self.items.id_of(name) else {
+                    return;
+                };
+                let mut filled = ItemStack::new(filled, 1, 0);
+                // func_150910_a: one bucket of the stack is filled.
+                stack.size -= 1;
+                if stack.size <= 0 {
+                    stack = filled;
+                } else if !self.players[index].inventory.add_item_stack(
+                    &mut filled,
+                    &self.items,
+                    false,
+                ) {
+                    self.drop_item(index, Some(filled), false);
+                }
+            }
+            BucketUse::Emptied => {
+                let Some(bucket) = self.items.id_of("minecraft:bucket") else {
+                    return;
+                };
+                stack = ItemStack::new(bucket, 1, 0);
+            }
+            BucketUse::Nothing => return,
+        }
+        let player = &mut self.players[index];
+        if let Ok(slot) = usize::try_from(player.inventory.current_item) {
+            let stack = (stack.size != 0).then_some(stack);
+            player.inventory.set(slot, stack);
+        }
+        // sendContainerToPlayer(inventoryContainer).
+        player.send_inventory_window(&self.items);
     }
 
     /// `ItemInWorldManager.activateBlockOrUseItem`.

@@ -1579,6 +1579,66 @@ async fn flint_and_steel_lights_a_fire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn buckets_pour_and_take_water() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-bucket-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let cell = (
+        feet.0.floor() as i32,
+        feet.1.floor() as i32,
+        feet.2.floor() as i32,
+    );
+    // Looking straight down at the ground under the feet.
+    steve
+        .play(serverbound::PlayerLook {
+            yaw: 0.0,
+            pitch: 90.0,
+            on_ground: true,
+        })
+        .await;
+    for (item, block) in [(326, 8), (325, 0)] {
+        let bucket = ItemStackWire {
+            item_id: item,
+            count: 1,
+            damage: 0,
+            tag: None,
+        };
+        steve
+            .play(serverbound::CreativeInventoryAction {
+                slot: 36,
+                stack: Some(bucket.clone()),
+            })
+            .await;
+        // The use-item packet a client sends when no block is targeted.
+        steve
+            .play(serverbound::PlayerBlockPlacement {
+                x: -1,
+                y: 255,
+                z: -1,
+                direction: 255,
+                stack: Some(bucket),
+                facing_x: 0.0,
+                facing_y: 0.0,
+                facing_z: 0.0,
+            })
+            .await;
+        let change = block_change_at(&mut steve, cell).await;
+        assert_eq!(change.block_id, block, "bucket {item} at the feet");
+    }
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_door_is_placed_and_opened() {
     use mc_protocol::types::ItemStackWire;
 
