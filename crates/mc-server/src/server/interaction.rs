@@ -996,6 +996,13 @@ impl Server {
                             &self.items,
                         );
                     }
+                    if let Some(pos) = self.world.take_open_brewing_stand() {
+                        self.players[index].display_gui_brewing_stand(
+                            &self.world,
+                            pos,
+                            &self.items,
+                        );
+                    }
                     if used {
                         return;
                     }

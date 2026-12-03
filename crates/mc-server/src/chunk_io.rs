@@ -71,6 +71,17 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
                 );
                 list.push(t.to_nbt(x, y, z));
             }
+            let mut brewing_keys: Vec<_> = chunk.brewing_stands.keys().copied().collect();
+            brewing_keys.sort_unstable();
+            for k in brewing_keys {
+                let t = &chunk.brewing_stands[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
             let mut comparator_keys: Vec<_> = chunk.comparators.keys().copied().collect();
             comparator_keys.sort_unstable();
             for k in comparator_keys {
@@ -210,6 +221,12 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegist
             chunk
                 .furnaces
                 .insert(mc_world::tile::local_key(x, y, z), furnace);
+        } else if let Some(((x, y, z), stand)) =
+            mc_world::tile::BrewingStandTile::from_nbt(&t, items)
+        {
+            chunk
+                .brewing_stands
+                .insert(mc_world::tile::local_key(x, y, z), stand);
         } else if let Some(((x, y, z), comp)) = mc_world::tile::ComparatorTile::from_nbt(&t) {
             chunk
                 .comparators

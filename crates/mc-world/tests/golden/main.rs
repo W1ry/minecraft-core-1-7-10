@@ -22,6 +22,9 @@ mod crafting;
 #[rustfmt::skip]
 mod enchant_vectors;
 mod enchant;
+#[rustfmt::skip]
+mod potion_vectors;
+mod potion;
 
 use std::collections::HashMap;
 
@@ -1442,6 +1445,50 @@ fn lighting_matches_vanilla() {
                     .expect("the block's own random")
                     .set_seed(i64::from(a[1]));
             }
+            "seed_brewing_block" => {
+                let b = blocks.behavior(117).cloned().expect("a brewing stand");
+                b.own_random()
+                    .expect("the block's own random")
+                    .set_seed(i64::from(a[0]));
+            }
+            "brewing_put" => {
+                let tile = light
+                    .brewing_stand_tile_at_mut(a[0], a[1], a[2])
+                    .expect("brewing stand tile");
+                tile.contents[a[3] as usize] = if a[4] < 0 {
+                    None
+                } else {
+                    Some(ItemStack::new(a[4] as u16, a[5], a[6]))
+                };
+            }
+            "brewing_state" => {
+                let tile = light
+                    .brewing_stand_tile_at(a[0], a[1], a[2])
+                    .expect("brewing stand tile");
+                let meta = light.chunks.chunk(a[0] >> 4, a[2] >> 4).unwrap().metadata(
+                    (a[0] & 15) as usize,
+                    a[1],
+                    (a[2] & 15) as usize,
+                );
+                assert_eq!(tile.brew_time, a[3], "brewTime at ({}, {}, {})", a[0], a[1], a[2]);
+                assert_eq!(i32::from(meta), a[4], "metadata at ({}, {}, {})", a[0], a[1], a[2]);
+            }
+            "brewing_slot" => {
+                let tile = light
+                    .brewing_stand_tile_at(a[0], a[1], a[2])
+                    .expect("brewing stand tile");
+                let slot = a[3] as usize;
+                let expected = if a[4] < 0 {
+                    None
+                } else {
+                    Some(ItemStack::new(a[4] as u16, a[5], a[6]))
+                };
+                assert_eq!(
+                    tile.contents[slot], expected,
+                    "slot {slot} at ({}, {}, {})",
+                    a[0], a[1], a[2]
+                );
+            }
             "seed_dispenser" => {
                 let tile = light
                     .dispenser_tile_mut(a[0], a[1], a[2])
@@ -1904,6 +1951,28 @@ fn jukebox_nbt_round_trip_matches_vanilla() {
     // A tag with only `Record` reads as that record, written in full.
     let (_, old) = mc_world::tile::JukeboxTile::from_nbt(&legacy, &items).expect("legacy nbt");
     assert_eq!(old.to_nbt(x, y, z), rewritten);
+}
+
+#[test]
+fn brewing_stand_nbt_round_trip_matches_vanilla() {
+    use mc_world::tile::BrewingStandTile;
+    let items = ItemRegistry::vanilla();
+    let [named, plain] = vectors::BREWING_STAND_NBT_HEX.map(nbt_from_hex);
+    let ((x, y, z), tile) = BrewingStandTile::from_nbt(&named, &items).expect("brewing nbt");
+    assert_eq!((x, y, z), (3, 64, -5));
+    assert_eq!(tile.inventory_name(), "Alchemist");
+    assert!(tile.is_custom_name());
+    assert_eq!(tile.brew_time, 123);
+    assert_eq!(tile.contents[0], Some(ItemStack::new(373, 1, 8194)));
+    assert_eq!(tile.contents[3], Some(ItemStack::new(372, 5, 0)));
+    assert_eq!(tile.to_nbt(x, y, z), named);
+
+    let ((x, y, z), tile) = BrewingStandTile::from_nbt(&plain, &items).expect("plain brewing nbt");
+    assert_eq!((x, y, z), (-2, 70, 8));
+    assert_eq!(tile.inventory_name(), "container.brewing");
+    assert!(!tile.is_custom_name());
+    assert_eq!(tile.brew_time, 0);
+    assert_eq!(tile.to_nbt(x, y, z), plain);
 }
 
 #[test]

@@ -10,8 +10,8 @@ use mc_protocol::packets::play::serverbound::{
 };
 use mc_protocol::types::{GameType, ItemStackWire};
 use mc_world::inventory::{
-    ChestInv, ChestInvMut, ChestWindow, DispenserWindow, EnchantmentWindow, EnderInventory,
-    FurnaceWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
+    BrewingStandWindow, ChestInv, ChestInvMut, ChestWindow, DispenserWindow, EnchantmentWindow,
+    EnderInventory, FurnaceWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
 };
 use mc_world::{CraftingContext, CraftingManager, ItemRegistry, ItemStack};
 use tracing::warn;
@@ -34,6 +34,8 @@ pub enum OpenKind {
     EnderChest(ChestWindow),
     /// `ContainerEnchantment` (1 enchanting slot).
     Enchantment(EnchantmentWindow),
+    /// `ContainerBrewingStand` (4 brewing stand slots).
+    BrewingStand(BrewingStandWindow),
 }
 
 /// An open non-0 container window (`EntityPlayerMP.openContainer`).
@@ -96,6 +98,7 @@ impl Player {
                 OpenKind::Dispenser(d) => d.can_craft,
                 OpenKind::EnderChest(ch) => ch.can_craft,
                 OpenKind::Enchantment(en) => en.can_craft,
+                OpenKind::BrewingStand(bs) => bs.can_craft,
             },
             None => self.window.can_craft,
         }
@@ -110,6 +113,7 @@ impl Player {
                 OpenKind::Dispenser(d) => d.can_craft = can_craft,
                 OpenKind::EnderChest(ch) => ch.can_craft = can_craft,
                 OpenKind::Enchantment(en) => en.can_craft = can_craft,
+                OpenKind::BrewingStand(bs) => bs.can_craft = can_craft,
             },
             None => self.window.can_craft = can_craft,
         }
@@ -461,6 +465,7 @@ impl Player {
                     dropped
                 }
                 OpenKind::Enchantment(en) => en.on_container_closed(&mut self.inventory),
+                OpenKind::BrewingStand(bs) => bs.on_container_closed(&mut self.inventory),
             },
             None => self.window.on_container_closed(&mut self.inventory),
         }
@@ -492,6 +497,9 @@ impl Player {
                 OpenKind::Enchantment(en) => {
                     dropped.extend(en.on_container_closed(&mut self.inventory));
                 }
+                OpenKind::BrewingStand(bs) => {
+                    dropped.extend(bs.on_container_closed(&mut self.inventory));
+                }
             }
         }
         dropped
@@ -520,6 +528,57 @@ impl Player {
 
     /// `Container.detectAndSendChanges` (from `EntityPlayerMP.onUpdate`).
     pub fn sync_inventory_window(&mut self, world: &World, items: &ItemRegistry) {
+        self.sync_inventory_window_inner(Some(world), items);
+    }
+
+    /// `EntityPlayerMP.func_146098_a(TileEntityBrewingStand)`: sends `S2D`
+    /// (type 5, `inventory_name`, `4` slots, `isCustomInventoryName`), opens
+    /// `ContainerBrewingStand` (replacing any open container without closing
+    /// it, as vanilla does), and runs `onCraftGuiOpened` (`S30`, cursor `S2F`,
+    /// initial `S31` property 0 = `brewTime`, and `detectAndSendChanges`).
+    pub fn display_gui_brewing_stand(
+        &mut self,
+        world: &World,
+        pos: (i32, i32, i32),
+        items: &ItemRegistry,
+    ) {
+        let Some(tile) = world.brewing_stand_tile(pos) else {
+            return;
+        };
+        let window_title = tile.inventory_name().to_owned();
+        let use_provided_title = tile.is_custom_name();
+        let window_id = self.next_window_id();
+        self.connection.send(clientbound::OpenWindow {
+            window_id,
+            inventory_type: 5,
+            window_title,
+            slot_count: 4,
+            use_provided_title,
+            entity_id: None,
+        });
+        let mut bs_win = BrewingStandWindow::new(pos);
+        let stacks = bs_win
+            .contents(&self.inventory, tile)
+            .into_iter()
+            .map(|s| wire_stack(s.as_ref(), items))
+            .collect();
+        let prop = bs_win.initial_property(tile);
+        self.open_container = Some(OpenContainer {
+            window_id,
+            kind: OpenKind::BrewingStand(bs_win),
+        });
+        self.connection
+            .send(clientbound::WindowItems { window_id, stacks });
+        self.connection.send(clientbound::SetSlot {
+            window_id: -1,
+            slot: -1,
+            stack: wire_stack(self.inventory.cursor.as_ref(), items),
+        });
+        self.connection.send(clientbound::WindowProperty {
+            window_id,
+            property: prop.0,
+            value: prop.1,
+        });
         self.sync_inventory_window_inner(Some(world), items);
     }
 
@@ -557,6 +616,15 @@ impl Player {
                     let ch = en.detect_changes(&self.inventory);
                     prop_changes = ch.properties.to_vec();
                     ch.slots
+                }
+                OpenKind::BrewingStand(bs) => {
+                    if let Some(tile) = world.and_then(|w| w.brewing_stand_tile(bs.pos)) {
+                        let ch = bs.detect_changes(&self.inventory, tile);
+                        prop_changes = ch.properties;
+                        ch.slots
+                    } else {
+                        Vec::new()
+                    }
                 }
             },
             None => self.window.detect_changes(&self.inventory),
@@ -705,6 +773,23 @@ impl Player {
                     recipes,
                     &ctx,
                 ),
+                OpenKind::BrewingStand(bs) => {
+                    let pos = bs.pos;
+                    let Some(tile) = world.brewing_stand_tile_mut(pos) else {
+                        return Vec::new();
+                    };
+                    let res = bs.slot_click(
+                        &mut self.inventory,
+                        tile,
+                        i32::from(packet.slot),
+                        i32::from(packet.button),
+                        i32::from(packet.mode),
+                        creative,
+                        items,
+                    );
+                    world.notify_comparators(pos);
+                    res
+                }
             },
             None => self.window.slot_click(
                 &mut self.inventory,
@@ -750,6 +835,11 @@ impl Player {
                         ChestInv::Single(&self.ender_inventory.slots),
                     ),
                     OpenKind::Enchantment(en) => en.sync_sent(&self.inventory),
+                    OpenKind::BrewingStand(bs) => {
+                        if let Some(tile) = world.brewing_stand_tile(bs.pos) {
+                            bs.sync_sent(&self.inventory, tile);
+                        }
+                    }
                 },
                 None => self.window.sync_sent(&self.inventory),
             }
@@ -818,6 +908,18 @@ impl Player {
                             .iter()
                             .map(|s| wire_stack(s.as_ref(), items))
                             .collect()
+                    }
+                    OpenKind::BrewingStand(bs) => {
+                        bs.can_craft = false;
+                        world
+                            .brewing_stand_tile(bs.pos)
+                            .map(|tile| {
+                                bs.contents(&self.inventory, tile)
+                                    .iter()
+                                    .map(|s| wire_stack(s.as_ref(), items))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
                     }
                 },
                 None => {

@@ -466,6 +466,44 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn remove_furnace_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::FurnaceTile> {
         Lighting::remove_furnace_tile(self, x, y, z)
     }
+    fn brewing_stand_tile(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&crate::tile::BrewingStandTile> {
+        self.brewing_stand_tile_at(x, y, z)
+    }
+    fn brewing_stand_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::BrewingStandTile> {
+        Lighting::brewing_stand_tile_at_mut(self, x, y, z)
+    }
+    fn set_brewing_stand_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        tile: crate::tile::BrewingStandTile,
+    ) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        let serial = tile.serial;
+        self.store_brewing_stand_tile(x, y, z, tile);
+        self.tiles_added.push(((x, y, z), serial));
+    }
+    fn remove_brewing_stand_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::BrewingStandTile> {
+        Lighting::remove_brewing_stand_tile(self, x, y, z)
+    }
     fn keep_furnace_inventory(&self) -> bool {
         self.keep_furnace_inventory
     }
@@ -683,6 +721,9 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn open_furnace(&mut self, x: i32, y: i32, z: i32) {
         self.open_furnace = Some((x, y, z));
+    }
+    fn open_brewing_stand(&mut self, x: i32, y: i32, z: i32) {
+        self.open_brewing_stand = Some((x, y, z));
     }
     fn open_enchantment_table(&mut self, x: i32, y: i32, z: i32, custom_name: Option<String>) {
         self.open_enchantment_table = Some((x, y, z, custom_name));
@@ -2679,7 +2720,7 @@ mod tests {
         world.set_block_with_flags(9, 5, 5, hopper, 0, 2);
         assert_eq!(
             b.refuse_tick(&world, 8, 5, 5),
-            Some("hopper, brewing stand or beacon inventory not ported")
+            Some("hopper or beacon inventory not ported")
         );
         // A dropper facing 6 (vanilla throws on Facing.offsetsXForSide[6]).
         world.set_metadata_with_notify(8, 5, 5, 6, 2);

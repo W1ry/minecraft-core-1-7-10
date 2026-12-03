@@ -390,6 +390,243 @@ impl FurnaceTile {
     }
 }
 
+/// Number of inventory slots in a `TileEntityBrewingStand`.
+pub const BREWING_SLOTS: usize = 4;
+
+/// `TileEntityBrewingStand`: 4-slot brewing inventory (`0..=2` bottles, `3`
+/// ingredient), brew timer (`0..=400`), and optional custom name.
+///
+/// Vanilla saves this tile entity under `"Cauldron"`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrewingStandTile {
+    /// Identity in the ticking list.
+    pub serial: u64,
+    /// `brewingItemStacks` (`0..=2` = bottles, `3` = ingredient).
+    pub contents: [Option<ItemStack>; BREWING_SLOTS],
+    /// `brewTime`: ticks remaining (`0..=400`).
+    pub brew_time: i32,
+    /// `filledSlots`: last 3-bit bottle mask synced to block metadata.
+    pub filled_slots: i32,
+    /// `ingredientID`: item id of the ingredient when brewing started.
+    pub ingredient_id: Option<u16>,
+    /// `field_145942_n`: custom name (`CustomName`).
+    pub custom_name: Option<String>,
+}
+
+impl Default for BrewingStandTile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BrewingStandTile {
+    /// `new TileEntityBrewingStand()`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            contents: std::array::from_fn(|_| None),
+            brew_time: 0,
+            filled_slots: 0,
+            ingredient_id: None,
+            custom_name: None,
+        }
+    }
+
+    /// `isCustomInventoryName()`: non-empty custom name.
+    #[must_use]
+    pub fn is_custom_name(&self) -> bool {
+        self.custom_name.as_deref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// `getInventoryName()`.
+    #[must_use]
+    pub fn inventory_name(&self) -> &str {
+        if self.is_custom_name() {
+            self.custom_name.as_deref().unwrap_or("container.brewing")
+        } else {
+            "container.brewing"
+        }
+    }
+
+    /// `getFilledSlots()`: 3-bit mask of non-empty bottle slots `0..3`.
+    #[must_use]
+    pub fn get_filled_slots(&self) -> i32 {
+        let mut mask = 0;
+        for (i, slot) in self.contents.iter().enumerate().take(3) {
+            if slot.is_some() {
+                mask |= 1 << i;
+            }
+        }
+        mask
+    }
+
+    /// `isItemValidForSlot(index, stack)`.
+    #[must_use]
+    pub fn is_item_valid_for_slot(
+        slot: usize,
+        stack: &ItemStack,
+        items: &ItemRegistry,
+    ) -> bool {
+        let Some(def) = items.get(i32::from(stack.item)) else {
+            return false;
+        };
+        if slot == 3 {
+            crate::potion::is_potion_ingredient(def.name, stack.damage())
+        } else {
+            def.name == "minecraft:potion" || def.name == "minecraft:glass_bottle"
+        }
+    }
+
+    /// `TileEntityBrewingStand.canBrew()`.
+    #[must_use]
+    pub fn can_brew(&self, items: &ItemRegistry) -> bool {
+        let Some(ing) = &self.contents[3] else {
+            return false;
+        };
+        if ing.size <= 0 {
+            return false;
+        }
+        let Some(ing_def) = items.get(i32::from(ing.item)) else {
+            return false;
+        };
+        let Some(ing_effect) = crate::potion::ingredient_effect(ing_def.name, ing.damage()) else {
+            return false;
+        };
+
+        for slot in self.contents.iter().take(3) {
+            let Some(bottle) = slot else {
+                continue;
+            };
+            if !items
+                .get(i32::from(bottle.item))
+                .is_some_and(|d| d.name == "minecraft:potion")
+            {
+                continue;
+            }
+            let old_dmg = bottle.damage();
+            let new_dmg = crate::potion::apply_ingredient(old_dmg, ing_effect);
+            if !crate::potion::is_splash(old_dmg) && crate::potion::is_splash(new_dmg) {
+                return true;
+            }
+            let old_fx = crate::potion::get_potion_effects(old_dmg, false);
+            let new_fx = crate::potion::get_potion_effects(new_dmg, false);
+            let old_empty = old_fx.is_empty();
+            let new_empty = new_fx.is_empty();
+            if (old_dmg <= 0 || old_empty != new_empty || !old_empty)
+                && (old_empty || (!new_empty && old_fx != new_fx))
+                && old_dmg != new_dmg
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `TileEntityBrewingStand.brewPotions()`.
+    pub fn brew_potions(&mut self, items: &ItemRegistry) {
+        if !self.can_brew(items) {
+            return;
+        }
+        let Some(ing) = self.contents[3].as_ref() else {
+            return;
+        };
+        let Some(ing_def) = items.get(i32::from(ing.item)) else {
+            return;
+        };
+        let Some(ing_effect) = crate::potion::ingredient_effect(ing_def.name, ing.damage()) else {
+            return;
+        };
+        let container_item = ing_def.container_item;
+
+        for slot in self.contents.iter_mut().take(3) {
+            let Some(bottle) = slot.as_mut() else {
+                continue;
+            };
+            if !items
+                .get(i32::from(bottle.item))
+                .is_some_and(|d| d.name == "minecraft:potion")
+            {
+                continue;
+            }
+            let old_dmg = bottle.damage();
+            let new_dmg = crate::potion::apply_ingredient(old_dmg, ing_effect);
+            let old_fx = crate::potion::get_potion_effects(old_dmg, false);
+            let new_fx = crate::potion::get_potion_effects(new_dmg, false);
+            let old_empty = old_fx.is_empty();
+            let new_empty = new_fx.is_empty();
+            if (old_dmg <= 0 || old_empty != new_empty || !old_empty)
+                && (old_empty || (!new_empty && old_fx != new_fx))
+            {
+                if old_dmg != new_dmg {
+                    bottle.set_damage(new_dmg);
+                }
+            } else if !crate::potion::is_splash(old_dmg) && crate::potion::is_splash(new_dmg) {
+                bottle.set_damage(new_dmg);
+            }
+        }
+
+        if let Some(cid) = container_item {
+            self.contents[3] = Some(ItemStack::new(cid, 1, 0));
+        } else if let Some(ing) = self.contents[3].as_mut() {
+            ing.size -= 1;
+            if ing.size <= 0 {
+                self.contents[3] = None;
+            }
+        }
+    }
+
+    /// `writeToNBT`: `id` (`"Cauldron"`), `x`, `y`, `z`, `BrewTime`, `Items`,
+    /// and optional `CustomName`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "Cauldron");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        c.set_short("BrewTime", self.brew_time as i16);
+        let mut list = NbtList::new();
+        for (i, stack) in self.contents.iter().enumerate() {
+            if let Some(s) = stack {
+                let mut item = NbtCompound::default();
+                item.set_byte("Slot", i as i8);
+                s.write_nbt(&mut item);
+                list.push(Tag::Compound(item));
+            }
+        }
+        c.set_list("Items", list);
+        if self.is_custom_name()
+            && let Some(name) = &self.custom_name
+        {
+            c.set_string("CustomName", name.clone());
+        }
+        c
+    }
+
+    /// `readFromNBT` of a `Cauldron` (`TileEntityBrewingStand`) tile entity.
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound, items: &ItemRegistry) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "Cauldron" {
+            return None;
+        }
+        let mut t = Self::new();
+        for tag in c.get_list("Items", tag_id::COMPOUND).iter() {
+            if let Tag::Compound(item) = tag {
+                let slot = usize::from(item.get_byte("Slot") as u8);
+                if slot < BREWING_SLOTS {
+                    t.contents[slot] = ItemStack::read_nbt(item, items);
+                }
+            }
+        }
+        t.brew_time = i32::from(c.get_short("BrewTime"));
+        if c.has_key_of_type("CustomName", tag_id::STRING) {
+            t.custom_name = Some(c.get_string("CustomName").to_owned());
+        }
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), t))
+    }
+}
+
 /// Number of inventory slots in a `TileEntityDispenser` / `TileEntityDropper`.
 pub const DISPENSER_SLOTS: usize = 9;
 
@@ -1414,6 +1651,11 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             {
                 self.update_furnace_tile(pos, items, furnace_recipes);
             } else if self
+                .brewing_stand_tile_at(pos.0, pos.1, pos.2)
+                .is_some_and(|t| t.serial == serial)
+            {
+                self.update_brewing_stand_tile(pos, items);
+            } else if self
                 .daylight_detector_tile_at(pos.0, pos.1, pos.2)
                 .is_some_and(|t| t.serial == serial)
             {
@@ -1434,6 +1676,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     .furnace_tile_at(pos.0, pos.1, pos.2)
                     .is_some_and(|t| t.serial == serial)
                 || self
+                    .brewing_stand_tile_at(pos.0, pos.1, pos.2)
+                    .is_some_and(|t| t.serial == serial)
+                || self
                     .daylight_detector_tile_at(pos.0, pos.1, pos.2)
                     .is_some_and(|t| t.serial == serial)
                 || self
@@ -1446,6 +1691,42 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             }
         }
         list.append(&mut self.tiles_added);
+    }
+
+    /// `TileEntityBrewingStand.updateEntity`.
+    fn update_brewing_stand_tile(&mut self, (x, y, z): (i32, i32, i32), items: &ItemRegistry) {
+        let Some(mut t) = self.brewing_stand_tile_at(x, y, z).cloned() else {
+            return;
+        };
+        let mut dirty = false;
+        if t.brew_time > 0 {
+            t.brew_time -= 1;
+            if t.brew_time == 0 {
+                t.brew_potions(items);
+                dirty = true;
+            } else if !t.can_brew(items)
+                || t.ingredient_id != t.contents[3].as_ref().map(|s| s.item)
+            {
+                t.brew_time = 0;
+                dirty = true;
+            }
+        } else if t.can_brew(items) {
+            t.brew_time = 400;
+            t.ingredient_id = t.contents[3].as_ref().map(|s| s.item);
+        }
+
+        let filled = t.get_filled_slots();
+        if filled != t.filled_slots {
+            t.filled_slots = filled;
+            let _ = self.set_metadata_with_notify(x, y, z, filled, 2);
+        }
+
+        if let Some(slot) = self.brewing_stand_tile_at_mut(x, y, z) {
+            *slot = t;
+        }
+        if dirty && let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.modified = true;
+        }
     }
 
     /// `TileEntityFurnace.updateEntity`.
@@ -1878,6 +2159,57 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
         c.modified = true;
         c.furnaces.remove(&local_key(x, y, z))
+    }
+
+    /// `TileEntityBrewingStand` at `(x, y, z)`, if loaded.
+    #[must_use]
+    pub fn brewing_stand_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&BrewingStandTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .brewing_stands
+            .get(&local_key(x, y, z))
+    }
+
+    /// Mutable `TileEntityBrewingStand` at `(x, y, z)`, if loaded.
+    pub fn brewing_stand_tile_at_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut BrewingStandTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.brewing_stands.get_mut(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_brewing_stand_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        t: BrewingStandTile,
+    ) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.brewing_stands.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_brewing_stand_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<BrewingStandTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.brewing_stands.remove(&local_key(x, y, z))
     }
 
     pub(crate) fn store_comparator_tile(&mut self, x: i32, y: i32, z: i32, t: ComparatorTile) {

@@ -370,6 +370,50 @@ pub trait BlockWorld {
     fn open_furnace(&mut self, x: i32, y: i32, z: i32) {
         let _ = (x, y, z);
     }
+    /// The `TileEntityBrewingStand` at a position.
+    fn brewing_stand_tile(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&crate::tile::BrewingStandTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// Mutable `TileEntityBrewingStand` at a position.
+    fn brewing_stand_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::BrewingStandTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of a brewing stand tile entity.
+    fn set_brewing_stand_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        tile: crate::tile::BrewingStandTile,
+    ) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of a brewing stand tile entity.
+    fn remove_brewing_stand_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::BrewingStandTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `EntityPlayer.func_146098_a(TileEntityBrewingStand)`: opens the brewing stand GUI.
+    fn open_brewing_stand(&mut self, x: i32, y: i32, z: i32) {
+        let _ = (x, y, z);
+    }
     /// `EntityPlayer.displayGUIEnchantment(x, y, z, customName)`.
     fn open_enchantment_table(&mut self, x: i32, y: i32, z: i32, custom_name: Option<String>) {
         let _ = (x, y, z, custom_name);
@@ -7702,6 +7746,138 @@ impl BlockBehavior for EnchantmentTable {
     }
 }
 
+/// `BlockBrewingStand`: creates `TileEntityBrewingStand`, opens
+/// `ContainerBrewingStand` on right-click, drops contents with the block's own
+/// `Random` on break, and reports comparator fullness.
+#[derive(Debug)]
+struct BrewingStand {
+    rand: std::sync::Mutex<mc_core::JavaRandom>,
+}
+
+impl BrewingStand {
+    fn new() -> Self {
+        Self {
+            rand: std::sync::Mutex::new(mc_core::JavaRandom::new_unseeded()),
+        }
+    }
+
+    fn random(&self) -> std::sync::MutexGuard<'_, mc_core::JavaRandom> {
+        self.rand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn ensure_tile(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.brewing_stand_tile(x, y, z).is_none() {
+            w.set_brewing_stand_tile(x, y, z, crate::tile::BrewingStandTile::new());
+        }
+    }
+}
+
+impl BlockBehavior for BrewingStand {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onBlockAdded"
+                | "breakBlock"
+                | "getItemDropped"
+                | "onBlockActivated"
+                | "onBlockPlacedBy"
+                | "addCollisionBoxesToList"
+                | "onBlockEventReceived"
+                | "getItem"
+                | "createNewTileEntity"
+                | "hasComparatorInputOverride"
+                | "getComparatorInputOverride"
+        )
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        w.set_brewing_stand_tile(x, y, z, crate::tile::BrewingStandTile::new());
+    }
+
+    fn on_block_placed_by_stack(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _placer: Placer,
+        display_name: Option<&str>,
+    ) {
+        if let Some(name) = display_name {
+            self.ensure_tile(w, x, y, z);
+            if let Some(tile) = w.brewing_stand_tile_mut(x, y, z) {
+                tile.custom_name = Some(name.to_owned());
+            }
+        }
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        self.ensure_tile(w, x, y, z);
+        w.open_brewing_stand(x, y, z);
+        true
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _meta: u8) {
+        if let Some(tile) = w.remove_brewing_stand_tile(x, y, z) {
+            let mut rand = self.random();
+            for slot in tile.contents {
+                let Some(mut stack) = slot else { continue };
+                let ox = rand.next_float() * 0.8 + 0.1;
+                let oy = rand.next_float() * 0.8 + 0.1;
+                let oz = rand.next_float() * 0.8 + 0.1;
+                while stack.size > 0 {
+                    let split = (rand.next_int_bounded(21) + 10).min(stack.size);
+                    stack.size -= split;
+                    let piece = crate::item::ItemStack::new(stack.item, split, stack.damage());
+                    let mx = f64::from((rand.next_gaussian() as f32) * 0.05);
+                    let my = f64::from((rand.next_gaussian() as f32) * 0.05 + 0.2);
+                    let mz = f64::from((rand.next_gaussian() as f32) * 0.05);
+                    w.drop_item_with_motion(
+                        f64::from(x as f32 + ox),
+                        f64::from(y as f32 + oy),
+                        f64::from(z as f32 + oz),
+                        (mx, my, mz),
+                        piece,
+                    );
+                }
+            }
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        w.items()
+            .unwrap_or(fallback_items())
+            .id_of("brewing_stand")
+    }
+
+    fn own_random(&self) -> Option<std::sync::MutexGuard<'_, mc_core::JavaRandom>> {
+        Some(self.random())
+    }
+
+    fn comparator_input_override(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _side: i32,
+    ) -> i32 {
+        let Some(tile) = w.brewing_stand_tile(x, y, z) else {
+            return 0;
+        };
+        let items = w.items().unwrap_or(fallback_items());
+        calc_redstone_from_inventory(&tile.contents, 64, items)
+    }
+}
+
 /// `Container.calcRedstoneFromInventory(IInventory)`: comparator signal
 /// `0..=15` from inventory fullness.
 #[must_use]
@@ -8414,6 +8590,8 @@ enum HopperTarget {
     Furnace((i32, i32, i32)),
     /// A `TileEntityDispenser` or `TileEntityDropper`.
     Dispenser((i32, i32, i32)),
+    /// A `TileEntityBrewingStand` (an `ISidedInventory`).
+    BrewingStand((i32, i32, i32)),
 }
 
 /// `TileEntityHopper.func_145893_b(world, x, y, z)`: the tile entity
@@ -8439,8 +8617,14 @@ fn hopper_inventory_at(
         return Ok(None);
     };
     match def.info.class {
-        "BlockHopper" | "BlockBrewingStand" | "BlockBeacon" => {
-            Err("hopper, brewing stand or beacon inventory not ported")
+        "BlockHopper" | "BlockBeacon" => {
+            Err("hopper or beacon inventory not ported")
+        }
+        "BlockBrewingStand" => {
+            if w.brewing_stand_tile(x, y, z).is_none() {
+                return Err("brewing stand without its tile entity");
+            }
+            Ok(Some(HopperTarget::BrewingStand((x, y, z))))
         }
         "BlockChest" => {
             if w.chest_tile(x, y, z).is_none() {
@@ -8488,6 +8672,7 @@ impl HopperTarget {
             Self::Chest(halves) => halves.len() * crate::tile::CHEST_SLOTS,
             Self::Furnace(_) => crate::tile::FURNACE_SLOTS,
             Self::Dispenser(_) => crate::tile::DISPENSER_SLOTS,
+            Self::BrewingStand(_) => crate::tile::BREWING_SLOTS,
         }
     }
 
@@ -8500,6 +8685,9 @@ impl HopperTarget {
             }
             Self::Furnace((x, y, z)) => w.furnace_tile(*x, *y, *z)?.contents.get(slot)?.clone(),
             Self::Dispenser((x, y, z)) => w.dispenser_tile(*x, *y, *z)?.contents.get(slot)?.clone(),
+            Self::BrewingStand((x, y, z)) => {
+                w.brewing_stand_tile(*x, *y, *z)?.contents.get(slot)?.clone()
+            }
         }
     }
 
@@ -8529,6 +8717,14 @@ impl HopperTarget {
                     *s = stack;
                 }
             }
+            Self::BrewingStand((x, y, z)) => {
+                if let Some(s) = w
+                    .brewing_stand_tile_mut(*x, *y, *z)
+                    .and_then(|t| t.contents.get_mut(slot))
+                {
+                    *s = stack;
+                }
+            }
         }
     }
 
@@ -8536,7 +8732,7 @@ impl HopperTarget {
     fn mark_dirty(&self, w: &mut dyn BlockWorld) {
         let positions: Vec<(i32, i32, i32)> = match self {
             Self::Chest(halves) => halves.clone(),
-            Self::Furnace(p) | Self::Dispenser(p) => vec![*p],
+            Self::Furnace(p) | Self::Dispenser(p) | Self::BrewingStand(p) => vec![*p],
         };
         for (x, y, z) in positions {
             let block = w.block(x, y, z);
@@ -8566,7 +8762,7 @@ impl HopperTarget {
                 let block = w.block(*x, *y, *z);
                 tile_mark_dirty(w, *x, *y, *z, block);
             }
-            Self::Furnace(_) => {}
+            Self::Furnace(_) | Self::BrewingStand(_) => {}
         }
     }
 
@@ -8585,6 +8781,10 @@ impl HopperTarget {
                 _ => true,
             },
             Self::Chest(_) | Self::Dispenser(_) => true,
+            Self::BrewingStand(_) => {
+                let items = w.items().unwrap_or(fallback_items());
+                crate::tile::BrewingStandTile::is_item_valid_for_slot(slot, stack, items)
+            }
         }
     }
 
@@ -8598,6 +8798,13 @@ impl HopperTarget {
                 1 => vec![0],
                 _ => vec![1],
             },
+            Self::BrewingStand(_) => {
+                if side == 1 {
+                    vec![3]
+                } else {
+                    vec![0, 1, 2]
+                }
+            }
             _ => (0..self.size()).collect(),
         }
     }
@@ -10244,6 +10451,7 @@ pub(crate) fn vanilla_behavior(
         "BlockCake" => Arc::new(Cake),
         "BlockJukebox" => Arc::new(Jukebox { id }),
         "BlockEnchantmentTable" => Arc::new(EnchantmentTable),
+        "BlockBrewingStand" => Arc::new(BrewingStand::new()),
         "BlockCauldron" => Arc::new(Cauldron),
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),

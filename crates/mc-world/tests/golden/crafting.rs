@@ -541,6 +541,47 @@ fn dispenser_slot_clicks_and_close_match_vanilla() {
 }
 
 #[test]
+fn container_brewing_stand_clicks_match_vanilla() {
+    use mc_world::inventory::BrewingStandWindow;
+    use mc_world::tile::BrewingStandTile;
+
+    let items = ItemRegistry::vanilla();
+    let id = |name| items.id_of(name).expect(name);
+    let mut tile = BrewingStandTile::new();
+    let mut inv = PlayerInventory::default();
+    inv.set(0, Some(ItemStack::new(id("minecraft:nether_wart"), 8, 0)));
+    inv.set(1, Some(ItemStack::new(id("minecraft:sugar"), 16, 0)));
+    inv.set(2, Some(ItemStack::new(id("minecraft:potion"), 1, 0)));
+    inv.set(3, Some(ItemStack::new(id("minecraft:glass_bottle"), 4, 0)));
+    inv.set(4, Some(ItemStack::new(id("minecraft:apple"), 5, 0)));
+    let mut window = BrewingStandWindow::new((0, 64, 0));
+    for (i, step) in v::BREWING_CLICKS.iter().enumerate() {
+        let res = window.slot_click(
+            &mut inv,
+            &mut tile,
+            step.slot,
+            step.button,
+            step.mode,
+            false,
+            &items,
+        );
+        assert_eq!(
+            res.clicked_item,
+            decode_stack(step.ret),
+            "brewing step {i} ret"
+        );
+        let got = window.contents(&inv, &tile);
+        let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
+        assert_eq!(got, exp, "brewing step {i} slots");
+        assert_eq!(
+            inv.cursor,
+            decode_stack(step.cursor),
+            "brewing step {i} cursor"
+        );
+    }
+}
+
+#[test]
 fn furnace_burn_times_match_vanilla_table() {
     use mc_world::block::BlockRegistry;
     use mc_world::crafting::FurnaceRecipes;

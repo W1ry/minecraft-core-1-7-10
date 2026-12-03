@@ -3012,6 +3012,286 @@ fn can_add_item_to_slot(slot_stack: Option<&ItemStack>, stack: &ItemStack) -> bo
     existing.is_item_equal(stack) && existing.tags_equal(stack)
 }
 
+/// Slot count of `ContainerBrewingStand` (4 stand slots + 36 player slots).
+pub const BREWING_WINDOW_SLOTS: usize = 40;
+
+/// Maps a `ContainerBrewingStand` window slot index (`0..40`) to a
+/// [`PlayerSlot`] (`Chest(0..4)` are the brewing stand slots).
+#[must_use]
+pub const fn brewing_window_slot(slot: usize) -> Option<PlayerSlot> {
+    match slot {
+        0..=3 => Some(PlayerSlot::Chest(slot)),
+        4..=30 => Some(PlayerSlot::Inventory(slot + 5)),
+        31..=39 => Some(PlayerSlot::Inventory(slot - 31)),
+        _ => None,
+    }
+}
+
+/// Delta produced by `BrewingStandWindow::detect_changes`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BrewingStandChanges {
+    /// Changed window slots (`S2F`).
+    pub slots: Vec<(i16, Option<ItemStack>)>,
+    /// Changed `S31` progress properties (`(0, brewTime)`).
+    pub properties: Vec<(i16, i16)>,
+}
+
+/// `ContainerBrewingStand`: 3 bottle slots (`0..=2`, stack limit 1), 1
+/// ingredient slot (`3`), plus 36 player inventory slots (`4..=39`).
+///
+/// The `AchievementList.potion` hook on `Potion.onPickupFromSlot` is omitted
+/// because player statistics/achievements are not ported.
+#[derive(Debug, Clone)]
+pub struct BrewingStandWindow {
+    /// Brewing stand block coordinates.
+    pub pos: (i32, i32, i32),
+    /// Last stacks sent to the player (`inventoryItemStacks`).
+    sent: Vec<Option<ItemStack>>,
+    /// Drag state for mode 5.
+    drag: DragState,
+    /// `Container.getCanCraft(player)`.
+    pub can_craft: bool,
+    /// `brewTime` for `S31` property `0`.
+    last_brew_time: i32,
+}
+
+impl BrewingStandWindow {
+    /// Creates a new `ContainerBrewingStand` for the stand at `pos`.
+    #[must_use]
+    pub fn new(pos: (i32, i32, i32)) -> Self {
+        Self {
+            pos,
+            sent: vec![None; BREWING_WINDOW_SLOTS],
+            drag: DragState::default(),
+            can_craft: true,
+            last_brew_time: 0,
+        }
+    }
+
+    /// `ContainerBrewingStand.canInteractWith`: stand exists and player is
+    /// within 8 blocks (`distSq <= 64.0`).
+    #[must_use]
+    pub fn can_interact_with(&self, stand_exists: bool, player_pos: (f64, f64, f64)) -> bool {
+        if !stand_exists {
+            return false;
+        }
+        let dx = player_pos.0 - (f64::from(self.pos.0) + 0.5);
+        let dy = player_pos.1 - (f64::from(self.pos.1) + 0.5);
+        let dz = player_pos.2 - (f64::from(self.pos.2) + 0.5);
+        dx * dx + dy * dy + dz * dz <= 64.0
+    }
+
+    /// `getInventory()`: every slot, in window order.
+    #[must_use]
+    pub fn contents(
+        &self,
+        inv: &PlayerInventory,
+        stand: &crate::tile::BrewingStandTile,
+    ) -> Vec<Option<ItemStack>> {
+        (0..BREWING_WINDOW_SLOTS)
+            .map(|slot| match brewing_window_slot(slot)? {
+                PlayerSlot::Chest(i) => stand.contents[i].clone(),
+                PlayerSlot::Inventory(i) => inv.get(i).cloned(),
+                PlayerSlot::CraftResult | PlayerSlot::CraftMatrix(_) => None,
+            })
+            .collect()
+    }
+
+    /// `ContainerBrewingStand.onCraftGuiOpened`: initial `(0, brewTime)`
+    /// property for `S31`.
+    pub fn initial_property(&mut self, stand: &crate::tile::BrewingStandTile) -> (i16, i16) {
+        self.last_brew_time = stand.brew_time;
+        (0, stand.brew_time as i16)
+    }
+
+    /// `ContainerBrewingStand.detectAndSendChanges`: changed slots (`S2F`) and
+    /// changed `brewTime` (`S31` property `0`).
+    pub fn detect_changes(
+        &mut self,
+        inv: &PlayerInventory,
+        stand: &crate::tile::BrewingStandTile,
+    ) -> BrewingStandChanges {
+        let mut slots = Vec::new();
+        for slot in 0..self.sent.len() {
+            let current = match brewing_window_slot(slot) {
+                Some(PlayerSlot::Chest(i)) => stand.contents[i].clone(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+            if self.sent[slot] != current {
+                self.sent[slot] = current.clone();
+                slots.push((slot as i16, current));
+            }
+        }
+        let mut properties = Vec::new();
+        if self.last_brew_time != stand.brew_time {
+            properties.push((0, stand.brew_time as i16));
+            self.last_brew_time = stand.brew_time;
+        }
+        BrewingStandChanges { slots, properties }
+    }
+
+    /// Updates `sent` without emitting `S2F` packets.
+    pub fn sync_sent(&mut self, inv: &PlayerInventory, stand: &crate::tile::BrewingStandTile) {
+        for slot in 0..self.sent.len() {
+            self.sent[slot] = match brewing_window_slot(slot) {
+                Some(PlayerSlot::Chest(i)) => stand.contents[i].clone(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+        }
+    }
+
+    /// `Container.slotClick(slotId, clickedButton, mode, player)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        stand: &mut crate::tile::BrewingStandTile,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+    ) -> SlotClickResult {
+        let recipes = CraftingManager::default();
+        let ctx = CraftingContext::default();
+        let mut container = BrewingStandContainer {
+            window: self,
+            stand,
+        };
+        container.slot_click(
+            inv,
+            slot_id,
+            clicked_button,
+            mode,
+            creative,
+            items,
+            &recipes,
+            &ctx,
+        )
+    }
+
+    /// `Container.onContainerClosed`: drops the cursor stack.
+    pub fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        let mut dropped = Vec::new();
+        if let Some(cursor) = inv.cursor.take() {
+            dropped.push(cursor);
+        }
+        dropped
+    }
+}
+
+struct BrewingStandContainer<'a, 'b> {
+    window: &'a mut BrewingStandWindow,
+    stand: &'b mut crate::tile::BrewingStandTile,
+}
+
+impl CraftingWindowOps for BrewingStandContainer<'_, '_> {
+    fn slot_count(&self) -> usize {
+        BREWING_WINDOW_SLOTS
+    }
+    fn map_slot(&self, slot: usize) -> Option<PlayerSlot> {
+        brewing_window_slot(slot)
+    }
+    fn is_item_valid(&self, slot: usize, stack: &ItemStack, items: &ItemRegistry) -> bool {
+        if slot < 4 {
+            crate::tile::BrewingStandTile::is_item_valid_for_slot(slot, stack, items)
+        } else {
+            true
+        }
+    }
+    fn slot_stack_limit(&self, slot: usize) -> i32 {
+        if slot < 3 { 1 } else { STACK_LIMIT }
+    }
+    fn is_inventory_slot(&self, slot: usize) -> bool {
+        (4..BREWING_WINDOW_SLOTS).contains(&slot)
+    }
+    fn has_craft_result(&self) -> bool {
+        false
+    }
+    fn chest_get(&self, index: usize) -> Option<&ItemStack> {
+        self.stand.contents.get(index).and_then(Option::as_ref)
+    }
+    fn chest_set(&mut self, index: usize, stack: Option<ItemStack>) {
+        if let Some(slot) = self.stand.contents.get_mut(index) {
+            *slot = stack;
+        }
+    }
+    /// `TileEntityBrewingStand.decrStackSize`: ignores `count` and removes the
+    /// entire stack in `index`.
+    fn chest_decr(&mut self, index: usize, _count: i32) -> Option<ItemStack> {
+        self.stand.contents.get_mut(index)?.take()
+    }
+    fn craft_matrix(&self) -> Option<&CraftingGrid> {
+        None
+    }
+    fn craft_matrix_mut(&mut self) -> Option<&mut CraftingGrid> {
+        None
+    }
+    fn craft_result(&self) -> Option<&ItemStack> {
+        None
+    }
+    fn craft_result_mut(&mut self) -> Option<&mut Option<ItemStack>> {
+        None
+    }
+    fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
+        &mut self.window.sent
+    }
+    fn drag_mut(&mut self) -> &mut DragState {
+        &mut self.window.drag
+    }
+    fn transfer_stack_in_slot(
+        &mut self,
+        inv: &mut PlayerInventory,
+        index: usize,
+        _creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+        _dropped: &mut Vec<(ItemStack, bool)>,
+    ) -> Option<ItemStack> {
+        let mut stack = self.stack(inv, index)?.clone();
+        let orig = stack.clone();
+
+        if index > 3 {
+            if self.chest_get(3).is_none() && self.is_item_valid(3, &stack, items) {
+                if !self.merge_item_stack(inv, &mut stack, 3, 4, false, items, recipes, ctx) {
+                    return None;
+                }
+            } else if self.is_item_valid(0, &orig, items) {
+                if !self.merge_item_stack(inv, &mut stack, 0, 3, false, items, recipes, ctx) {
+                    return None;
+                }
+            } else if (4..31).contains(&index) {
+                if !self.merge_item_stack(inv, &mut stack, 31, 40, false, items, recipes, ctx) {
+                    return None;
+                }
+            } else if (31..40).contains(&index) {
+                if !self.merge_item_stack(inv, &mut stack, 4, 31, false, items, recipes, ctx) {
+                    return None;
+                }
+            } else if !self.merge_item_stack(inv, &mut stack, 4, 40, false, items, recipes, ctx) {
+                return None;
+            }
+        } else if !self.merge_item_stack(inv, &mut stack, 4, 40, true, items, recipes, ctx) {
+            return None;
+        }
+
+        if stack.size == 0 {
+            self.put(inv, index, None, items, recipes, ctx);
+        } else {
+            self.put(inv, index, Some(stack.clone()), items, recipes, ctx);
+        }
+
+        if stack.size == orig.size {
+            return None;
+        }
+
+        Some(orig)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

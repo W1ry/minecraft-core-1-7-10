@@ -20,6 +20,7 @@ pub mod inventory;
 pub mod item;
 pub mod light;
 pub mod living;
+pub mod potion;
 pub mod random_tick;
 pub mod raytrace;
 pub mod tick;

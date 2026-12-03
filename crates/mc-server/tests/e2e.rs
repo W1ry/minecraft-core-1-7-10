@@ -5330,3 +5330,185 @@ async fn enchanting_table_enchants_pickaxe() {
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn brewing_stand_brews_awkward_potion() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-brewing-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let (gx, gz) = (feet.0.floor() as i32 + 2, feet.2.floor() as i32);
+
+    let stand_stack = ItemStackWire {
+        item_id: 379,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    let water_bottle = ItemStackWire {
+        item_id: 373,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    let nether_wart = ItemStackWire {
+        item_id: 372,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+
+    for (slot, stack) in [
+        (36, stand_stack.clone()),
+        (37, water_bottle.clone()),
+        (38, nether_wart.clone()),
+    ] {
+        steve
+            .play(serverbound::CreativeInventoryAction {
+                slot,
+                stack: Some(stack),
+            })
+            .await;
+    }
+
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 3,
+            z: gz,
+            direction: 1,
+            stack: Some(stand_stack),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, (gx, 4, gz)).await.block_id, 117);
+
+    // Open the brewing stand.
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 4,
+            z: gz,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 0.5,
+            facing_z: 0.5,
+        })
+        .await;
+
+    let open = next_matching(&mut steve, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(open.window_id, 1);
+    assert_eq!(open.inventory_type, 5);
+    assert_eq!(open.window_title, "container.brewing");
+    assert_eq!(open.slot_count, 4);
+    assert!(!open.use_provided_title);
+
+    let items = next_matching(&mut steve, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == 1 => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(items.len(), 40);
+    assert_eq!(items[32], Some(water_bottle.clone()));
+    assert_eq!(items[33], Some(nether_wart.clone()));
+
+    // Shift-click water bottle (slot 32) -> bottle slot 0, then nether wart (slot 33) -> slot 3.
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 1,
+            slot: 32,
+            button: 0,
+            action_number: 1,
+            mode: 1,
+            clicked_item: Some(water_bottle),
+        })
+        .await;
+    let ack1 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 1 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack1);
+
+    // Bottle metadata bit 0 becomes set as soon as slot 0 has a bottle.
+    let meta_bc = next_matching(&mut steve, |p| match p {
+        PlayClientbound::BlockChange(c)
+            if (c.x, i32::from(c.y), c.z) == (gx, 4, gz) && c.metadata == 1 =>
+        {
+            Some(c.metadata)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(meta_bc, 1);
+
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 1,
+            slot: 33,
+            button: 0,
+            action_number: 2,
+            mode: 1,
+            clicked_item: Some(nether_wart),
+        })
+        .await;
+    let ack2 = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(c) if c.action_number == 2 => Some(c.accepted),
+        _ => None,
+    })
+    .await;
+    assert!(ack2);
+
+    let prop0 = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        next_matching(&mut steve, |p| match p {
+            PlayClientbound::WindowProperty(w)
+                if w.window_id == 1 && w.property == 0 && w.value > 0 =>
+            {
+                Some(w.value)
+            }
+            _ => None,
+        }),
+    )
+    .await
+    .expect("S31 brewTime progress");
+    assert!(prop0 > 0);
+
+    // After 400 ticks (20s), slot 0 becomes an awkward potion (damage 16).
+    let awkward = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        next_matching(&mut steve, |p| match p {
+            PlayClientbound::SetSlot(s)
+                if s.window_id == 1
+                    && s.slot == 0
+                    && s.stack
+                        .as_ref()
+                        .is_some_and(|st| st.item_id == 373 && st.damage == 16) =>
+            {
+                s.stack.clone()
+            }
+            _ => None,
+        }),
+    )
+    .await
+    .expect("awkward potion after 400 ticks");
+    assert_eq!(awkward.damage, 16);
+
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -63,6 +63,8 @@ pub struct Chunk {
     pub chests: rustc_hash::FxHashMap<u16, crate::tile::ChestTile>,
     /// `TileEntityFurnace`s, by [`crate::tile::local_key`].
     pub furnaces: rustc_hash::FxHashMap<u16, crate::tile::FurnaceTile>,
+    /// `TileEntityBrewingStand`s, by [`crate::tile::local_key`].
+    pub brewing_stands: rustc_hash::FxHashMap<u16, crate::tile::BrewingStandTile>,
     /// `TileEntityComparator`s, by [`crate::tile::local_key`].
     pub comparators: rustc_hash::FxHashMap<u16, crate::tile::ComparatorTile>,
     /// `TileEntityDaylightDetector`s, by [`crate::tile::local_key`].
@@ -112,6 +114,7 @@ impl Chunk {
             pistons: rustc_hash::FxHashMap::default(),
             chests: rustc_hash::FxHashMap::default(),
             furnaces: rustc_hash::FxHashMap::default(),
+            brewing_stands: rustc_hash::FxHashMap::default(),
             comparators: rustc_hash::FxHashMap::default(),
             daylight_detectors: rustc_hash::FxHashMap::default(),
             notes: rustc_hash::FxHashMap::default(),

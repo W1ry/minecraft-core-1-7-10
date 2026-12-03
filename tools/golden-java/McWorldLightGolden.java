@@ -54,6 +54,7 @@ public class McWorldLightGolden {
     static String chestNbtHex = "";
     static String furnaceNbtHex = "";
     static String enderChestNbtHex = "";
+    static String[] brewingStandNbtHex = new String[2];
 
     static class Provider implements IChunkProvider {
         final World world;
@@ -1026,6 +1027,35 @@ public class McWorldLightGolden {
         Field f = net.minecraft.tileentity.TileEntityDispenser.class.getDeclaredField("field_146021_j");
         f.setAccessible(true);
         ((Random) f.get(world.getTileEntity(x, y, z))).setSeed(s);
+    }
+
+    static void seedBrewingBlock(int s) throws Exception {
+        op("seed_brewing_block", s);
+        Field f = net.minecraft.block.BlockBrewingStand.class.getDeclaredField("rand");
+        f.setAccessible(true);
+        ((Random) f.get(Block.getBlockById(117))).setSeed(s);
+    }
+
+    static void brewingPut(int x, int y, int z, int slot, int item, int count, int dmg) {
+        op("brewing_put", x, y, z, slot, item, count, dmg);
+        net.minecraft.tileentity.TileEntityBrewingStand te =
+            (net.minecraft.tileentity.TileEntityBrewingStand) world.getTileEntity(x, y, z);
+        te.setInventorySlotContents(slot, item < 0 ? null : new ItemStack(Item.getItemById(item), count, dmg));
+    }
+
+    static void brewingState(int x, int y, int z) {
+        net.minecraft.tileentity.TileEntityBrewingStand te =
+            (net.minecraft.tileentity.TileEntityBrewingStand) world.getTileEntity(x, y, z);
+        int meta = world.getBlockMetadata(x, y, z);
+        op("brewing_state", x, y, z, te.getBrewTime(), meta);
+        for (int i = 0; i < 4; i++) {
+            ItemStack st = te.getStackInSlot(i);
+            if (st == null) {
+                op("brewing_slot", x, y, z, i, -1, 0, 0);
+            } else {
+                op("brewing_slot", x, y, z, i, Item.getIdFromItem(st.getItem()), st.stackSize, st.getMetadata());
+            }
+        }
     }
 
     static void dispenserPut(int x, int y, int z, int slot, int item, int count, int dmg) {
@@ -3989,6 +4019,86 @@ public class McWorldLightGolden {
         harvest(12, 50, 2);
         ticks(2);
         snapshot();
+        // Brewing stand scene: water -> awkward -> speed -> extended -> speed II -> splash,
+        // weakness via fermented spider eye, invalid ingredient no-op, bottle metadata bits,
+        // comparator output, breaking with contents (block's own Random).
+        setBlock(4, 49, -4, 1, 0);
+        setBlock(5, 49, -4, 1, 0);
+        setBlock(4, 50, -4, 117, 0);
+        setBlock(5, 50, -4, 149, 3); // comparator reading the stand (facing east)
+        brewingPut(4, 50, -4, 0, 373, 1, 0);
+        brewingPut(4, 50, -4, 1, 373, 1, 0);
+        brewingPut(4, 50, -4, 2, 373, 1, 0);
+        brewingPut(4, 50, -4, 3, 372, 2, 0); // 2 nether wart
+        ticks(1);
+        brewingState(4, 50, -4);
+        comparatorOut(5, 50, -4);
+        ticks(399);
+        brewingState(4, 50, -4);
+        ticks(1); // finishes -> awkward (16), 1 nether wart left (cannot brew awkward)
+        brewingState(4, 50, -4);
+        ticks(5);
+        brewingState(4, 50, -4);
+        // Brew speed with sugar (353)
+        brewingPut(4, 50, -4, 3, 353, 1, 0);
+        ticks(400);
+        brewingState(4, 50, -4);
+        // Extend with redstone (331)
+        brewingPut(4, 50, -4, 3, 331, 1, 0);
+        ticks(400);
+        brewingState(4, 50, -4);
+        // Amplify with glowstone_dust (348)
+        brewingPut(4, 50, -4, 3, 348, 1, 0);
+        ticks(400);
+        brewingState(4, 50, -4);
+        // Splash with gunpowder (289)
+        brewingPut(4, 50, -4, 3, 289, 1, 0);
+        ticks(400);
+        brewingState(4, 50, -4);
+        // Weakness via fermented spider eye (376) on water bottle in slot 0; clear slots 1 & 2
+        brewingPut(4, 50, -4, 0, 373, 1, 0);
+        brewingPut(4, 50, -4, 1, -1, 0, 0);
+        brewingPut(4, 50, -4, 2, -1, 0, 0);
+        brewingPut(4, 50, -4, 3, 376, 1, 0);
+        ticks(1); // metadata should become 1 (only slot 0)
+        brewingState(4, 50, -4);
+        ticks(399);
+        brewingState(4, 50, -4);
+        // Splash mundane (8192) with gunpowder (289) -> 16384 (tests !isSplash(old) && isSplash(new) when effects are empty)
+        brewingPut(4, 50, -4, 0, 373, 1, 8192);
+        brewingPut(4, 50, -4, 3, 289, 1, 0);
+        ticks(400);
+        brewingState(4, 50, -4);
+        // Water bottle (0) + gunpowder (289) -> no-op (tests old_dmg != new_dmg when old_dmg == 0)
+        brewingPut(4, 50, -4, 0, 373, 1, 0);
+        brewingPut(4, 50, -4, 3, 289, 1, 0);
+        ticks(5);
+        brewingState(4, 50, -4);
+        // Activate and break with contents
+        activate(4, 50, -4);
+        brewingPut(4, 50, -4, 3, 372, 17, 0);
+        ticks(2);
+        comparatorOut(5, 50, -4);
+        seedBrewingBlock(4242);
+        harvest(4, 50, -4);
+        ticks(2);
+        snapshot();
+        // Brewing stand NBT round trips (named + mid-brew, and plain).
+        net.minecraft.tileentity.TileEntityBrewingStand nbtBrew1 = new net.minecraft.tileentity.TileEntityBrewingStand();
+        nbtBrew1.xCoord = 3; nbtBrew1.yCoord = 64; nbtBrew1.zCoord = -5;
+        nbtBrew1.func_145937_a("Alchemist");
+        nbtBrew1.setBrewTime(123);
+        nbtBrew1.setInventorySlotContents(0, new ItemStack(Item.getItemById(373), 1, 8194));
+        nbtBrew1.setInventorySlotContents(3, new ItemStack(Item.getItemById(372), 5, 0));
+        NBTTagCompound btag1 = new NBTTagCompound();
+        nbtBrew1.writeToNBT(btag1);
+        brewingStandNbtHex[0] = nbtHex(btag1);
+        net.minecraft.tileentity.TileEntityBrewingStand nbtBrew2 = new net.minecraft.tileentity.TileEntityBrewingStand();
+        nbtBrew2.xCoord = -2; nbtBrew2.yCoord = 70; nbtBrew2.zCoord = 8;
+        NBTTagCompound btag2 = new NBTTagCompound();
+        nbtBrew2.writeToNBT(btag2);
+        brewingStandNbtHex[1] = nbtHex(btag2);
+
         net.minecraft.tileentity.TileEntityEnderChest nbtEnder = new net.minecraft.tileentity.TileEntityEnderChest();
         nbtEnder.xCoord = -7; nbtEnder.yCoord = 70; nbtEnder.zCoord = 9;
         NBTTagCompound etag = new NBTTagCompound();
@@ -4161,6 +4271,8 @@ public class McWorldLightGolden {
         out.append("/// Vanilla-written `TileEntityJukebox` NBT (uncompressed): with record 2262, a legacy Record-only tag (2263), and that tag read and written again.\n");
         out.append("/// Vanilla-written `TileEntityEnderChest` NBT (uncompressed).\n");
         out.append("pub const ENDER_CHEST_NBT_HEX: &str = \"").append(enderChestNbtHex).append("\";\n");
+        out.append("/// Vanilla-written `TileEntityBrewingStand` NBT (uncompressed): named + mid-brew, and plain.\n");
+        out.append("pub const BREWING_STAND_NBT_HEX: [&str; 2] = [\"").append(brewingStandNbtHex[0]).append("\", \"").append(brewingStandNbtHex[1]).append("\"];\n");
         out.append("pub const JUKEBOX_NBT_HEX: [&str; 3] = [\"").append(jukeboxNbtHex[0]).append("\", \"").append(jukeboxNbtHex[1]).append("\", \"").append(jukeboxNbtHex[2]).append("\"];\n");
         out.append("/// Vanilla-written `TileEntityDispenser` / `TileEntityDropper` NBT (uncompressed): a named dispenser, a dropper,\n");
         out.append("/// a dropper tag with an empty `CustomName`, and that tag read and written again.\n");

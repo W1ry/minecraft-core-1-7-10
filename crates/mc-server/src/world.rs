@@ -218,6 +218,8 @@ pub struct World {
     open_chest: Option<mc_world::tile::ChestCoords>,
     /// Furnace GUI requested by `BlockFurnace.onBlockActivated`.
     open_furnace: Option<(i32, i32, i32)>,
+    /// Brewing stand GUI requested by `BlockBrewingStand.onBlockActivated`.
+    open_brewing_stand: Option<(i32, i32, i32)>,
     /// Enchantment table GUI requested by `BlockEnchantmentTable.onBlockActivated`.
     open_enchantment_table: Option<(i32, i32, i32, Option<String>)>,
     /// Ender chest GUI requested by `BlockEnderChest.onBlockActivated`:
@@ -275,6 +277,7 @@ struct Recorded {
     open_workbench: Option<(i32, i32, i32)>,
     open_chest: Option<mc_world::tile::ChestCoords>,
     open_furnace: Option<(i32, i32, i32)>,
+    open_brewing_stand: Option<(i32, i32, i32)>,
     open_enchantment_table: Option<(i32, i32, i32, Option<String>)>,
     open_ender_chest: Option<((i32, i32, i32), u64)>,
     open_dispenser: Option<(i32, i32, i32)>,
@@ -295,6 +298,7 @@ impl Recorded {
             open_workbench: view.open_workbench.take(),
             open_chest: view.open_chest.take(),
             open_furnace: view.open_furnace.take(),
+            open_brewing_stand: view.open_brewing_stand.take(),
             open_enchantment_table: view.open_enchantment_table.take(),
             open_ender_chest: view.open_ender_chest.take(),
             open_dispenser: view.open_dispenser.take(),
@@ -355,6 +359,7 @@ impl World {
             open_workbench: None,
             open_chest: None,
             open_furnace: None,
+            open_brewing_stand: None,
             open_enchantment_table: None,
             open_ender_chest: None,
             open_dispenser: None,
@@ -385,6 +390,11 @@ impl World {
     /// Consumes a furnace open request recorded by `BlockFurnace.onBlockActivated`.
     pub fn take_open_furnace(&mut self) -> Option<(i32, i32, i32)> {
         self.open_furnace.take()
+    }
+
+    /// Consumes a brewing stand open request recorded by `BlockBrewingStand.onBlockActivated`.
+    pub fn take_open_brewing_stand(&mut self) -> Option<(i32, i32, i32)> {
+        self.open_brewing_stand.take()
     }
 
     /// Consumes an enchantment table open request recorded by
@@ -506,6 +516,49 @@ impl World {
         let col = self.columns.get_mut(&(x >> 4, z >> 4))?;
         col.chunk.modified = true;
         col.chunk.furnaces.get_mut(&key)
+    }
+
+    /// Whether a brewing stand tile entity exists at `(x, y, z)`.
+    #[must_use]
+    pub fn brewing_stand_exists(&self, (x, y, z): (i32, i32, i32)) -> bool {
+        if !(0..256).contains(&y) {
+            return false;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        self.columns
+            .get(&(x >> 4, z >> 4))
+            .is_some_and(|c| c.chunk.brewing_stands.contains_key(&key))
+    }
+
+    /// Read access to the brewing stand tile entity at `(x, y, z)`.
+    #[must_use]
+    pub fn brewing_stand_tile(
+        &self,
+        (x, y, z): (i32, i32, i32),
+    ) -> Option<&mc_world::tile::BrewingStandTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        self.columns
+            .get(&(x >> 4, z >> 4))?
+            .chunk
+            .brewing_stands
+            .get(&key)
+    }
+
+    /// Mutable access to the brewing stand tile entity at `(x, y, z)`.
+    pub fn brewing_stand_tile_mut(
+        &mut self,
+        (x, y, z): (i32, i32, i32),
+    ) -> Option<&mut mc_world::tile::BrewingStandTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        let col = self.columns.get_mut(&(x >> 4, z >> 4))?;
+        col.chunk.modified = true;
+        col.chunk.brewing_stands.get_mut(&key)
     }
 
     /// Whether a chest tile entity exists at `(x, y, z)`.
@@ -962,6 +1015,7 @@ impl World {
             open_workbench,
             open_chest,
             open_furnace,
+            open_brewing_stand,
             open_enchantment_table,
             open_ender_chest,
             open_dispenser,
@@ -977,6 +1031,9 @@ impl World {
         }
         if open_furnace.is_some() {
             self.open_furnace = open_furnace;
+        }
+        if open_brewing_stand.is_some() {
+            self.open_brewing_stand = open_brewing_stand;
         }
         if open_enchantment_table.is_some() {
             self.open_enchantment_table = open_enchantment_table;
@@ -1419,6 +1476,21 @@ impl World {
                     );
                     self.tile_list.push(((x, y, z), serial));
                 }
+                let mut brewing_keys: Vec<_> = column
+                    .chunk
+                    .brewing_stands
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                brewing_keys.sort_unstable();
+                for (k, serial) in brewing_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
                 let mut chest_keys: Vec<_> = column
                     .chunk
                     .chests
@@ -1427,6 +1499,21 @@ impl World {
                     .collect();
                 chest_keys.sort_unstable();
                 for (k, serial) in chest_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
+                let mut brewing_keys: Vec<_> = column
+                    .chunk
+                    .brewing_stands
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                brewing_keys.sort_unstable();
+                for (k, serial) in brewing_keys {
                     let (x, y, z) = (
                         cx * 16 + i32::from(k & 15),
                         i32::from(k >> 8),
@@ -1449,6 +1536,21 @@ impl World {
                     );
                     self.tile_list.push(((x, y, z), serial));
                 }
+                let mut brewing_keys: Vec<_> = column
+                    .chunk
+                    .brewing_stands
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                brewing_keys.sort_unstable();
+                for (k, serial) in brewing_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
                 let mut dl_keys: Vec<_> = column
                     .chunk
                     .daylight_detectors
@@ -1464,6 +1566,21 @@ impl World {
                     );
                     self.tile_list.push(((x, y, z), serial));
                 }
+                let mut brewing_keys: Vec<_> = column
+                    .chunk
+                    .brewing_stands
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                brewing_keys.sort_unstable();
+                for (k, serial) in brewing_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
                 let mut ender_keys: Vec<_> = column
                     .chunk
                     .ender_chests
@@ -1472,6 +1589,21 @@ impl World {
                     .collect();
                 ender_keys.sort_unstable();
                 for (k, serial) in ender_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
+                let mut brewing_keys: Vec<_> = column
+                    .chunk
+                    .brewing_stands
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                brewing_keys.sort_unstable();
+                for (k, serial) in brewing_keys {
                     let (x, y, z) = (
                         cx * 16 + i32::from(k & 15),
                         i32::from(k >> 8),

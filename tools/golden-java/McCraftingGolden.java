@@ -661,6 +661,44 @@ public class McCraftingGolden {
         line("];");
         line("");
 
+        // Sequence 10: ContainerBrewingStand (4 stand slots + 36 player slots = 40 slots)
+        TestPlayer p10 = new TestPlayer(world, "BrewingTest");
+        net.minecraft.tileentity.TileEntityBrewingStand teBrew = new net.minecraft.tileentity.TileEntityBrewingStand();
+        p10.inventory.setInventorySlotContents(0, st(Items.nether_wart, 8, 0));    // window slot 31 (ingredient)
+        p10.inventory.setInventorySlotContents(1, st(Items.sugar, 16, 0));         // window slot 32 (ingredient)
+        p10.inventory.setInventorySlotContents(2, st(Items.potionitem, 1, 0));     // window slot 33 (water bottle)
+        p10.inventory.setInventorySlotContents(3, st(Items.glass_bottle, 4, 0));   // window slot 34 (glass bottles)
+        p10.inventory.setInventorySlotContents(4, st(Items.apple, 5, 0));          // window slot 35 (neither)
+        net.minecraft.inventory.ContainerBrewingStand cb = new net.minecraft.inventory.ContainerBrewingStand(p10.inventory, teBrew);
+        line("pub const BREWING_CLICKS: &[ClickStep] = &[");
+        // Shift-click nether wart (31) -> empty ingredient slot 3
+        emitClickStep(cb, p10, 31, 0, 1);
+        // Shift-click sugar (32) when slot 3 is occupied -> moves to main inventory (4..31), NOT slot 3
+        emitClickStep(cb, p10, 32, 0, 1);
+        // Shift-click water bottle (33) -> bottle slot 0
+        emitClickStep(cb, p10, 33, 0, 1);
+        // Shift-click 4 glass bottles (34) -> bottle slot 1 (mergeItemStack puts all 4!)
+        emitClickStep(cb, p10, 34, 0, 1);
+        // Pick up those 4 glass bottles from slot 1 and left-click empty bottle slot 2 -> only 1 placed!
+        emitClickStep(cb, p10, 1, 0, 0);
+        emitClickStep(cb, p10, 2, 0, 0);
+        emitClickStep(cb, p10, 1, 0, 0);
+        // Shift-click apple (35) -> main inventory
+        emitClickStep(cb, p10, 35, 0, 1);
+        // Regular pick up sugar from slot 4, try placing into bottle slot 2 (rejected), place into slot 35
+        emitClickStep(cb, p10, 4, 0, 0);
+        emitClickStep(cb, p10, 2, 0, 0);
+        emitClickStep(cb, p10, 35, 0, 0);
+        // Right-click slot 3 (8 nether wart) -> TileEntityBrewingStand.decrStackSize quirk: picks up all 8!
+        emitClickStep(cb, p10, 3, 1, 0);
+        // Put back in slot 3
+        emitClickStep(cb, p10, 3, 0, 0);
+        // Shift-click slot 0 (water bottle) and slot 3 (nether wart) back to player inventory
+        emitClickStep(cb, p10, 0, 0, 1);
+        emitClickStep(cb, p10, 3, 0, 1);
+        line("];");
+        line("");
+
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
             w.write(out.toString());
         }

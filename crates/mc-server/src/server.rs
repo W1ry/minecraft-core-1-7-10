@@ -422,6 +422,10 @@ impl Server {
                     let block = self.world.view().block_id(ex, ey, ez);
                     en.can_interact_with(block, player.pos)
                 }
+                Some(crate::inventory::OpenKind::BrewingStand(bs)) => {
+                    let exists = self.world.brewing_stand_exists(bs.pos);
+                    bs.can_interact_with(exists, player.pos)
+                }
                 None => true,
             };
             if !can_interact {
