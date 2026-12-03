@@ -31,6 +31,10 @@ pub enum DamageSource {
     Cactus,
     /// `fall`.
     Fall,
+    /// `anvil`: a falling anvil.
+    Anvil,
+    /// `fallingBlock`: a non-anvil falling block with `HurtEntities`.
+    FallingBlock,
     /// `outOfWorld`: below the world.
     OutOfWorld,
     /// `player`: attacked by another player.
@@ -52,6 +56,8 @@ impl DamageSource {
             Self::Starve => "starve",
             Self::Cactus => "cactus",
             Self::Fall => "fall",
+            Self::Anvil => "anvil",
+            Self::FallingBlock => "fallingBlock",
             Self::OutOfWorld => "outOfWorld",
             Self::Player => "player",
             Self::Generic => "generic",
@@ -63,7 +69,12 @@ impl DamageSource {
     pub fn is_unblockable(self) -> bool {
         !matches!(
             self,
-            Self::InFire | Self::Lava | Self::Cactus | Self::Player
+            Self::InFire
+                | Self::Lava
+                | Self::Cactus
+                | Self::Player
+                | Self::Anvil
+                | Self::FallingBlock
         )
     }
 
@@ -298,6 +309,23 @@ impl PlayerHealth {
         }
         if self.health <= 0.0 || amount == 0.0 {
             return None;
+        }
+        let mut amount = amount;
+        let mut armor = armor;
+        if matches!(source, DamageSource::Anvil | DamageSource::FallingBlock)
+            && let Some(a) = armor.as_deref_mut()
+            && let Some(helmet) = a.armor[3].as_mut()
+        {
+            let wear = (amount * 4.0 + a.rand.next_float() * amount * 2.0) as i32;
+            if let Some(pitch) =
+                crate::dig::damage_item(a.world_rand, helmet, wear, a.items, a.rand)
+            {
+                a.broke.push(pitch);
+            }
+            if helmet.size == 0 {
+                a.armor[3] = None;
+            }
+            amount *= 0.75;
         }
         let before_health = self.health;
         let (fresh, took_health) =

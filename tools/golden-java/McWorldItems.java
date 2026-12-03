@@ -92,6 +92,7 @@ public class McWorldItems {
             line("    VanillaItem { id: " + e.getKey()
                 + ", name: " + rs(name)
                 + ", unlocalized: " + rs(item.getUnlocalizedName())
+                + ", display_name: " + rs(item.getItemStackDisplayName(new net.minecraft.item.ItemStack(item)))
                 + ", class: " + rs(item.getClass().getSimpleName())
                 + ", max_stack_size: " + item.getItemStackLimit()
                 + ", max_damage: " + item.getMaxDurability()

@@ -160,6 +160,8 @@ pub struct FallingSpawn {
     pub block: u16,
     /// Metadata.
     pub metadata: i32,
+    /// `hurtEntities` (`BlockAnvil.onStartFalling`).
+    pub hurt_entities: bool,
 }
 
 /// What running a scheduled update did.
@@ -221,6 +223,8 @@ pub fn item_block_metadata(item: &VanillaItem, damage: i32) -> Option<i32> {
         "ItemLeaves" => Some(damage | 4),
         // ItemPiston.getMetadata: 7 (no facing yet; onBlockPlacedBy sets it).
         "ItemPiston" => Some(7),
+        // ItemAnvilBlock.getMetadata: damage << 2.
+        "ItemAnvilBlock" => Some(damage << 2),
         _ => None,
     }
 }
@@ -687,6 +691,9 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn open_enchantment_table(&mut self, x: i32, y: i32, z: i32, custom_name: Option<String>) {
         self.open_enchantment_table = Some((x, y, z, custom_name));
     }
+    fn open_anvil(&mut self, x: i32, y: i32, z: i32) {
+        self.open_anvil = Some((x, y, z));
+    }
     fn open_ender_chest(&mut self, x: i32, y: i32, z: i32, serial: u64) {
         self.open_ender_chest = Some(((x, y, z), serial));
     }
@@ -792,11 +799,20 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
             });
         }
     }
-    fn spawn_falling_block(&mut self, x: f64, y: f64, z: f64, block: u16, metadata: i32) {
+    fn spawn_falling_block(
+        &mut self,
+        x: f64,
+        y: f64,
+        z: f64,
+        block: u16,
+        metadata: i32,
+        hurt_entities: bool,
+    ) {
         self.falling.push(FallingSpawn {
             pos: (x, y, z),
             block,
             metadata,
+            hurt_entities,
         });
     }
     fn full_block_light(&self, x: i32, y: i32, z: i32) -> i32 {

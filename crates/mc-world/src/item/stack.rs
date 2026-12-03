@@ -85,6 +85,126 @@ impl ItemStack {
         }
     }
 
+    /// `ItemStack.getDisplayName()`: custom name if set, otherwise the item's
+    /// localized (`en_US`) display name.
+    #[must_use]
+    pub fn display_name<'a>(&'a self, items: &'a ItemRegistry) -> &'a str {
+        self.custom_display_name()
+            .unwrap_or_else(|| items.get(i32::from(self.item)).map_or("", |i| i.display_name))
+    }
+
+    /// `ItemStack.setStackDisplayName(name)`.
+    pub fn set_stack_display_name(&mut self, name: &str) {
+        let tag = self.tag.get_or_insert_with(NbtCompound::new);
+        if !tag.has_key_of_type("display", tag_id::COMPOUND) {
+            tag.insert("display", Tag::Compound(NbtCompound::new()));
+        }
+        if let Some(Tag::Compound(display)) = tag.get_mut("display") {
+            display.set_string("Name", name);
+        }
+    }
+
+    /// `ItemStack.func_135074_t()` (`clearCustomName`): removes `display.Name`,
+    /// pruning empty `display` and empty `stackTagCompound`.
+    pub fn clear_custom_display_name(&mut self) {
+        if let Some(tag) = &mut self.tag {
+            let remove_display = if let Some(Tag::Compound(display)) = tag.get_mut("display") {
+                display.remove("Name");
+                display.is_empty()
+            } else {
+                false
+            };
+            if remove_display {
+                tag.remove("display");
+                if tag.is_empty() {
+                    self.tag = None;
+                }
+            }
+        }
+    }
+
+    /// `ItemStack.getRepairCost()`: `RepairCost` int tag, or `0`.
+    #[must_use]
+    pub fn repair_cost(&self) -> i32 {
+        self.tag
+            .as_ref()
+            .filter(|t| t.has_key_of_type("RepairCost", tag_id::INT))
+            .map_or(0, |t| t.get_int("RepairCost"))
+    }
+
+    /// `ItemStack.setRepairCost(cost)`.
+    pub fn set_repair_cost(&mut self, cost: i32) {
+        let tag = self.tag.get_or_insert_with(NbtCompound::new);
+        tag.set_int("RepairCost", cost);
+    }
+
+    /// `ItemStack.getMaxDurability()`.
+    #[must_use]
+    pub fn max_durability(&self, items: &ItemRegistry) -> i32 {
+        items.get(i32::from(self.item)).map_or(0, |i| i.max_damage)
+    }
+
+    /// `EnchantmentHelper.getEnchantments(stack)`: ordered `(id, lvl)` pairs
+    /// from `StoredEnchantments` (for `ItemEnchantedBook`) or `ench`.
+    #[must_use]
+    pub fn enchantments(&self, items: &ItemRegistry) -> Vec<(i16, i32)> {
+        let Some(tag) = &self.tag else {
+            return Vec::new();
+        };
+        let key = if items
+            .get(i32::from(self.item))
+            .is_some_and(|i| i.class == "ItemEnchantedBook")
+        {
+            "StoredEnchantments"
+        } else {
+            "ench"
+        };
+        if !tag.has_key_of_type(key, tag_id::LIST) {
+            return Vec::new();
+        }
+        let list = tag.get_list(key, tag_id::COMPOUND);
+        let mut out: Vec<(i16, i32)> = Vec::with_capacity(list.len());
+        for i in 0..list.len() {
+            let entry = list.get_compound_at(i);
+            let id = entry.get_short("id");
+            let lvl = i32::from(entry.get_short("lvl"));
+            if let Some(existing) = out.iter_mut().find(|(eid, _)| *eid == id) {
+                existing.1 = lvl;
+            } else {
+                out.push((id, lvl));
+            }
+        }
+        out
+    }
+
+    /// `EnchantmentHelper.setEnchantments(map, stack)`.
+    pub fn set_enchantments(&mut self, enchants: &[(i16, i32)], items: &ItemRegistry) {
+        let is_book = items
+            .get(i32::from(self.item))
+            .is_some_and(|i| i.class == "ItemEnchantedBook");
+        if is_book {
+            for &(id, lvl) in enchants {
+                self.add_stored_enchantment(id, lvl);
+            }
+            return;
+        }
+        if enchants.is_empty() {
+            if let Some(tag) = &mut self.tag {
+                tag.remove("ench");
+            }
+            return;
+        }
+        let mut list = mc_core::nbt::NbtList::new();
+        for &(id, lvl) in enchants {
+            let mut entry = NbtCompound::new();
+            entry.set_short("id", id);
+            entry.set_short("lvl", lvl as i16);
+            list.push(Tag::Compound(entry));
+        }
+        let tag = self.tag.get_or_insert_with(NbtCompound::new);
+        tag.insert("ench", Tag::List(list));
+    }
+
     /// `EnchantmentHelper.getEnchantmentLevel(id, stack)`: the level of the
     /// first entry of `ench` with that id (0 when there is none).
     #[must_use]

@@ -738,6 +738,9 @@ trait CraftingWindowOps {
     fn is_item_valid(&self, slot: usize, stack: &ItemStack, items: &ItemRegistry) -> bool;
     fn slot_stack_limit(&self, slot: usize) -> i32;
     fn is_inventory_slot(&self, slot: usize) -> bool;
+    fn can_take_stack(&self, _slot: usize, _creative: bool) -> bool {
+        true
+    }
     fn has_craft_result(&self) -> bool {
         true
     }
@@ -1165,6 +1168,9 @@ trait CraftingWindowOps {
                 return None;
             }
             if mode == 1 {
+                if !self.can_take_stack(slot, creative) {
+                    return None;
+                }
                 if let Some(transferred) =
                     self.transfer_stack_in_slot(inv, slot, creative, items, recipes, ctx, dropped)
                 {
@@ -1203,6 +1209,9 @@ trait CraftingWindowOps {
                         }
                     }
                     (Some(slot_s), None) => {
+                        if !self.can_take_stack(slot, creative) {
+                            return None;
+                        }
                         let amount = if clicked_button == 0 {
                             slot_s.size
                         } else {
@@ -1232,7 +1241,8 @@ trait CraftingWindowOps {
                                 self.put(inv, slot, Some(cursor), items, recipes, ctx);
                                 inv.cursor = Some(slot_s);
                             }
-                        } else if slot_s.item == cursor.item
+                        } else if self.can_take_stack(slot, creative)
+                            && slot_s.item == cursor.item
                             && cursor.max_stack_size(items) > 1
                             && (!slot_s.has_subtypes(items) || slot_s.damage() == cursor.damage())
                             && slot_s.tags_equal(&cursor)
@@ -1275,7 +1285,7 @@ trait CraftingWindowOps {
             };
 
             if let Some(slot_s) = self.stack(inv, slot).cloned() {
-                if can_move {
+                if can_move && self.can_take_stack(slot, creative) {
                     inv.set(hotbar_idx, Some(slot_s.clone()));
                     if (!self.is_inventory_slot(slot)
                         || !hotbar_stack
@@ -1320,6 +1330,9 @@ trait CraftingWindowOps {
             && slot < slot_count
         {
             if let Some(s) = self.stack(inv, slot) {
+                if !self.can_take_stack(slot, creative) {
+                    return None;
+                }
                 let amount = if clicked_button == 0 { 1 } else { s.size };
                 if let Some(taken) = self.decr_slot(inv, slot, amount, items, recipes, ctx) {
                     self.on_pickup_from_slot(inv, slot, creative, items, recipes, ctx, dropped);
@@ -2798,6 +2811,7 @@ impl EnchantmentWindow {
             .map(|slot| match enchant_window_slot(slot)? {
                 PlayerSlot::Chest(0) => self.table_slot.clone(),
                 PlayerSlot::Inventory(i) => inv.get(i).cloned(),
+                PlayerSlot::CraftResult | PlayerSlot::CraftMatrix(_) => None,
                 _ => None,
             })
             .collect()
@@ -3002,6 +3016,587 @@ impl CraftingWindowOps for EnchantmentContainer<'_> {
 
         self.on_pickup_from_slot(inv, index, creative, items, recipes, ctx, dropped);
         Some(orig)
+    }
+}
+
+/// Slot count of `ContainerRepair` (2 inputs + 1 output + 36 player slots).
+pub const REPAIR_WINDOW_SLOTS: usize = 39;
+
+/// Maps a `ContainerRepair` window slot index (`0..39`) to a
+/// [`PlayerSlot`].
+#[must_use]
+pub const fn repair_window_slot(slot: usize) -> Option<PlayerSlot> {
+    match slot {
+        0..=2 => Some(PlayerSlot::Chest(slot)),
+        3..=29 => Some(PlayerSlot::Inventory(slot - 3 + 9)),
+        30..=38 => Some(PlayerSlot::Inventory(slot - 30)),
+        _ => None,
+    }
+}
+
+/// `StringUtils.isBlank` (Apache Commons Lang 3: all characters satisfy
+/// `Character.isWhitespace`).
+fn is_java_blank(s: &str) -> bool {
+    s.chars().all(char::is_whitespace)
+}
+
+/// `ContainerRepair`: 2 input slots (`0..=1`), 1 output slot (`2`), plus 36
+/// player inventory slots (`3..39`).
+#[derive(Debug, Clone)]
+pub struct RepairWindow {
+    /// Anvil block coordinates.
+    pub pos: (i32, i32, i32),
+    /// Block id of `minecraft:anvil` (145).
+    anvil_id: u16,
+    /// `inputSlots` (slots `0..=1`).
+    pub input_slots: [Option<ItemStack>; 2],
+    /// `outputSlot` (slot `2`).
+    pub output_slot: Option<ItemStack>,
+    /// `maximumCost`.
+    pub maximum_cost: i32,
+    /// `materialCost` (`stackSizeToBeUsedInRepair`).
+    pub material_cost: i32,
+    /// `repairedItemName`.
+    pub repaired_item_name: String,
+    /// Current `player.experienceLevel` synced before `slot_click`.
+    pub experience_level: i32,
+    /// Accumulated `addExperienceLevel` delta (`-maximumCost` per survival take).
+    pub level_delta: i32,
+    /// Number of times `SlotRepair.onPickupFromSlot` ran since last drain.
+    pub pending_uses: usize,
+    sent: Vec<Option<ItemStack>>,
+    drag: DragState,
+    /// `Container.playerList` (`canInteractWith` check flag).
+    pub can_craft: bool,
+}
+
+impl RepairWindow {
+    /// Creates a new `ContainerRepair` at `pos`.
+    #[must_use]
+    pub fn new(pos: (i32, i32, i32), anvil_id: u16, experience_level: i32) -> Self {
+        Self {
+            pos,
+            anvil_id,
+            input_slots: [None, None],
+            output_slot: None,
+            maximum_cost: 0,
+            material_cost: 0,
+            repaired_item_name: String::new(),
+            experience_level,
+            level_delta: 0,
+            pending_uses: 0,
+            sent: vec![None; REPAIR_WINDOW_SLOTS],
+            drag: DragState::default(),
+            can_craft: true,
+        }
+    }
+
+    /// `ContainerRepair.canInteractWith`: anvil is still there and player is
+    /// within 8 blocks (`<= 64.0` squared).
+    #[must_use]
+    pub fn can_interact_with(&self, block_at_pos: u16, player_pos: (f64, f64, f64)) -> bool {
+        if block_at_pos != self.anvil_id {
+            return false;
+        }
+        let dx = player_pos.0 - (f64::from(self.pos.0) + 0.5);
+        let dy = player_pos.1 - (f64::from(self.pos.1) + 0.5);
+        let dz = player_pos.2 - (f64::from(self.pos.2) + 0.5);
+        dx * dx + dy * dy + dz * dz <= 64.0
+    }
+
+    /// `ContainerRepair.updateRepairOutput`.
+    pub fn update_repair_output(
+        &mut self,
+        creative: bool,
+        items: &ItemRegistry,
+        enchants: &crate::enchant::EnchantmentRegistry,
+    ) {
+        let Some(var1) = self.input_slots[0].clone() else {
+            self.output_slot = None;
+            self.maximum_cost = 0;
+            return;
+        };
+        self.maximum_cost = 0;
+        let mut var2: i32 = 0;
+        let mut var4: i32 = 0;
+
+        let mut var5 = var1.clone();
+        let var6 = self.input_slots[1].clone();
+        let mut var7 = var5.enchantments(items);
+        let mut var8 = false;
+        let mut var19 = var1.repair_cost() + var6.as_ref().map_or(0, ItemStack::repair_cost);
+        self.material_cost = 0;
+
+        if let Some(var6) = var6.as_ref() {
+            let book_enchants = var6.enchantments(items);
+            var8 = items
+                .get(i32::from(var6.item))
+                .is_some_and(|i| i.class == "ItemEnchantedBook")
+                && !book_enchants.is_empty();
+
+            if var5.is_damageable(items) && items.is_repairable(var1.item, var6.item) {
+                let max_dur = var5.max_durability(items);
+                let mut var9 = var5.damage().min(max_dur / 4);
+                if var9 <= 0 {
+                    self.output_slot = None;
+                    self.maximum_cost = 0;
+                    return;
+                }
+                let mut var10 = 0;
+                while var9 > 0 && var10 < var6.size {
+                    let var11 = var5.damage() - var9;
+                    var5.set_damage(var11);
+                    var2 += (var9 / 100).max(1) + var7.len() as i32;
+                    var9 = var5.damage().min(max_dur / 4);
+                    var10 += 1;
+                }
+                self.material_cost = var10;
+            } else {
+                if !var8 && (var5.item != var6.item || !var5.is_damageable(items)) {
+                    self.output_slot = None;
+                    self.maximum_cost = 0;
+                    return;
+                }
+                if var5.is_damageable(items) && !var8 {
+                    let max_dur = var5.max_durability(items);
+                    let var9 = var1.max_durability(items) - var1.damage();
+                    let var10 = var6.max_durability(items) - var6.damage();
+                    let var11 = var10 + max_dur * 12 / 100;
+                    let var12 = var9 + var11;
+                    let mut var13 = max_dur - var12;
+                    if var13 < 0 {
+                        var13 = 0;
+                    }
+                    if var13 < var5.damage() {
+                        var5.set_damage(var13);
+                        var2 += (var11 / 100).max(1);
+                    }
+                }
+
+                let var1_is_book = items
+                    .get(i32::from(var1.item))
+                    .is_some_and(|i| i.class == "ItemEnchantedBook");
+
+                for (ench_id, book_lvl) in book_enchants {
+                    let Some(var22) = u8::try_from(ench_id).ok().and_then(|id| enchants.get(id))
+                    else {
+                        continue;
+                    };
+                    let var13 = var7
+                        .iter()
+                        .find(|(id, _)| *id == ench_id)
+                        .map_or(0, |(_, l)| *l);
+                    let mut var14 = if var13 == book_lvl {
+                        book_lvl + 1
+                    } else {
+                        book_lvl.max(var13)
+                    };
+                    let var15 = var14 - var13;
+                    let mut var16 = var22.can_apply(&var1, items);
+                    if creative || var1_is_book {
+                        var16 = true;
+                    }
+                    for &(var18, _) in &var7 {
+                        if var18 != ench_id {
+                            let compat = u8::try_from(var18)
+                                .ok()
+                                .and_then(|id| enchants.get(id))
+                                .is_some_and(|other| var22.can_apply_together(other));
+                            if !compat {
+                                var16 = false;
+                                var2 += var15;
+                            }
+                        }
+                    }
+                    if var16 {
+                        if var14 > var22.max_level {
+                            var14 = var22.max_level;
+                        }
+                        if let Some(existing) = var7.iter_mut().find(|(id, _)| *id == ench_id) {
+                            existing.1 = var14;
+                        } else {
+                            var7.push((ench_id, var14));
+                        }
+                        let mut var23 = match var22.weight {
+                            1 => 8,
+                            2 => 4,
+                            5 => 2,
+                            10 => 1,
+                            _ => 0,
+                        };
+                        if var8 {
+                            var23 = (var23 / 2).max(1);
+                        }
+                        var2 += var23 * var15;
+                    }
+                }
+            }
+        }
+
+        if is_java_blank(&self.repaired_item_name) {
+            if var1.custom_display_name().is_some() {
+                var4 = if var1.is_damageable(items) {
+                    7
+                } else {
+                    var1.size * 5
+                };
+                var2 += var4;
+                var5.clear_custom_display_name();
+            }
+        } else if self.repaired_item_name != var1.display_name(items) {
+            var4 = if var1.is_damageable(items) {
+                7
+            } else {
+                var1.size * 5
+            };
+            var2 += var4;
+            if var1.custom_display_name().is_some() {
+                var19 += var4 / 2;
+            }
+            var5.set_stack_display_name(&self.repaired_item_name);
+        }
+
+        let mut var9 = 0;
+        for &(ench_id, var13) in &var7 {
+            let Some(var22) = u8::try_from(ench_id).ok().and_then(|id| enchants.get(id)) else {
+                continue;
+            };
+            var9 += 1;
+            let mut var14 = match var22.weight {
+                1 => 8,
+                2 => 4,
+                5 => 2,
+                10 => 1,
+                _ => 0,
+            };
+            if var8 {
+                var14 = (var14 / 2).max(1);
+            }
+            var19 += var9 + var13 * var14;
+        }
+
+        if var8 {
+            var19 = (var19 / 2).max(1);
+        }
+
+        self.maximum_cost = var19 + var2;
+        let mut out = Some(var5);
+        if var2 <= 0 {
+            out = None;
+        }
+        if var4 == var2 && var4 > 0 && self.maximum_cost >= 40 {
+            self.maximum_cost = 39;
+        }
+        if self.maximum_cost >= 40 && !creative {
+            out = None;
+        }
+        if let Some(ref mut stack) = out {
+            let mut var10 = stack.repair_cost();
+            if let Some(ref r) = var6
+                && var10 < r.repair_cost()
+            {
+                var10 = r.repair_cost();
+            }
+            if stack.custom_display_name().is_some() {
+                var10 -= 9;
+            }
+            if var10 < 0 {
+                var10 = 0;
+            }
+            var10 += 2;
+            stack.set_repair_cost(var10);
+            stack.set_enchantments(&var7, items);
+        }
+        self.output_slot = out;
+    }
+
+    /// `ContainerRepair.updateItemName(name)`.
+    pub fn update_item_name(
+        &mut self,
+        name: &str,
+        creative: bool,
+        items: &ItemRegistry,
+        enchants: &crate::enchant::EnchantmentRegistry,
+    ) {
+        self.repaired_item_name = name.to_owned();
+        if let Some(ref mut stack) = self.output_slot {
+            if is_java_blank(name) {
+                stack.clear_custom_display_name();
+            } else {
+                stack.set_stack_display_name(name);
+            }
+        }
+        self.update_repair_output(creative, items, enchants);
+    }
+
+    /// `Container.getInventory()`: all 39 slots in `S30` order.
+    #[must_use]
+    pub fn window_items(&self, inv: &PlayerInventory) -> Vec<Option<ItemStack>> {
+        (0..REPAIR_WINDOW_SLOTS)
+            .map(|slot| match repair_window_slot(slot)? {
+                PlayerSlot::Chest(0) => self.input_slots[0].clone(),
+                PlayerSlot::Chest(1) => self.input_slots[1].clone(),
+                PlayerSlot::Chest(2) => self.output_slot.clone(),
+                PlayerSlot::Chest(_) => None,
+                PlayerSlot::Inventory(i) => inv.get(i).cloned(),
+                PlayerSlot::CraftResult | PlayerSlot::CraftMatrix(_) => None,
+            })
+            .collect()
+    }
+
+    /// `ContainerRepair.onCraftGuiOpened`: initial `(property_id, value)`
+    /// (`0` -> `maximumCost`).
+    #[must_use]
+    pub fn initial_properties(&self) -> [(i16, i16); 1] {
+        [(0, self.maximum_cost as i16)]
+    }
+
+    /// `Container.detectAndSendChanges`: changed slots (`S2F`).
+    pub fn detect_changes(&mut self, inv: &PlayerInventory) -> Vec<(i16, Option<ItemStack>)> {
+        let mut changed = Vec::new();
+        for slot in 0..REPAIR_WINDOW_SLOTS {
+            let current = match repair_window_slot(slot) {
+                Some(PlayerSlot::Chest(0)) => self.input_slots[0].clone(),
+                Some(PlayerSlot::Chest(1)) => self.input_slots[1].clone(),
+                Some(PlayerSlot::Chest(2)) => self.output_slot.clone(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+            if self.sent[slot] != current {
+                self.sent[slot] = current.clone();
+                changed.push((slot as i16, current));
+            }
+        }
+        changed
+    }
+
+    /// Updates `sent` after sending a full `S30` window snapshot.
+    pub fn sync_sent(&mut self, inv: &PlayerInventory) {
+        for slot in 0..REPAIR_WINDOW_SLOTS {
+            self.sent[slot] = match repair_window_slot(slot) {
+                Some(PlayerSlot::Chest(0)) => self.input_slots[0].clone(),
+                Some(PlayerSlot::Chest(1)) => self.input_slots[1].clone(),
+                Some(PlayerSlot::Chest(2)) => self.output_slot.clone(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+        }
+    }
+
+    /// `Container.slotClick` on `ContainerRepair`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+        enchants: &crate::enchant::EnchantmentRegistry,
+    ) -> SlotClickResult {
+        let mut c = RepairContainer {
+            window: self,
+            items,
+            enchants,
+            creative,
+        };
+        c.slot_click(inv, slot_id, clicked_button, mode, creative, items, recipes, ctx)
+    }
+
+    /// `ContainerRepair.onContainerClosed`: drops the cursor stack and
+    /// any items left in the 2 input slots.
+    pub fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        let mut dropped = Vec::new();
+        if let Some(cursor) = inv.cursor.take() {
+            dropped.push(cursor);
+        }
+        for slot in &mut self.input_slots {
+            if let Some(stack) = slot.take() {
+                dropped.push(stack);
+            }
+        }
+        self.output_slot = None;
+        self.maximum_cost = 0;
+        dropped
+    }
+}
+
+struct RepairContainer<'a> {
+    window: &'a mut RepairWindow,
+    items: &'a ItemRegistry,
+    enchants: &'a crate::enchant::EnchantmentRegistry,
+    creative: bool,
+}
+
+impl CraftingWindowOps for RepairContainer<'_> {
+    fn slot_count(&self) -> usize {
+        REPAIR_WINDOW_SLOTS
+    }
+    fn map_slot(&self, slot: usize) -> Option<PlayerSlot> {
+        repair_window_slot(slot)
+    }
+    fn is_item_valid(&self, slot: usize, _stack: &ItemStack, _items: &ItemRegistry) -> bool {
+        slot != 2
+    }
+    fn slot_stack_limit(&self, _slot: usize) -> i32 {
+        STACK_LIMIT
+    }
+    fn is_inventory_slot(&self, slot: usize) -> bool {
+        (3..REPAIR_WINDOW_SLOTS).contains(&slot)
+    }
+    fn can_take_stack(&self, slot: usize, creative: bool) -> bool {
+        if slot == 2 {
+            (creative || self.window.experience_level >= self.window.maximum_cost)
+                && self.window.maximum_cost > 0
+                && self.window.output_slot.is_some()
+        } else {
+            true
+        }
+    }
+    fn has_craft_result(&self) -> bool {
+        false
+    }
+    fn chest_get(&self, index: usize) -> Option<&ItemStack> {
+        match index {
+            0 => self.window.input_slots[0].as_ref(),
+            1 => self.window.input_slots[1].as_ref(),
+            2 => self.window.output_slot.as_ref(),
+            _ => None,
+        }
+    }
+    fn chest_set(&mut self, index: usize, stack: Option<ItemStack>) {
+        match index {
+            0 | 1 => {
+                self.window.input_slots[index] = stack;
+                self.window
+                    .update_repair_output(self.creative, self.items, self.enchants);
+            }
+            2 => {
+                self.window.output_slot = stack;
+            }
+            _ => {}
+        }
+    }
+    fn chest_decr(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        let slot = match index {
+            0 => &mut self.window.input_slots[0],
+            1 => &mut self.window.input_slots[1],
+            2 => &mut self.window.output_slot,
+            _ => return None,
+        };
+        let s = slot.as_mut()?;
+        let taken = if s.size <= count {
+            slot.take()
+        } else {
+            Some(s.split(count))
+        };
+        if index < 2 {
+            self.window
+                .update_repair_output(self.creative, self.items, self.enchants);
+        }
+        taken
+    }
+    fn craft_matrix(&self) -> Option<&CraftingGrid> {
+        None
+    }
+    fn craft_matrix_mut(&mut self) -> Option<&mut CraftingGrid> {
+        None
+    }
+    fn craft_result(&self) -> Option<&ItemStack> {
+        None
+    }
+    fn craft_result_mut(&mut self) -> Option<&mut Option<ItemStack>> {
+        None
+    }
+    fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
+        &mut self.window.sent
+    }
+    fn drag_mut(&mut self) -> &mut DragState {
+        &mut self.window.drag
+    }
+    fn on_pickup_from_slot(
+        &mut self,
+        _inv: &mut PlayerInventory,
+        slot: usize,
+        creative: bool,
+        _items: &ItemRegistry,
+        _recipes: &CraftingManager,
+        _ctx: &CraftingContext<'_>,
+        _dropped: &mut Vec<(ItemStack, bool)>,
+    ) {
+        if slot != 2 {
+            return;
+        }
+        if !creative {
+            self.window.level_delta -= self.window.maximum_cost;
+            self.window.experience_level -= self.window.maximum_cost;
+        }
+        self.window.input_slots[0] = None;
+        self.window
+            .update_repair_output(self.creative, self.items, self.enchants);
+        if self.window.material_cost > 0 {
+            if let Some(ref mut s1) = self.window.input_slots[1]
+                && s1.size > self.window.material_cost
+            {
+                s1.size -= self.window.material_cost;
+            } else {
+                self.window.input_slots[1] = None;
+            }
+        } else {
+            self.window.input_slots[1] = None;
+        }
+        self.window
+            .update_repair_output(self.creative, self.items, self.enchants);
+        self.window.maximum_cost = 0;
+        self.window.pending_uses += 1;
+    }
+    fn transfer_stack_in_slot(
+        &mut self,
+        inv: &mut PlayerInventory,
+        index: usize,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+        dropped: &mut Vec<(ItemStack, bool)>,
+    ) -> Option<ItemStack> {
+        let mut var5 = self.stack(inv, index)?.clone();
+        let var3 = var5.clone();
+        if index == 2 {
+            if !self.merge_item_stack(inv, &mut var5, 3, REPAIR_WINDOW_SLOTS, true, items, recipes, ctx) {
+                return None;
+            }
+        } else if index != 0 && index != 1 {
+            if (3..REPAIR_WINDOW_SLOTS).contains(&index)
+                && !self.merge_item_stack(inv, &mut var5, 0, 2, false, items, recipes, ctx)
+            {
+                return None;
+            }
+        } else if !self.merge_item_stack(
+            inv,
+            &mut var5,
+            3,
+            REPAIR_WINDOW_SLOTS,
+            false,
+            items,
+            recipes,
+            ctx,
+        ) {
+            return None;
+        }
+        if var5.size == 0 {
+            self.put(inv, index, None, items, recipes, ctx);
+        } else {
+            self.put(inv, index, Some(var5.clone()), items, recipes, ctx);
+        }
+        if var5.size == var3.size {
+            return None;
+        }
+        self.on_pickup_from_slot(inv, index, creative, items, recipes, ctx, dropped);
+        Some(var3)
     }
 }
 

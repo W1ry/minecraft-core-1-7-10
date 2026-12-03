@@ -220,6 +220,10 @@ pub struct World {
     open_furnace: Option<(i32, i32, i32)>,
     /// Enchantment table GUI requested by `BlockEnchantmentTable.onBlockActivated`.
     open_enchantment_table: Option<(i32, i32, i32, Option<String>)>,
+    /// Anvil GUI requested by `BlockAnvil.onBlockActivated`.
+    open_anvil: Option<(i32, i32, i32)>,
+    /// Living entities hit by falling blocks (`EntityFallingBlock.fall`).
+    falling_hits: Vec<mc_world::entity::falling::FallingHit>,
     /// Ender chest GUI requested by `BlockEnderChest.onBlockActivated`:
     /// the tile entity's position and identity.
     open_ender_chest: Option<((i32, i32, i32), u64)>,
@@ -276,8 +280,10 @@ struct Recorded {
     open_chest: Option<mc_world::tile::ChestCoords>,
     open_furnace: Option<(i32, i32, i32)>,
     open_enchantment_table: Option<(i32, i32, i32, Option<String>)>,
+    open_anvil: Option<(i32, i32, i32)>,
     open_ender_chest: Option<((i32, i32, i32), u64)>,
     open_dispenser: Option<(i32, i32, i32)>,
+    falling_hits: Vec<mc_world::entity::falling::FallingHit>,
 }
 
 impl Recorded {
@@ -296,8 +302,10 @@ impl Recorded {
             open_chest: view.open_chest.take(),
             open_furnace: view.open_furnace.take(),
             open_enchantment_table: view.open_enchantment_table.take(),
+            open_anvil: view.open_anvil.take(),
             open_ender_chest: view.open_ender_chest.take(),
             open_dispenser: view.open_dispenser.take(),
+            falling_hits: std::mem::take(&mut view.falling_hits),
         }
     }
 }
@@ -356,8 +364,10 @@ impl World {
             open_chest: None,
             open_furnace: None,
             open_enchantment_table: None,
+            open_anvil: None,
             open_ender_chest: None,
             open_dispenser: None,
+            falling_hits: Vec::new(),
             spawn: (0, 4, 0),
         }
     }
@@ -391,6 +401,16 @@ impl World {
     /// `BlockEnchantmentTable.onBlockActivated`.
     pub fn take_open_enchantment_table(&mut self) -> Option<(i32, i32, i32, Option<String>)> {
         self.open_enchantment_table.take()
+    }
+
+    /// Consumes an anvil open request recorded by `BlockAnvil.onBlockActivated`.
+    pub fn take_open_anvil(&mut self) -> Option<(i32, i32, i32)> {
+        self.open_anvil.take()
+    }
+
+    /// Drains living entity hits recorded by `EntityFallingBlock.fall`.
+    pub fn take_falling_hits(&mut self) -> Vec<mc_world::entity::falling::FallingHit> {
+        std::mem::take(&mut self.falling_hits)
     }
 
     /// Read-only `ChunkMap` view of loaded columns.
@@ -963,9 +983,14 @@ impl World {
             open_chest,
             open_furnace,
             open_enchantment_table,
+            open_anvil,
             open_ender_chest,
             open_dispenser,
+            falling_hits,
         } = recorded;
+        if !falling_hits.is_empty() {
+            self.falling_hits.extend(falling_hits);
+        }
         if open_ender_chest.is_some() {
             self.open_ender_chest = open_ender_chest;
         }
@@ -981,6 +1006,9 @@ impl World {
         if open_enchantment_table.is_some() {
             self.open_enchantment_table = open_enchantment_table;
         }
+        if open_anvil.is_some() {
+            self.open_anvil = open_anvil;
+        }
         if open_dispenser.is_some() {
             self.open_dispenser = open_dispenser;
         }
@@ -990,7 +1018,9 @@ impl World {
         self.tile_list.extend(tiles_added);
         for f in falling {
             let base = self.new_entity_base();
-            let e = EntityFallingBlock::new(base, f.pos.0, f.pos.1, f.pos.2, f.block, f.metadata);
+            let mut e =
+                EntityFallingBlock::new(base, f.pos.0, f.pos.1, f.pos.2, f.block, f.metadata);
+            e.hurt_entities = f.hurt_entities;
             let view = Lighting::new(
                 &mut self.columns,
                 &self.blocks,

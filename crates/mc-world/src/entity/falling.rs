@@ -5,7 +5,7 @@
 //! what they land on) and falling blocks that carry tile-entity data are
 //! not ported; a save that holds them keeps them as raw NBT.
 
-use mc_core::math::floor_double;
+use mc_core::math::{ceiling_float_int, floor_double, floor_float};
 use mc_core::nbt::{NbtCompound, Tag, tag_id};
 
 use super::Entity;
@@ -13,6 +13,18 @@ use crate::block::behavior::{can_fall_below, item_from_block};
 use crate::edit::BlockDrop;
 use crate::item::{ItemRegistry, ItemStack};
 use crate::light::{ChunkMap, Lighting};
+use crate::living::DamageSource as LivingDamageSource;
+
+/// Living entity hit by a falling block (`EntityFallingBlock.fall`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FallingHit {
+    /// Target entity id.
+    pub entity_id: i32,
+    /// `DamageSource.anvil` or `DamageSource.fallingBlock`.
+    pub source: LivingDamageSource,
+    /// Raw damage amount (`min(floor(ceil(d - 1) * fallHurtAmount), fallHurtMax)`).
+    pub amount: f32,
+}
 
 /// Entity id string (`EntityList`) and save id.
 pub const SAVE_ID: &str = "FallingSand";
@@ -30,7 +42,9 @@ pub struct EntityFallingBlock {
     pub fall_time: i32,
     /// `shouldDropItem`.
     pub drop_item: bool,
-    /// `hurtEntities` (only anvils; not ported).
+    /// `field_145808_f` (anvil shattered on impact: vanishes instead of placing or dropping).
+    pub broken: bool,
+    /// `hurtEntities` (`BlockAnvil.onStartFalling`).
     pub hurt_entities: bool,
     /// `fallHurtAmount`.
     pub fall_hurt_amount: f32,
@@ -48,6 +62,7 @@ impl EntityFallingBlock {
             metadata,
             fall_time: 0,
             drop_item: true,
+            broken: false,
             hurt_entities: false,
             fall_hurt_amount: 2.0,
             fall_hurt_max: 40,
@@ -100,6 +115,51 @@ impl EntityFallingBlock {
         w.move_entity(&mut self.base, d.0, d.1, d.2, false, &mut damage);
     }
 
+    /// `EntityFallingBlock.fall(distance)`: hurts entities in the box and
+    /// damages a falling anvil (`rand.nextFloat() < 0.05 + damage * 0.05`).
+    fn fall<M: ChunkMap + ?Sized>(&mut self, w: &mut Lighting<'_, M>, distance: f32) {
+        if !self.hurt_entities {
+            return;
+        }
+        let var2 = ceiling_float_int(distance - 1.0);
+        if var2 <= 0 {
+            return;
+        }
+        let is_anvil = w
+            .blocks
+            .def(self.block)
+            .is_some_and(|d| d.info.class == "BlockAnvil");
+        let source = if is_anvil {
+            LivingDamageSource::Anvil
+        } else {
+            LivingDamageSource::FallingBlock
+        };
+        let amount =
+            floor_float(var2 as f32 * self.fall_hurt_amount).min(self.fall_hurt_max) as f32;
+        for b in &w.entity_boxes {
+            if b.id != self.base.id && b.living && b.bb.intersects_with(&self.base.bb) {
+                w.falling_hits.push(FallingHit {
+                    entity_id: b.id,
+                    source,
+                    amount,
+                });
+            }
+        }
+        if is_anvil
+            && f64::from(self.base.rand.next_float())
+                < 0.050_000_000_745_058_06 + f64::from(var2) * 0.05
+        {
+            let mut dmg = self.metadata >> 2;
+            let rot = self.metadata & 3;
+            dmg += 1;
+            if dmg > 2 {
+                self.broken = true;
+            } else {
+                self.metadata = rot | (dmg << 2);
+            }
+        }
+    }
+
     pub fn update<M: ChunkMap + ?Sized>(&mut self, w: &mut Lighting<'_, M>, _items: &ItemRegistry) {
         if w.blocks.fast(self.block).is_air {
             self.base.set_dead();
@@ -116,7 +176,11 @@ impl EntityFallingBlock {
                 e.velocity_changed = true;
             }
         };
-        w.move_entity(e, mx, my, mz, false, &mut damage);
+        let fell = w.move_entity(e, mx, my, mz, false, &mut damage);
+        if fell > 0.0 {
+            self.fall(w, fell);
+        }
+        let e = &mut self.base;
         for m in &mut e.motion {
             *m *= 0.980_000_019_073_486_3;
         }
@@ -139,15 +203,17 @@ impl EntityFallingBlock {
             e.motion[1] *= -0.5;
             let piston = w.blocks.id_from_name("piston_extension");
             if Some(w.block_id(x, y, z)) != piston {
-                let placeable = w.can_place_on_side(self.block, x, y, z, 1, &[])
+                let placeable = !self.broken
+                    && w.can_place_on_side(self.block, x, y, z, 1, &[])
                     && !can_fall_below(&*w, x, y - 1, z);
                 if placeable && w.check_set_block(x, y, z, self.block).is_err() {
                     return;
                 }
                 self.base.set_dead();
                 let placed = placeable && w.set_block(x, y, z, self.block, self.metadata);
-                // playSoundWhenFallen does nothing for sand and gravel.
-                if !placed && self.drop_item {
+                if placed && let Some(b) = w.blocks.behavior(self.block) {
+                    b.on_end_falling(w, x, y, z, self.metadata);
+                } else if !placed && self.drop_item && !self.broken {
                     self.drop_as_item(w);
                 }
             }
@@ -223,10 +289,9 @@ impl EntityFallingBlock {
         e
     }
 
-    /// Whether this entity's behaviour is fully ported (no hurting, no
-    /// tile-entity data).
+    /// Whether this entity's behaviour is fully ported (no tile-entity data).
     #[must_use]
     pub fn is_ported(&self) -> bool {
-        !self.hurt_entities && self.tile_entity_data.is_none()
+        self.tile_entity_data.is_none()
     }
 }

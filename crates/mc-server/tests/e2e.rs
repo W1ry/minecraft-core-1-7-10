@@ -5207,7 +5207,13 @@ async fn enchanting_table_enchants_pickaxe() {
     let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
 
     let gx = feet.0.floor() as i32 + 2;
-    let gz = feet.2.floor() as i32;
+    let gz = if (alex_feet.0.floor() as i32, alex_feet.2.floor() as i32)
+        == (gx, feet.2.floor() as i32)
+    {
+        feet.2.floor() as i32 + 1
+    } else {
+        feet.2.floor() as i32
+    };
     let table_item = ItemStackWire {
         item_id: 116,
         count: 1,
@@ -5324,6 +5330,221 @@ async fn enchanting_table_enchants_pickaxe() {
     })
     .await;
     assert_eq!(i32::from(xp), 30 - i32::from(prop2));
+
+    drop(steve);
+    drop(alex);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anvil_repairs_and_renames_pickaxe() {
+    use mc_core::nbt::{NbtCompound, NbtList, Tag};
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-anvil-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let id = mc_core::util::offline_player_uuid("Alex");
+    let mut saved = NbtCompound::new();
+    saved.set_int("playerGameType", 0);
+    saved.set_int("XpLevel", 20);
+    let mut inv_list = NbtList::new();
+    let mut pick = NbtCompound::new();
+    pick.set_byte("Slot", 0);
+    pick.set_short("id", 257);
+    pick.set_byte("Count", 1);
+    pick.set_short("Damage", 200);
+    inv_list.push(Tag::Compound(pick));
+    let mut ingot = NbtCompound::new();
+    ingot.set_byte("Slot", 1);
+    ingot.set_short("id", 265);
+    ingot.set_byte("Count", 2);
+    ingot.set_short("Damage", 0);
+    inv_list.push(Tag::Compound(ingot));
+    saved.insert("Inventory", Tag::List(inv_list));
+    let mut f = std::fs::File::create(players.join(format!("{}.dat", id.hyphenated()))).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
+
+    let gx = feet.0.floor() as i32 + 2;
+    let gz = if (alex_feet.0.floor() as i32, alex_feet.2.floor() as i32)
+        == (gx, feet.2.floor() as i32)
+    {
+        feet.2.floor() as i32 + 1
+    } else {
+        feet.2.floor() as i32
+    };
+    let anvil_item = ItemStackWire {
+        item_id: 145,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(anvil_item.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 3,
+            z: gz,
+            direction: 1,
+            stack: Some(anvil_item),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, (gx, 4, gz)).await.block_id, 145);
+
+    // Alex steps beside the anvil and right-clicks it.
+    walk_to(
+        &mut alex,
+        alex_feet,
+        (f64::from(gx) + 1.5, 4.0, f64::from(gz) + 0.5),
+        true,
+    )
+    .await;
+    alex.play(serverbound::PlayerBlockPlacement {
+        x: gx,
+        y: 4,
+        z: gz,
+        direction: 1,
+        stack: None,
+        facing_x: 0.5,
+        facing_y: 0.5,
+        facing_z: 0.5,
+    })
+    .await;
+
+    let open = next_matching(&mut alex, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(open.inventory_type, 8);
+    assert_eq!(open.window_title, "Repairing");
+    assert_eq!(open.slot_count, 9);
+    assert!(open.use_provided_title);
+
+    // Shift-click the damaged iron pickaxe (hotbar 0 = window slot 30) and iron ingots (slot 31).
+    alex.play(serverbound::ClickWindow {
+        window_id: open.window_id as i8,
+        slot: 30,
+        button: 0,
+        action_number: 1,
+        mode: 1,
+        clicked_item: Some(ItemStackWire {
+            item_id: 257,
+            count: 1,
+            damage: 200,
+            tag: None,
+        }),
+    })
+    .await;
+    alex.play(serverbound::ClickWindow {
+        window_id: open.window_id as i8,
+        slot: 31,
+        button: 0,
+        action_number: 2,
+        mode: 1,
+        clicked_item: Some(ItemStackWire {
+            item_id: 265,
+            count: 2,
+            damage: 0,
+            tag: None,
+        }),
+    })
+    .await;
+
+    let repair_cost = next_matching(&mut alex, |p| match p {
+        PlayClientbound::WindowProperty(w)
+            if w.window_id == open.window_id && w.property == 0 && w.value > 0 =>
+        {
+            Some(w.value)
+        }
+        _ => None,
+    })
+    .await;
+    assert!(repair_cost > 0, "expected positive repair cost");
+
+    // Rename through MC|ItemName.
+    alex.play(serverbound::CustomPayload {
+        channel: "MC|ItemName".to_owned(),
+        data: bytes::Bytes::from_static(b"MinerPick"),
+    })
+    .await;
+
+    let out_stack = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SetSlot(s)
+            if s.window_id == open.window_id as i8
+                && s.slot == 2
+                && s.stack
+                    .as_ref()
+                    .and_then(|st| st.tag.as_ref())
+                    .and_then(|t| t.get_compound("display").ok())
+                    .map(|d| d.get_string("Name") == "MinerPick")
+                    == Some(true) =>
+        {
+            s.stack.clone()
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(out_stack.item_id, 257);
+    assert!(out_stack.damage < 200);
+
+    let renamed_cost = next_matching(&mut alex, |p| match p {
+        PlayClientbound::WindowProperty(w)
+            if w.window_id == open.window_id && w.property == 0 && w.value > repair_cost =>
+        {
+            Some(w.value)
+        }
+        _ => None,
+    })
+    .await;
+    assert!(renamed_cost > repair_cost);
+
+    // Shift-click the output slot (slot 2) to take the repaired, renamed pickaxe.
+    alex.play(serverbound::ClickWindow {
+        window_id: open.window_id as i8,
+        slot: 2,
+        button: 0,
+        action_number: 3,
+        mode: 1,
+        clicked_item: Some(out_stack),
+    })
+    .await;
+
+    alex.play(serverbound::Player { on_ground: true }).await;
+    let xp = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SetExperience(e)
+            if i32::from(e.level) == 20 - i32::from(renamed_cost) =>
+        {
+            Some(e.level)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(i32::from(xp), 20 - i32::from(renamed_cost));
 
     drop(steve);
     drop(alex);

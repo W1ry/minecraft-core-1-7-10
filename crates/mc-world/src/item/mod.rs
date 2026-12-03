@@ -22,6 +22,8 @@ pub struct VanillaItem {
     pub name: &'static str,
     /// `getUnlocalizedName()`.
     pub unlocalized: &'static str,
+    /// `getItemStackDisplayName(new ItemStack(item))` (`en_US`).
+    pub display_name: &'static str,
     /// Java class (`ItemSword`): which behaviour implementation applies.
     pub class: &'static str,
     /// `getItemStackLimit()`.
@@ -187,6 +189,49 @@ impl ItemRegistry {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.registry.is_empty()
+    }
+
+    /// `Item.getIsRepairable(toRepair, repair)`: whether `material` can repair
+    /// `target` in an anvil.
+    #[must_use]
+    pub fn is_repairable(&self, target: u16, material: u16) -> bool {
+        let Some(item) = self.get(i32::from(target)) else {
+            return false;
+        };
+        let expected = match item.class {
+            "ItemSword" | "ItemPickaxe" | "ItemAxe" | "ItemSpade" => {
+                if item.name.starts_with("minecraft:wooden_") {
+                    Some(5) // minecraft:planks
+                } else if item.name.starts_with("minecraft:stone_") {
+                    Some(4) // minecraft:cobblestone
+                } else if item.name.starts_with("minecraft:iron_") {
+                    Some(265) // minecraft:iron_ingot
+                } else if item.name.starts_with("minecraft:golden_") {
+                    Some(266) // minecraft:gold_ingot
+                } else if item.name.starts_with("minecraft:diamond_") {
+                    Some(264) // minecraft:diamond
+                } else {
+                    None
+                }
+            }
+            "ItemArmor" => {
+                if item.name.starts_with("minecraft:leather_") {
+                    Some(334) // minecraft:leather
+                } else if item.name.starts_with("minecraft:chainmail_")
+                    || item.name.starts_with("minecraft:iron_")
+                {
+                    Some(265) // minecraft:iron_ingot
+                } else if item.name.starts_with("minecraft:golden_") {
+                    Some(266) // minecraft:gold_ingot
+                } else if item.name.starts_with("minecraft:diamond_") {
+                    Some(264) // minecraft:diamond
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        expected == Some(material)
     }
 }
 

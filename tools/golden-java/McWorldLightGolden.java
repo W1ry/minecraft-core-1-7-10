@@ -250,10 +250,21 @@ public class McWorldLightGolden {
         public boolean spawnEntityInWorld(Entity e) {
             if (e instanceof net.minecraft.entity.item.EntityFallingBlock) {
                 net.minecraft.entity.item.EntityFallingBlock f = (net.minecraft.entity.item.EntityFallingBlock) e;
+                boolean hurt = false;
+                try {
+                    Field hf = net.minecraft.entity.item.EntityFallingBlock.class.getDeclaredField("hurtEntities");
+                    hf.setAccessible(true);
+                    hurt = hf.getBoolean(f);
+                    Field rf = Entity.class.getDeclaredField("rand");
+                    rf.setAccessible(true);
+                    ((Random) rf.get(f)).setSeed(0L);
+                } catch (Exception ex) {
+                    throw new RuntimeException(ex);
+                }
                 long x = Double.doubleToRawLongBits(e.posX), y = Double.doubleToRawLongBits(e.posY),
                     z = Double.doubleToRawLongBits(e.posZ);
                 op("falling", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z,
-                    Block.getIdFromBlock(f.getBlock()), f.metadata);
+                    Block.getIdFromBlock(f.getBlock()), f.metadata, hurt ? 1 : 0);
                 return super.spawnEntityInWorld(e);
             }
             if (e instanceof net.minecraft.entity.item.EntityXPOrb) {
@@ -777,6 +788,19 @@ public class McWorldLightGolden {
         op(name, result, bits(miner.getHealth()), bits(miner.getAbsorptionAmount()), miner.hurtResistantTime,
             f.getFoodLevel(), bits(f.getSaturationLevel()), bits(foodField("foodExhaustionLevel").getFloat(f)),
             foodField("foodTimer").getInt(f), armor[0], armor[1], armor[2], armor[3]);
+    }
+
+    /** Adds or removes `miner` from chunk `(cx, cz)` for entity AABB queries. */
+    static void minerInChunk(int cx, int cz, boolean add) {
+        op("miner_in_chunk", cx, cz, add ? 1 : 0);
+        if (add) chunk(cx, cz).addEntity(miner);
+        else chunk(cx, cz).removeEntity(miner);
+    }
+
+    /** Captures `miner`'s health and armor state. */
+    static void minerHealth() throws Exception {
+        op("miner_health");
+        healthState("hurt_state", 0);
     }
 
     /** EntityPlayer.attackEntityFrom(source, amount). */
@@ -3988,6 +4012,55 @@ public class McWorldLightGolden {
         harvest(4, 50, 2);
         harvest(12, 50, 2);
         ticks(2);
+        snapshot();
+
+        // Anvils: placement facings + damage bits, damageDropped, falling onto
+        // ground (aux 1022) and onto a torch (drops with damage), and falling
+        // onto `miner` (damage, helmet wear, anvil damage/break, death message).
+        fill(1, 50, 1, 14, 72, 14, 0, 0);
+        fill(1, 49, 1, 14, 49, 14, 1, 0);
+        use(145, 0, 2, 49, 2, 1, 8, 16, 8, 0.0f);
+        use(145, 1, 4, 49, 2, 1, 8, 16, 8, 90.0f);
+        use(145, 2, 6, 49, 2, 1, 8, 16, 8, 180.0f);
+        use(145, 0, 8, 49, 2, 1, 8, 16, 8, 270.0f);
+        use(145, 1, 10, 49, 2, 1, 8, 16, 8, 44.0f);
+        use(145, 2, 12, 49, 2, 1, 8, 16, 8, -135.0f);
+        dropBlock(2, 50, 2, 0);
+        dropBlock(4, 50, 2, 0);
+        dropBlock(6, 50, 2, 0);
+        snapshot();
+        // Falling onto ground -> aux 1022; falling onto torch -> drops item.
+        setBlock(3, 55, 6, 145, 1 | (1 << 2));
+        setBlock(5, 50, 6, 50, 5);
+        setBlock(5, 55, 6, 145, 2 | (2 << 2));
+        ticks(30);
+        snapshot();
+        // Falling onto `miner`: 6 blocks up (no anvil damage) and 16 blocks up
+        // (intact -> slightly damaged, then very damaged -> shattered & lethal).
+        fill(1, 50, 1, 14, 72, 14, 0, 0);
+        minerAt(7 * 16 + 8, 50 * 16, 7 * 16 + 8, true);
+        minerInChunk(0, 0, true);
+        armor(3, 310, 10, -1, 0);
+        health(20.0f, 0.0f, 20, 5.0f, 0.0f, 0, 77);
+        setBlock(7, 56, 7, 145, 0);
+        ticks(25);
+        minerHealth();
+        snapshot();
+        // 16 blocks up onto miner: damages anvil (0 -> 1) and hurts miner.
+        setBlock(7, 50, 7, 0, 0);
+        health(20.0f, 0.0f, 20, 5.0f, 0.0f, 0, 78);
+        setBlock(7, 66, 7, 145, 0);
+        ticks(35);
+        minerHealth();
+        snapshot();
+        // Very damaged anvil (dmg 2) from 16 blocks up: shatters (vanishes) and kills miner.
+        setBlock(7, 50, 7, 0, 0);
+        armor(3, 0, 0, -1, 0);
+        health(10.0f, 0.0f, 20, 5.0f, 0.0f, 0, 79);
+        setBlock(7, 66, 7, 145, 2 << 2);
+        ticks(35);
+        minerHealth();
+        minerInChunk(0, 0, false);
         snapshot();
         net.minecraft.tileentity.TileEntityEnderChest nbtEnder = new net.minecraft.tileentity.TileEntityEnderChest();
         nbtEnder.xCoord = -7; nbtEnder.yCoord = 70; nbtEnder.zCoord = 9;

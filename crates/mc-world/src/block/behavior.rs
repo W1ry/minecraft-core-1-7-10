@@ -374,6 +374,10 @@ pub trait BlockWorld {
     fn open_enchantment_table(&mut self, x: i32, y: i32, z: i32, custom_name: Option<String>) {
         let _ = (x, y, z, custom_name);
     }
+    /// `EntityPlayer.displayGUIAnvil(x, y, z)`.
+    fn open_anvil(&mut self, x: i32, y: i32, z: i32) {
+        let _ = (x, y, z);
+    }
     /// `InventoryEnderChest.setChestTileEntity(tile)` then
     /// `EntityPlayer.displayGUIChest(InventoryEnderChest)`: the tile at a
     /// position with identity `serial`.
@@ -437,8 +441,16 @@ pub trait BlockWorld {
     /// acting player, who is not sent it; otherwise `null`).
     fn play_aux_sfx(&mut self, by_player: bool, effect_id: i32, x: i32, y: i32, z: i32, data: i32);
     /// `spawnEntityInWorld(new EntityFallingBlock(world, x, y, z, block,
-    /// metadata))`.
-    fn spawn_falling_block(&mut self, x: f64, y: f64, z: f64, block: u16, metadata: i32);
+    /// metadata))` (with `hurt_entities` from `BlockFalling.onStartFalling`).
+    fn spawn_falling_block(
+        &mut self,
+        x: f64,
+        y: f64,
+        z: f64,
+        block: u16,
+        metadata: i32,
+        hurt_entities: bool,
+    );
 
     /// `Block.dropXpOnBlockBreak(x, y, z, amount)`: experience orbs in the
     /// middle of the block (whatever `doTileDrops` says).
@@ -1048,6 +1060,11 @@ pub trait BlockBehavior: Send + Sync + Debug {
     /// `breakBlock(old block, old metadata)`, after the block was replaced.
     fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, metadata: u8) {
         let _ = (w, x, y, z, metadata);
+    }
+
+    /// `BlockFalling.playSoundWhenFallen(world, x, y, z, meta)`.
+    fn on_end_falling(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, meta: i32) {
+        let _ = (w, x, y, z, meta);
     }
 
     /// The block's own `Random` (a field of the Java block instance, such as
@@ -1904,8 +1921,8 @@ pub fn can_fall_below(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
         .is_none_or(|d| matches!(d.material.name, "air" | "water" | "lava"))
 }
 
-/// `BlockFalling` (`BlockSand`, `BlockGravel`): falls as an entity when
-/// nothing holds it.
+/// `BlockFalling` (`BlockSand`, `BlockGravel`, `BlockAnvil`): falls as an entity
+/// when nothing holds it.
 #[derive(Debug)]
 struct Falling {
     id: u16,
@@ -1913,6 +1930,8 @@ struct Falling {
     sand: bool,
     /// `BlockGravel.getItemDropped`: sometimes flint.
     gravel: bool,
+    /// `BlockAnvil`: facing, GUI, damage bits, `hurtEntities`, aux 1022.
+    anvil: bool,
 }
 
 impl Falling {
@@ -1930,14 +1949,41 @@ impl BlockBehavior for Falling {
     fn ports(&self, hook: &str) -> bool {
         match hook {
             "updateTick" | "onNeighborBlockChange" | "onBlockAdded" | "tickRate" => true,
-            "damageDropped" => self.sand,
+            "damageDropped" => self.sand || self.anvil,
             "getItemDropped" => self.gravel,
+            "onBlockPlacedBy" | "onBlockActivated" | "setBlockBoundsBasedOnState" => self.anvil,
             _ => false,
         }
     }
 
     fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
         2
+    }
+
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        if !self.anvil {
+            return;
+        }
+        let dir =
+            (mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 3) as usize;
+        let dmg = i32::from(w.metadata(x, y, z)) >> 2;
+        let facing = [2, 3, 0, 1][(dir + 1) % 4];
+        w.set_metadata_with_notify(x, y, z, facing | (dmg << 2), 2);
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        if self.anvil {
+            w.open_anvil(x, y, z);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn on_end_falling(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _meta: i32) {
+        if self.anvil {
+            w.play_aux_sfx(false, 1022, x, y, z, 0);
+        }
     }
 
     fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
@@ -1984,6 +2030,7 @@ impl BlockBehavior for Falling {
                 f64::from(z as f32 + 0.5),
                 self.id,
                 meta,
+                self.anvil,
             );
         } else {
             set_block_to_air(w, x, y, z);
@@ -2011,7 +2058,13 @@ impl BlockBehavior for Falling {
     }
 
     fn damage_dropped(&self, metadata: u8) -> i32 {
-        if self.sand { i32::from(metadata) } else { 0 }
+        if self.anvil {
+            i32::from(metadata >> 2)
+        } else if self.sand {
+            i32::from(metadata)
+        } else {
+            0
+        }
     }
 }
 
@@ -2154,6 +2207,7 @@ impl BlockBehavior for DragonEgg {
                 f64::from(z as f32 + 0.5),
                 self.id,
                 0,
+                false,
             );
         } else {
             set_block_to_air(w, x, y, z);
@@ -10353,10 +10407,11 @@ pub(crate) fn vanilla_behavior(
         "BlockCactus" => Arc::new(Stalk { id, cactus: true }),
         "BlockReed" => Arc::new(Stalk { id, cactus: false }),
         "BlockDragonEgg" => Arc::new(DragonEgg { id }),
-        "BlockSand" | "BlockGravel" => Arc::new(Falling {
+        "BlockSand" | "BlockGravel" | "BlockAnvil" => Arc::new(Falling {
             id,
             sand: class == "BlockSand",
             gravel: class == "BlockGravel",
+            anvil: class == "BlockAnvil",
         }),
         "BlockDoor" => {
             let iron = blocks.def(id)?.material.name == "iron";

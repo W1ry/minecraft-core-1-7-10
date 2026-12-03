@@ -9,7 +9,7 @@ use mc_world::block::lookup::RegistryLookup;
 use mc_world::enchant::{
     EnchantmentRegistry, build_enchantment_list, calc_item_stack_enchantability,
 };
-use mc_world::inventory::EnchantmentWindow;
+use mc_world::inventory::{EnchantmentWindow, RepairWindow};
 use mc_world::tile::EnchantTableTile;
 use mc_world::{
     BlockRegistry, Chunk, ChunkMap, CraftingContext, CraftingManager, ItemRegistry, ItemStack,
@@ -278,4 +278,189 @@ fn container_enchantment_scene_matches_vanilla() {
     let dropped = win.on_container_closed(&mut inv);
     assert_eq!(dropped.len(), 1);
     assert_eq!(Some(dropped[0].clone()), decode_stack(SCENE_DROPPED_BOOK));
+}
+
+#[test]
+fn container_repair_matches_vanilla() {
+    use super::enchant_vectors::*;
+    let items = ItemRegistry::vanilla();
+    let enchs = EnchantmentRegistry::vanilla();
+    let recipes = CraftingManager::vanilla();
+    let ctx = CraftingContext::default();
+    let mut inv = PlayerInventory::default();
+
+    let mut anvil_meta: i32 = 1;
+    let mut anvil_present = true;
+
+    let mut win = RepairWindow::new((8, 64, 8), 145, 30);
+
+    // Helper to apply slot 0/1 directly like Container.putStackInSlot
+    let put = |win: &mut RepairWindow, slot: usize, stack: Option<ItemStack>, creative: bool| {
+        win.input_slots[slot] = stack;
+        win.update_repair_output(creative, &items, &enchs);
+    };
+
+    // Case A: Repair damaged diamond pickaxe (dmg 1000) with 5 diamonds
+    put(&mut win, 0, Some(ItemStack::new(278, 1, 1000)), false);
+    put(&mut win, 1, Some(ItemStack::new(264, 5, 0)), false);
+    assert_eq!(win.maximum_cost, REPAIR_COST_A);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_A));
+
+    // Too few levels -> cannot take
+    win.experience_level = 1;
+    win.slot_click(&mut inv, 2, 0, 0, false, &items, &recipes, &ctx, &enchs);
+    assert_eq!(inv.cursor, decode_stack(REPAIR_CURSOR_TOO_FEW));
+    assert_eq!(win.pending_uses, 0);
+
+    // Enough levels + missSeed -> takes output, levels reduced, 3 diamonds used
+    win.experience_level = 30;
+    win.slot_click(&mut inv, 2, 0, 0, false, &items, &recipes, &ctx, &enchs);
+    assert_eq!(inv.cursor.take(), decode_stack(REPAIR_TOOK_A));
+    assert_eq!(win.input_slots[1], decode_stack(REPAIR_LEFT_IN_1_A));
+    let xp_after_a = 30 + std::mem::take(&mut win.level_delta);
+    assert_eq!(xp_after_a, REPAIR_XP_AFTER_A);
+    let mut player_rand = JavaRandom::new(REPAIR_MISS_SEED);
+    for _ in 0..std::mem::take(&mut win.pending_uses) {
+        let aux = if anvil_present && player_rand.next_float() < 0.12 {
+            let dmg = (anvil_meta >> 2) + 1;
+            if dmg > 2 {
+                anvil_present = false;
+                1020
+            } else {
+                anvil_meta = (anvil_meta & 3) | (dmg << 2);
+                1021
+            }
+        } else {
+            1021
+        };
+        assert_eq!(aux, REPAIR_AUX_AFTER_A);
+    }
+    assert_eq!(anvil_meta, REPAIR_META_AFTER_A);
+
+    // Case B: Combine two damaged iron swords with Sharpness 2 + Sharpness 2 + Unbreaking 1
+    let mut sw1 = ItemStack::new(267, 1, 200);
+    sw1.add_enchantment(16, 2);
+    let mut sw2 = ItemStack::new(267, 1, 180);
+    sw2.add_enchantment(16, 2);
+    sw2.add_enchantment(34, 1);
+    put(&mut win, 0, Some(sw1), false);
+    put(&mut win, 1, Some(sw2), false);
+    assert_eq!(win.maximum_cost, REPAIR_COST_B);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_B));
+
+    // Case C: Enchanted tool + Enchanted Book
+    let mut pick_c = ItemStack::new(278, 1, 0);
+    pick_c.add_enchantment(32, 5);
+    pick_c.add_enchantment(35, 3);
+    let mut book_c = ItemStack::new(403, 1, 0);
+    book_c.add_stored_enchantment(32, 5);
+    book_c.add_stored_enchantment(33, 1);
+    book_c.add_stored_enchantment(34, 2);
+    book_c.add_stored_enchantment(16, 3);
+    put(&mut win, 0, Some(pick_c), false);
+    put(&mut win, 1, Some(book_c), false);
+    assert_eq!(win.maximum_cost, REPAIR_COST_C);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_C));
+
+    win.update_repair_output(true, &items, &enchs);
+    assert_eq!(win.maximum_cost, REPAIR_COST_C_CREATIVE);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_C_CREATIVE));
+
+    // Case D: Book + Book
+    let mut b1 = ItemStack::new(403, 1, 0);
+    b1.add_stored_enchantment(16, 3);
+    let mut b2 = ItemStack::new(403, 1, 0);
+    b2.add_stored_enchantment(16, 3);
+    b2.add_stored_enchantment(20, 1);
+    put(&mut win, 0, Some(b1), false);
+    put(&mut win, 1, Some(b2), false);
+    assert_eq!(win.maximum_cost, REPAIR_COST_D);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_D));
+
+    // Case E: Renaming
+    put(&mut win, 1, None, false);
+    put(&mut win, 0, Some(ItemStack::new(276, 1, 0)), false);
+    win.update_item_name("Diamond Sword", false, &items, &enchs);
+    assert_eq!(win.maximum_cost, REPAIR_COST_E_SAME);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_E_SAME));
+    win.update_item_name("Excalibur", false, &items, &enchs);
+    assert_eq!(win.maximum_cost, REPAIR_COST_E_RENAME);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_E_RENAME));
+    put(&mut win, 0, Some(ItemStack::new(260, 3, 0)), false);
+    win.update_item_name("Snack", false, &items, &enchs);
+    assert_eq!(win.maximum_cost, REPAIR_COST_E_STACK);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_E_STACK));
+    let mut high_penalty = ItemStack::new(276, 1, 0);
+    high_penalty.set_repair_cost(35);
+    put(&mut win, 0, Some(high_penalty), false);
+    win.update_item_name("Capped", false, &items, &enchs);
+    assert_eq!(win.maximum_cost, REPAIR_COST_E_CAP39);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_E_CAP39));
+    let mut named_sword = ItemStack::new(276, 1, 0);
+    named_sword.set_stack_display_name("Old");
+    put(&mut win, 0, Some(named_sword), false);
+    win.update_item_name("", false, &items, &enchs);
+    assert_eq!(win.maximum_cost, REPAIR_COST_E_CLEAR);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_E_CLEAR));
+
+    // Case F: 40-level limit in survival vs creative
+    let mut exp_sword = ItemStack::new(276, 1, 500);
+    exp_sword.set_repair_cost(39);
+    put(&mut win, 0, Some(exp_sword), false);
+    put(&mut win, 1, Some(ItemStack::new(264, 1, 0)), false);
+    assert_eq!(win.maximum_cost, REPAIR_COST_F);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_F));
+    win.update_repair_output(true, &items, &enchs);
+    assert_eq!(win.maximum_cost, REPAIR_COST_F_CREATIVE);
+    assert_eq!(win.output_slot, decode_stack(REPAIR_OUT_F_CREATIVE));
+
+    // Case G: Anvil damage (0 -> 1) and shatter (2 -> air, aux 1020)
+    win.update_item_name("", false, &items, &enchs);
+    put(&mut win, 0, Some(ItemStack::new(278, 1, 100)), false);
+    put(&mut win, 1, Some(ItemStack::new(264, 1, 0)), false);
+    win.experience_level = 30;
+    win.slot_click(&mut inv, 2, 0, 0, false, &items, &recipes, &ctx, &enchs);
+    inv.cursor = None;
+    let _ = std::mem::take(&mut win.level_delta);
+    let mut player_rand = JavaRandom::new(REPAIR_HIT_SEED);
+    for _ in 0..std::mem::take(&mut win.pending_uses) {
+        let aux = if anvil_present && player_rand.next_float() < 0.12 {
+            let dmg = (anvil_meta >> 2) + 1;
+            if dmg > 2 {
+                anvil_present = false;
+                1020
+            } else {
+                anvil_meta = (anvil_meta & 3) | (dmg << 2);
+                1021
+            }
+        } else {
+            1021
+        };
+        assert_eq!(aux, REPAIR_AUX_DAMAGED);
+    }
+    assert_eq!(anvil_meta, REPAIR_META_DAMAGED);
+
+    anvil_meta = 1 | (2 << 2);
+    anvil_present = true;
+    put(&mut win, 0, Some(ItemStack::new(278, 1, 100)), false);
+    put(&mut win, 1, Some(ItemStack::new(264, 1, 0)), false);
+    win.slot_click(&mut inv, 2, 0, 0, false, &items, &recipes, &ctx, &enchs);
+    inv.cursor = None;
+    let mut player_rand = JavaRandom::new(REPAIR_HIT_SEED);
+    for _ in 0..std::mem::take(&mut win.pending_uses) {
+        let aux = if anvil_present && player_rand.next_float() < 0.12 {
+            let dmg = (anvil_meta >> 2) + 1;
+            if dmg > 2 {
+                anvil_present = false;
+                1020
+            } else {
+                anvil_meta = (anvil_meta & 3) | (dmg << 2);
+                1021
+            }
+        } else {
+            1021
+        };
+        assert_eq!(aux, REPAIR_AUX_BROKEN);
+    }
+    assert_eq!(if anvil_present { 145 } else { 0 }, REPAIR_BLOCK_BROKEN);
 }

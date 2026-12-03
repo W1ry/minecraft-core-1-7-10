@@ -33,6 +33,7 @@ import net.minecraft.init.Blocks;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.ContainerEnchantment;
+import net.minecraft.inventory.ContainerRepair;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.*;
@@ -426,6 +427,192 @@ public class McEnchantGolden {
             line("pub const SCENE_OK_RE: bool = " + ok5 + ";");
             line("pub const SCENE_XP_RE: i32 = " + xpRe + ";");
             line("pub const SCENE_PICK_RE: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(pickRe) + ";");
+        }
+
+        // 7. ContainerRepair (anvil) replay
+        {
+            class RepairWorld extends TestWorld {
+                final java.util.List<Integer> aux = new java.util.ArrayList<>();
+                @Override
+                public void playAuxSFX(int id, int x, int y, int z, int data) {
+                    aux.add(id);
+                }
+            }
+            RepairWorld rw = new RepairWorld();
+            rw.setBlock(8, 64, 8, Blocks.anvil, 1, 0); // facing 1, damage 0
+            TestPlayer rp = new TestPlayer(rw, "AnvilTester");
+
+            // Find seeds where player.getRNG().nextFloat() < 0.12F and >= 0.12F
+            long hitSeed = 0;
+            while (new Random(hitSeed).nextFloat() >= 0.12F) hitSeed++;
+            long missSeed = 0;
+            while (new Random(missSeed).nextFloat() < 0.12F) missSeed++;
+
+            // Case A: Repair damaged diamond pickaxe (dmg 1000) with 5 diamonds (uses 3)
+            ContainerRepair cr = new ContainerRepair(rp.inventory, rw, 8, 64, 8, rp);
+            rp.experienceLevel = 30;
+            cr.putStackInSlot(0, new ItemStack(Items.diamond_pickaxe, 1, 1000));
+            cr.putStackInSlot(1, new ItemStack(Items.diamond, 5, 0));
+            int costA = cr.maximumCost;
+            ItemStack outA = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+
+            // Too few levels -> cannot take
+            rp.experienceLevel = 1;
+            cr.slotClick(2, 0, 0, rp);
+            ItemStack cursorTooFew = rp.inventory.getItemStack() == null ? null : rp.inventory.getItemStack().copy();
+
+            // Enough levels + missSeed -> takes output, levels reduced, 3 diamonds used, aux 1021, anvil meta stays 1
+            rp.experienceLevel = 30;
+            rp.getRNG().setSeed(missSeed);
+            cr.slotClick(2, 0, 0, rp);
+            ItemStack tookA = rp.inventory.getItemStack() == null ? null : rp.inventory.getItemStack().copy();
+            rp.inventory.setItemStack(null);
+            ItemStack leftIn1A = cr.getSlot(1).getStack() == null ? null : cr.getSlot(1).getStack().copy();
+            int xpAfterA = rp.experienceLevel;
+            int metaAfterA = rw.getBlockMetadata(8, 64, 8);
+            int auxAfterA = rw.aux.get(rw.aux.size() - 1);
+
+            // Case B: Combine two damaged iron swords with Sharpness 2 + Sharpness 2 (and Unbreaking 1) -> Sharpness 3 + Unbreaking 1 + 12% bonus
+            ItemStack sw1 = new ItemStack(Items.iron_sword, 1, 200);
+            sw1.addEnchantment(Enchantment.sharpness, 2);
+            ItemStack sw2 = new ItemStack(Items.iron_sword, 1, 180);
+            sw2.addEnchantment(Enchantment.sharpness, 2);
+            sw2.addEnchantment(Enchantment.unbreaking, 1);
+            cr.putStackInSlot(0, sw1);
+            cr.putStackInSlot(1, sw2);
+            int costB = cr.maximumCost;
+            ItemStack outB = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+
+            // Case C: Enchanted tool + Enchanted Book (compatible + incompatible + max level cap)
+            ItemStack pickC = new ItemStack(Items.diamond_pickaxe, 1, 0);
+            pickC.addEnchantment(Enchantment.efficiency, 5);
+            pickC.addEnchantment(Enchantment.fortune, 3);
+            ItemStack bookC = new ItemStack(Items.enchanted_book, 1, 0);
+            Items.enchanted_book.addEnchantment(bookC, new EnchantmentData(Enchantment.efficiency, 5)); // capped at 5
+            Items.enchanted_book.addEnchantment(bookC, new EnchantmentData(Enchantment.silkTouch, 1));  // incompatible with fortune!
+            Items.enchanted_book.addEnchantment(bookC, new EnchantmentData(Enchantment.unbreaking, 2)); // compatible
+            Items.enchanted_book.addEnchantment(bookC, new EnchantmentData(Enchantment.sharpness, 3));  // cannot apply to pickaxe in survival
+            cr.putStackInSlot(0, pickC);
+            cr.putStackInSlot(1, bookC);
+            int costC = cr.maximumCost;
+            ItemStack outC = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+
+            // Creative mode allows sharpness on pickaxe
+            rp.capabilities.isCreativeMode = true;
+            cr.updateRepairOutput();
+            int costCCreative = cr.maximumCost;
+            ItemStack outCCreative = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+            rp.capabilities.isCreativeMode = false;
+
+            // Case D: Book + Book
+            ItemStack b1 = new ItemStack(Items.enchanted_book, 1, 0);
+            Items.enchanted_book.addEnchantment(b1, new EnchantmentData(Enchantment.sharpness, 3));
+            ItemStack b2 = new ItemStack(Items.enchanted_book, 1, 0);
+            Items.enchanted_book.addEnchantment(b2, new EnchantmentData(Enchantment.sharpness, 3));
+            Items.enchanted_book.addEnchantment(b2, new EnchantmentData(Enchantment.fireAspect, 1));
+            cr.putStackInSlot(0, b1);
+            cr.putStackInSlot(1, b2);
+            int costD = cr.maximumCost;
+            ItemStack outD = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+
+            // Case E: Renaming (damageable vs stackable, same as default name, clearing, and rename-only cap 39)
+            cr.putStackInSlot(1, null);
+            cr.putStackInSlot(0, new ItemStack(Items.diamond_sword, 1, 0));
+            cr.updateItemName("Diamond Sword"); // matches getDisplayName -> no rename!
+            int costESame = cr.maximumCost;
+            ItemStack outESame = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+            cr.updateItemName("Excalibur");
+            int costERename = cr.maximumCost;
+            ItemStack outERename = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+            cr.putStackInSlot(0, new ItemStack(Items.apple, 3, 0));
+            cr.updateItemName("Snack");
+            int costEStack = cr.maximumCost;
+            ItemStack outEStack = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+            ItemStack highPenalty = new ItemStack(Items.diamond_sword, 1, 0);
+            highPenalty.setRepairCost(35);
+            cr.putStackInSlot(0, highPenalty);
+            cr.updateItemName("Capped");
+            int costECap39 = cr.maximumCost;
+            ItemStack outECap39 = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+            // Clearing custom name
+            ItemStack namedSword = new ItemStack(Items.diamond_sword, 1, 0);
+            namedSword.setStackDisplayName("Old");
+            cr.putStackInSlot(0, namedSword);
+            cr.updateItemName("");
+            int costEClear = cr.maximumCost;
+            ItemStack outEClear = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+
+            // Case F: 40-level limit (Too Expensive) in survival vs creative
+            ItemStack expSword = new ItemStack(Items.diamond_sword, 1, 500);
+            expSword.setRepairCost(39);
+            cr.putStackInSlot(0, expSword);
+            cr.putStackInSlot(1, new ItemStack(Items.diamond, 1, 0));
+            int costF = cr.maximumCost;
+            ItemStack outF = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+            rp.capabilities.isCreativeMode = true;
+            cr.updateRepairOutput();
+            int costFCreative = cr.maximumCost;
+            ItemStack outFCreative = cr.getSlot(2).getStack() == null ? null : cr.getSlot(2).getStack().copy();
+            rp.capabilities.isCreativeMode = false;
+
+            // Case G: Anvil damage (0 -> 1) and shatter (2 -> air, aux 1020) with hitSeed
+            cr.updateItemName("");
+            cr.putStackInSlot(0, new ItemStack(Items.diamond_pickaxe, 1, 100));
+            cr.putStackInSlot(1, new ItemStack(Items.diamond, 1, 0));
+            rp.experienceLevel = 30;
+            rp.getRNG().setSeed(hitSeed);
+            cr.slotClick(2, 0, 0, rp);
+            rp.inventory.setItemStack(null);
+            int metaDamaged = rw.getBlockMetadata(8, 64, 8);
+            int auxDamaged = rw.aux.get(rw.aux.size() - 1);
+
+            rw.setBlock(8, 64, 8, Blocks.anvil, 1 | (2 << 2), 0);
+            cr.putStackInSlot(0, new ItemStack(Items.diamond_pickaxe, 1, 100));
+            cr.putStackInSlot(1, new ItemStack(Items.diamond, 1, 0));
+            rp.getRNG().setSeed(hitSeed);
+            cr.slotClick(2, 0, 0, rp);
+            rp.inventory.setItemStack(null);
+            int blockBroken = Block.getIdFromBlock(rw.getBlock(8, 64, 8));
+            int auxBroken = rw.aux.get(rw.aux.size() - 1);
+
+            cr.onContainerClosed(rp);
+
+            line("pub const REPAIR_HIT_SEED: i64 = " + hitSeed + ";");
+            line("pub const REPAIR_MISS_SEED: i64 = " + missSeed + ";");
+            line("pub const REPAIR_COST_A: i32 = " + costA + ";");
+            line("pub const REPAIR_OUT_A: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outA) + ";");
+            line("pub const REPAIR_CURSOR_TOO_FEW: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(cursorTooFew) + ";");
+            line("pub const REPAIR_TOOK_A: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(tookA) + ";");
+            line("pub const REPAIR_LEFT_IN_1_A: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(leftIn1A) + ";");
+            line("pub const REPAIR_XP_AFTER_A: i32 = " + xpAfterA + ";");
+            line("pub const REPAIR_META_AFTER_A: i32 = " + metaAfterA + ";");
+            line("pub const REPAIR_AUX_AFTER_A: i32 = " + auxAfterA + ";");
+            line("pub const REPAIR_COST_B: i32 = " + costB + ";");
+            line("pub const REPAIR_OUT_B: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outB) + ";");
+            line("pub const REPAIR_COST_C: i32 = " + costC + ";");
+            line("pub const REPAIR_OUT_C: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outC) + ";");
+            line("pub const REPAIR_COST_C_CREATIVE: i32 = " + costCCreative + ";");
+            line("pub const REPAIR_OUT_C_CREATIVE: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outCCreative) + ";");
+            line("pub const REPAIR_COST_D: i32 = " + costD + ";");
+            line("pub const REPAIR_OUT_D: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outD) + ";");
+            line("pub const REPAIR_COST_E_SAME: i32 = " + costESame + ";");
+            line("pub const REPAIR_OUT_E_SAME: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outESame) + ";");
+            line("pub const REPAIR_COST_E_RENAME: i32 = " + costERename + ";");
+            line("pub const REPAIR_OUT_E_RENAME: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outERename) + ";");
+            line("pub const REPAIR_COST_E_STACK: i32 = " + costEStack + ";");
+            line("pub const REPAIR_OUT_E_STACK: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outEStack) + ";");
+            line("pub const REPAIR_COST_E_CAP39: i32 = " + costECap39 + ";");
+            line("pub const REPAIR_OUT_E_CAP39: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outECap39) + ";");
+            line("pub const REPAIR_COST_E_CLEAR: i32 = " + costEClear + ";");
+            line("pub const REPAIR_OUT_E_CLEAR: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outEClear) + ";");
+            line("pub const REPAIR_COST_F: i32 = " + costF + ";");
+            line("pub const REPAIR_OUT_F: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outF) + ";");
+            line("pub const REPAIR_COST_F_CREATIVE: i32 = " + costFCreative + ";");
+            line("pub const REPAIR_OUT_F_CREATIVE: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(outFCreative) + ";");
+            line("pub const REPAIR_META_DAMAGED: i32 = " + metaDamaged + ";");
+            line("pub const REPAIR_AUX_DAMAGED: i32 = " + auxDamaged + ";");
+            line("pub const REPAIR_BLOCK_BROKEN: i32 = " + blockBroken + ";");
+            line("pub const REPAIR_AUX_BROKEN: i32 = " + auxBroken + ";");
         }
 
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {

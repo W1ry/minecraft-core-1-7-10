@@ -147,6 +147,8 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub open_furnace: Option<(i32, i32, i32)>,
     /// Enchantment table GUI requested by `BlockEnchantmentTable.onBlockActivated`.
     pub open_enchantment_table: Option<(i32, i32, i32, Option<String>)>,
+    /// Anvil GUI requested by `BlockAnvil.onBlockActivated`.
+    pub open_anvil: Option<(i32, i32, i32)>,
     /// Ender chest GUI requested by `BlockEnderChest.onBlockActivated`: the
     /// tile entity's position and identity.
     pub open_ender_chest: Option<((i32, i32, i32), u64)>,
@@ -164,6 +166,8 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub players: Vec<(i32, [f64; 3])>,
     /// Experience orbs edits spawned (`dropXpOnBlockBreak`).
     pub xp_orbs: Vec<crate::edit::XpDrop>,
+    /// Living entities hit by a falling block (`EntityFallingBlock.fall`).
+    pub falling_hits: Vec<crate::entity::falling::FallingHit>,
     /// `pendingTickListEntriesThisTick`: the scheduled updates of this tick
     /// not run yet, as (x, y, z, tick class of the block).
     pub pending_this_tick: Vec<(i32, i32, i32, u16)>,
@@ -222,6 +226,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             open_chest: None,
             open_furnace: None,
             open_enchantment_table: None,
+            open_anvil: None,
             open_ender_chest: None,
             open_dispenser: None,
             furnace_recipes: None,
@@ -229,6 +234,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             entity_boxes: Vec::new(),
             players: Vec::new(),
             xp_orbs: Vec::new(),
+            falling_hits: Vec::new(),
             pending_this_tick: Vec::new(),
             torch_toggles: None,
             own_torch_toggles: Vec::new(),

@@ -167,6 +167,7 @@ fn lighting_matches_vanilla() {
     let mut miner_air: i32 = 300;
     let mut miner_fall: f32 = 0.0;
     let mut miner_in_water = false;
+    let mut miner_in_world = false;
     let mut miner_ticks = 0_i32;
     let mut attacker_pos = (0.0_f64, 0.0_f64, 0.0_f64);
     let mut attacker_yaw = 0.0_f32;
@@ -255,6 +256,7 @@ fn lighting_matches_vanilla() {
                 pos: (bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])),
                 block: a[6] as u16,
                 metadata: a[7],
+                hurt_entities: a[8] == 1,
             });
             continue;
         }
@@ -262,8 +264,13 @@ fn lighting_matches_vanilla() {
             let bits = |hi: i32, lo: i32| {
                 f64::from_bits((u64::from(hi as u32) << 32) | u64::from(lo as u32))
             };
+            let sound_name = if sound == "random_anvil_land" {
+                "random.anvil_land".to_owned()
+            } else {
+                sound.replace('_', ".")
+            };
             expected_sounds.push((
-                sound.replace('_', "."),
+                sound_name,
                 [bits(a[0], a[1]), bits(a[2], a[3]), bits(a[4], a[5])].map(f64::to_bits),
                 a[6] as u32,
                 a[7] as u32,
@@ -872,6 +879,29 @@ fn lighting_matches_vanilla() {
             ]);
             continue;
         }
+        if name == "miner_in_chunk" {
+            miner_in_world = a[2] == 1;
+            continue;
+        }
+        if name == "miner_health" {
+            let h = &miner_health;
+            let dmg = |i: usize| miner_armor[i].as_ref().map_or(-1, ItemStack::damage);
+            pending_health = Some([
+                0,
+                h.health.to_bits() as i32,
+                h.absorption.to_bits() as i32,
+                h.hurt_resistant_time,
+                h.food.level,
+                h.food.saturation.to_bits() as i32,
+                h.food.exhaustion.to_bits() as i32,
+                h.food.timer,
+                dmg(0),
+                dmg(1),
+                dmg(2),
+                dmg(3),
+            ]);
+            continue;
+        }
         if name == "hurt_state" || name == "food_state" {
             assert_eq!(pending_health.take(), Some(a), "step {step}: {name}");
             continue;
@@ -1337,9 +1367,10 @@ fn lighting_matches_vanilla() {
                         for f in std::mem::take(&mut view.falling) {
                             let base = Entity::new(next_id, JavaRandom::new(0), (0, 0), 0);
                             next_id += 1;
-                            let e = EntityFallingBlock::new(
+                            let mut e = EntityFallingBlock::new(
                                 base, f.pos.0, f.pos.1, f.pos.2, f.block, f.metadata,
                             );
+                            e.hurt_entities = f.hurt_entities;
                             assert!(entities.spawn(&view, WorldEntity::FallingBlock(e)));
                             falling.push(f);
                         }
@@ -1391,7 +1422,22 @@ fn lighting_matches_vanilla() {
                     view.skylight_subtracted = skylight;
                     view.world_time = world_time;
                     view.items = Some(&items);
+                    if miner_in_world {
+                        view.entity_boxes.push(mc_world::entity::EntityBox {
+                            id: -100,
+                            bb: mc_core::math::AxisAlignedBB::new(
+                                miner_pos.0 - 0.3,
+                                miner_pos.1,
+                                miner_pos.2 - 0.3,
+                                miner_pos.0 + 0.3,
+                                miner_pos.1 + 1.8,
+                                miner_pos.2 + 0.3,
+                            ),
+                            living: true,
+                        });
+                    }
                     entities.update(&mut view, &items);
+                    let falling_hits = std::mem::take(&mut view.falling_hits);
                     view.entity_boxes = entities.boxes();
                     let furnace_recipes = mc_world::crafting::FurnaceRecipes::vanilla();
                     view.tick_tiles(&mut entities, &items, &furnace_recipes, &mut tiles, &[]);
@@ -1404,6 +1450,39 @@ fn lighting_matches_vanilla() {
                     xp.append(&mut view.xp_orbs);
                     effects.append(&mut view.effects);
                     drop(view);
+                    for hit in falling_hits {
+                        if hit.entity_id == -100 {
+                            let mut armor_hit = mc_world::living::ArmorHit {
+                                armor: &mut miner_armor,
+                                items: &items,
+                                rand: &mut miner_rand,
+                                world_rand: &mut rand,
+                                enchantment_rand: &mut enchantment_rand,
+                                broke: Vec::new(),
+                            };
+                            let res = miner_health.attack(
+                                hit.source,
+                                hit.amount,
+                                false,
+                                Some(&mut armor_hit),
+                            );
+                            if let Some(h) = res
+                                && h.took_health
+                            {
+                                miner_combat.record(
+                                    mc_world::living::CombatEntry {
+                                        source: hit.source,
+                                        amount: h.damage_taken,
+                                        fall_distance: 0.0,
+                                        location: None,
+                                        attacker: None,
+                                    },
+                                    miner_ticks,
+                                    miner_health.health > 0.0,
+                                );
+                            }
+                        }
+                    }
                     apply(&mut ticks, &chunks, &blocks, schedules, now);
                 }
                 continue;

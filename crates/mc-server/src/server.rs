@@ -375,6 +375,11 @@ impl Server {
         self.send_block_events();
         // updateEntities: the item entities.
         self.world.update_entities();
+        for hit in self.world.take_falling_hits() {
+            if let Some(idx) = self.players.iter().position(|p| p.entity_id == hit.entity_id) {
+                self.hurt_player(idx, hit.source, hit.amount);
+            }
+        }
         self.sync_entity_events();
         self.send_block_updates();
         self.send_world_sounds();
@@ -421,6 +426,11 @@ impl Server {
                     let (ex, ey, ez) = en.pos;
                     let block = self.world.view().block_id(ex, ey, ez);
                     en.can_interact_with(block, player.pos)
+                }
+                Some(crate::inventory::OpenKind::Repair(rep)) => {
+                    let (ax, ay, az) = rep.pos;
+                    let block = self.world.view().block_id(ax, ay, az);
+                    rep.can_interact_with(block, player.pos)
                 }
                 None => true,
             };
@@ -655,6 +665,11 @@ impl Server {
             }
             PlayServerbound::EnchantItem(p) => {
                 player.handle_enchant_item(&mut self.world, &p, &self.items);
+            }
+            PlayServerbound::CustomPayload(p) => {
+                if p.channel == "MC|ItemName" {
+                    player.handle_item_name(&self.world, &p.data, &self.items);
+                }
             }
             PlayServerbound::CreativeInventoryAction(p) => {
                 if let crate::inventory::CreativeOutcome::Dropped(stack) =

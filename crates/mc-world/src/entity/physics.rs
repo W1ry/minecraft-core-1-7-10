@@ -56,6 +56,8 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// `Entity.moveEntity(x, y, z)` for an entity that does not trigger
     /// walking (`sneaking_player`: `onGround && isSneaking() && this
     /// instanceof EntityPlayer`).
+    /// Returns the `fallDistance` when landing (`on_ground && fall_distance > 0.0`),
+    /// or `0.0` otherwise (`Entity.updateFallState`).
     #[allow(clippy::too_many_lines, clippy::float_cmp)]
     pub fn move_entity(
         &mut self,
@@ -65,7 +67,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         mut z: f64,
         sneaking_player: bool,
         damage: Damage<'_>,
-    ) {
+    ) -> f32 {
         if e.no_clip {
             e.bb.offset(x, y, z);
             e.pos = [
@@ -73,7 +75,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 e.bb.min_y + f64::from(e.y_offset) - f64::from(e.y_offset2),
                 (e.bb.min_z + e.bb.max_z) / 2.0,
             ];
-            return;
+            return 0.0;
         }
         e.y_offset2 *= 0.4;
         if e.in_web {
@@ -189,8 +191,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         e.on_ground = want_y != y && want_y < 0.0;
         e.collided = e.collided_horizontally || e.collided_vertically;
         // updateFallState; Entity.fall only passes it to a rider.
+        let mut fell = 0.0;
         if e.on_ground {
             if e.fall_distance > 0.0 {
+                fell = e.fall_distance;
                 e.fall_distance = 0.0;
             }
         } else if y < 0.0 {
@@ -228,6 +232,7 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             self.play_sound_at_entity(e, "random.fizz", 0.7, pitch);
             e.fire = -e.fire_resistance;
         }
+        fell
     }
 
     /// `World.playSoundAtEntity(entity, name, volume, pitch)`.

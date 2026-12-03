@@ -11,7 +11,7 @@ use mc_protocol::packets::play::serverbound::{
 use mc_protocol::types::{GameType, ItemStackWire};
 use mc_world::inventory::{
     ChestInv, ChestInvMut, ChestWindow, DispenserWindow, EnchantmentWindow, EnderInventory,
-    FurnaceWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
+    FurnaceWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, RepairWindow, WorkbenchWindow,
 };
 use mc_world::{CraftingContext, CraftingManager, ItemRegistry, ItemStack};
 use tracing::warn;
@@ -34,6 +34,8 @@ pub enum OpenKind {
     EnderChest(ChestWindow),
     /// `ContainerEnchantment` (1 enchanting slot).
     Enchantment(EnchantmentWindow),
+    /// `ContainerRepair` (2 input slots + 1 output slot).
+    Repair(RepairWindow),
 }
 
 /// An open non-0 container window (`EntityPlayerMP.openContainer`).
@@ -96,6 +98,7 @@ impl Player {
                 OpenKind::Dispenser(d) => d.can_craft,
                 OpenKind::EnderChest(ch) => ch.can_craft,
                 OpenKind::Enchantment(en) => en.can_craft,
+                OpenKind::Repair(rep) => rep.can_craft,
             },
             None => self.window.can_craft,
         }
@@ -110,6 +113,7 @@ impl Player {
                 OpenKind::Dispenser(d) => d.can_craft = can_craft,
                 OpenKind::EnderChest(ch) => ch.can_craft = can_craft,
                 OpenKind::Enchantment(en) => en.can_craft = can_craft,
+                OpenKind::Repair(rep) => rep.can_craft = can_craft,
             },
             None => self.window.can_craft = can_craft,
         }
@@ -434,6 +438,47 @@ impl Player {
         self.sync_inventory_window_inner(Some(world), items);
     }
 
+    /// `EntityPlayerMP.displayGUIAnvil(x, y, z)`: sends `S2D` (type 8,
+    /// `"Repairing"`, 9 slots, `useProvidedTitle = true`), opens
+    /// `ContainerRepair`, and runs `onCraftGuiOpened`.
+    pub fn display_gui_anvil(&mut self, world: &World, pos: (i32, i32, i32), items: &ItemRegistry) {
+        let window_id = self.next_window_id();
+        self.connection.send(clientbound::OpenWindow {
+            window_id,
+            inventory_type: 8,
+            window_title: "Repairing".to_owned(),
+            slot_count: 9,
+            use_provided_title: true,
+            entity_id: None,
+        });
+        let anvil_id = world.blocks().id_from_name("anvil").unwrap_or(145);
+        let rep_win = RepairWindow::new(pos, anvil_id, self.experience_level);
+        let stacks = rep_win
+            .window_items(&self.inventory)
+            .into_iter()
+            .map(|s| wire_stack(s.as_ref(), items))
+            .collect();
+        let props = rep_win.initial_properties();
+        self.open_container = Some(OpenContainer {
+            window_id,
+            kind: OpenKind::Repair(rep_win),
+        });
+        self.connection.send(clientbound::WindowItems { window_id, stacks });
+        self.connection.send(clientbound::SetSlot {
+            window_id: -1,
+            slot: -1,
+            stack: wire_stack(self.inventory.cursor.as_ref(), items),
+        });
+        for (property, value) in props {
+            self.connection.send(clientbound::WindowProperty {
+                window_id,
+                property,
+                value,
+            });
+        }
+        self.sync_inventory_window_inner(Some(world), items);
+    }
+
     /// `EntityPlayerMP.closeScreen()`: sends `S2EPacketCloseWindow` and
     /// closes the container, returning any dropped items.
     pub fn close_screen(&mut self, world: &mut World) -> Vec<ItemStack> {
@@ -461,6 +506,7 @@ impl Player {
                     dropped
                 }
                 OpenKind::Enchantment(en) => en.on_container_closed(&mut self.inventory),
+                OpenKind::Repair(rep) => rep.on_container_closed(&mut self.inventory),
             },
             None => self.window.on_container_closed(&mut self.inventory),
         }
@@ -491,6 +537,9 @@ impl Player {
                 }
                 OpenKind::Enchantment(en) => {
                     dropped.extend(en.on_container_closed(&mut self.inventory));
+                }
+                OpenKind::Repair(rep) => {
+                    dropped.extend(rep.on_container_closed(&mut self.inventory));
                 }
             }
         }
@@ -557,6 +606,10 @@ impl Player {
                     let ch = en.detect_changes(&self.inventory);
                     prop_changes = ch.properties.to_vec();
                     ch.slots
+                }
+                OpenKind::Repair(rep) => {
+                    prop_changes = rep.initial_properties().to_vec();
+                    rep.detect_changes(&self.inventory)
                 }
             },
             None => self.window.detect_changes(&self.inventory),
@@ -705,6 +758,57 @@ impl Player {
                     recipes,
                     &ctx,
                 ),
+                OpenKind::Repair(rep) => {
+                    rep.experience_level = self.experience_level;
+                    let res = rep.slot_click(
+                        &mut self.inventory,
+                        i32::from(packet.slot),
+                        i32::from(packet.button),
+                        i32::from(packet.mode),
+                        creative,
+                        items,
+                        recipes,
+                        &ctx,
+                        &world.enchantments,
+                    );
+                    let delta = std::mem::take(&mut rep.level_delta);
+                    let uses = std::mem::take(&mut rep.pending_uses);
+                    let pos = rep.pos;
+                    if delta != 0 {
+                        self.add_experience_level(delta, world);
+                    }
+                    for _ in 0..uses {
+                        let anvil_id = world.blocks().id_from_name("anvil").unwrap_or(145);
+                        let is_anvil = world.view().block_id(pos.0, pos.1, pos.2) == anvil_id;
+                        if !creative && is_anvil && self.rand.next_float() < 0.12 {
+                            world.edit(|w| {
+                                use mc_world::block::behavior::BlockWorld;
+                                let meta = i32::from(w.metadata(pos.0, pos.1, pos.2));
+                                let facing = meta & 3;
+                                let dmg = (meta >> 2) + 1;
+                                if dmg > 2 {
+                                    w.set_block_with_flags(pos.0, pos.1, pos.2, 0, 0, 3);
+                                    w.play_aux_sfx(false, 1020, pos.0, pos.1, pos.2, 0);
+                                } else {
+                                    w.set_metadata_with_notify(
+                                        pos.0,
+                                        pos.1,
+                                        pos.2,
+                                        facing | (dmg << 2),
+                                        2,
+                                    );
+                                    w.play_aux_sfx(false, 1021, pos.0, pos.1, pos.2, 0);
+                                }
+                            });
+                        } else {
+                            world.edit(|w| {
+                                use mc_world::block::behavior::BlockWorld;
+                                w.play_aux_sfx(false, 1021, pos.0, pos.1, pos.2, 0);
+                            });
+                        }
+                    }
+                    res
+                }
             },
             None => self.window.slot_click(
                 &mut self.inventory,
@@ -750,6 +854,7 @@ impl Player {
                         ChestInv::Single(&self.ender_inventory.slots),
                     ),
                     OpenKind::Enchantment(en) => en.sync_sent(&self.inventory),
+                    OpenKind::Repair(rep) => rep.sync_sent(&self.inventory),
                 },
                 None => self.window.sync_sent(&self.inventory),
             }
@@ -815,6 +920,13 @@ impl Player {
                     OpenKind::Enchantment(en) => {
                         en.can_craft = false;
                         en.contents(&self.inventory)
+                            .iter()
+                            .map(|s| wire_stack(s.as_ref(), items))
+                            .collect()
+                    }
+                    OpenKind::Repair(rep) => {
+                        rep.can_craft = false;
+                        rep.window_items(&self.inventory)
                             .iter()
                             .map(|s| wire_stack(s.as_ref(), items))
                             .collect()
@@ -893,6 +1005,27 @@ impl Player {
         );
         if outcome.xp_level_delta != 0 {
             self.add_experience_level(outcome.xp_level_delta, world);
+        }
+        self.sync_inventory_window(world, items);
+    }
+
+    /// `NetHandlerPlayServer.processVanilla250Packet` for `"MC|ItemName"`.
+    pub fn handle_item_name(&mut self, world: &World, data: &[u8], items: &ItemRegistry) {
+        let creative = self.game_type == GameType::Creative;
+        let Some(open) = &mut self.open_container else {
+            return;
+        };
+        let OpenKind::Repair(rep) = &mut open.kind else {
+            return;
+        };
+        if data.is_empty() {
+            rep.update_item_name("", creative, items, &world.enchantments);
+        } else {
+            let raw = String::from_utf8_lossy(data);
+            let filtered = mc_core::chat::filter_allowed_characters(&raw);
+            if filtered.encode_utf16().count() <= 30 {
+                rep.update_item_name(&filtered, creative, items, &world.enchantments);
+            }
         }
         self.sync_inventory_window(world, items);
     }

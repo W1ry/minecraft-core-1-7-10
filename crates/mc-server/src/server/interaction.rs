@@ -996,6 +996,13 @@ impl Server {
                             &self.items,
                         );
                     }
+                    if let Some((ax, ay, az)) = self.world.take_open_anvil() {
+                        self.players[index].display_gui_anvil(
+                            &self.world,
+                            (ax, ay, az),
+                            &self.items,
+                        );
+                    }
                     if used {
                         return;
                     }
