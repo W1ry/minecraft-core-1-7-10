@@ -900,9 +900,8 @@ impl World {
             let mut item = self.new_item(d.pos.0, d.pos.1, d.pos.2, d.stack);
             if let Some(motion) = d.motion {
                 item.base.motion = motion.into();
-            } else {
-                item.pickup_delay = 10;
             }
+            item.pickup_delay = d.pickup_delay;
             self.spawn_item(item);
         }
         for o in xp_orbs {

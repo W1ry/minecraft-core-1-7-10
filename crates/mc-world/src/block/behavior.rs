@@ -277,6 +277,9 @@ pub trait BlockWorld {
     /// Spawns `stack` as an item entity at a position (`new EntityItem`,
     /// pickup delay 10, `spawnEntityInWorld`).
     fn drop_item(&mut self, x: f64, y: f64, z: f64, stack: crate::item::ItemStack);
+    /// `spawnEntityInWorld(new EntityItem(world, x, y, z, stack))`: its
+    /// default random motion and no pickup delay.
+    fn spawn_item(&mut self, x: f64, y: f64, z: f64, stack: crate::item::ItemStack);
     /// Spawns `stack` as an item entity with explicit `motion` and
     /// `delayBeforeCanPickup = 0` (`BlockChest.breakBlock`).
     fn drop_item_with_motion(
@@ -356,6 +359,10 @@ pub struct ActingPlayer<'a> {
     pub invulnerable: bool,
     /// `getFoodStats()`.
     pub food: &'a mut crate::living::FoodStats,
+    /// `inventory`, for what the block gives the player
+    /// (`addItemStackToInventory`). Its current slot still holds the stack
+    /// as it was before the click: [`Self::held`] is what goes back there.
+    pub inventory: &'a mut crate::inventory::PlayerInventory,
 }
 
 impl ActingPlayer<'_> {
@@ -6114,6 +6121,157 @@ pub fn use_record(
     true
 }
 
+/// `BlockCauldron`: holds 0..=3 levels of water (its metadata). A water
+/// bucket fills it, a glass bottle takes a level as a water bottle, and
+/// leather armour loses its colour for a level; a burning entity low enough
+/// in the water is put out for a level. Comparators read the level. Rain
+/// (`fillWithRain`) is not ported: there is no weather yet.
+#[derive(Debug)]
+struct Cauldron;
+
+impl Cauldron {
+    /// `func_150024_a` (`setWaterLevel`): the level clamped to 0..=3, and
+    /// `func_147453_f` for the comparators around.
+    fn set_water_level(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, level: i32) {
+        let id = w.block(x, y, z);
+        w.set_metadata_with_notify(x, y, z, level.clamp(0, 3), 2);
+        notify_comparators(w, x, y, z, id);
+    }
+
+    fn item(w: &dyn BlockWorld, name: &str) -> Option<u16> {
+        w.items().unwrap_or(fallback_items()).id_of(name)
+    }
+}
+
+/// `BlockCauldron.onEntityCollidedWithBlock` for an entity whose box
+/// starts at `min_y`: a burning entity at or below the water line of a
+/// filled cauldron is put out (`extinguish`) and the cauldron loses a
+/// level. Whether it was put out.
+pub fn cauldron_extinguish(
+    w: &mut dyn BlockWorld,
+    x: i32,
+    y: i32,
+    z: i32,
+    min_y: f64,
+    burning: bool,
+) -> bool {
+    let level = i32::from(w.metadata(x, y, z));
+    let surface = y as f32 + (6.0 + (3 * level) as f32) / 16.0;
+    if !(burning && level > 0 && min_y <= f64::from(surface)) {
+        return false;
+    }
+    Cauldron::set_water_level(w, x, y, z, level - 1);
+    true
+}
+
+impl BlockBehavior for Cauldron {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "getItemDropped"
+                | "onBlockActivated"
+                | "addCollisionBoxesToList"
+                | "onEntityCollidedWithBlock"
+                | "getItem"
+                | "hasComparatorInputOverride"
+                | "getComparatorInputOverride"
+        )
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        Self::item(w, "cauldron")
+    }
+
+    fn comparator_input_override(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _side: i32,
+    ) -> i32 {
+        i32::from(w.metadata(x, y, z))
+    }
+
+    fn on_block_activated(&self, _w: &mut dyn BlockWorld, _x: i32, _y: i32, _z: i32) -> bool {
+        // An empty hand.
+        true
+    }
+
+    fn on_block_activated_holding(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        player: &mut ActingPlayer<'_>,
+    ) -> bool {
+        let Some(stack) = player.held.as_mut() else {
+            return true;
+        };
+        let level = i32::from(w.metadata(x, y, z));
+        if Some(stack.item) == Self::item(w, "water_bucket") {
+            if level < 3 {
+                if !player.creative
+                    && let Some(bucket) = Self::item(w, "bucket")
+                {
+                    *player.held = Some(crate::item::ItemStack::new(bucket, 1, 0));
+                }
+                Self::set_water_level(w, x, y, z, 3);
+            }
+            return true;
+        }
+        if Some(stack.item) == Self::item(w, "glass_bottle") {
+            if level > 0 {
+                if !player.creative {
+                    if let Some(potion) = Self::item(w, "potion") {
+                        let potion = crate::item::ItemStack::new(potion, 1, 0);
+                        let mut given = potion.clone();
+                        let items = w.items().unwrap_or(fallback_items());
+                        if !player.inventory.add_item_stack(&mut given, items, false) {
+                            w.spawn_item(
+                                f64::from(x) + 0.5,
+                                f64::from(y) + 1.5,
+                                f64::from(z) + 0.5,
+                                potion,
+                            );
+                        }
+                    }
+                    stack.size -= 1;
+                    if stack.size <= 0 {
+                        *player.held = None;
+                    }
+                }
+                Self::set_water_level(w, x, y, z, level - 1);
+            }
+            // The bottle goes on to Item.onItemUse (which does nothing).
+            return false;
+        }
+        if level > 0
+            && w.items()
+                .unwrap_or(fallback_items())
+                .is_dyeable_armor(stack.item)
+        {
+            // ItemArmor.removeColor: display.color goes (an emptied display
+            // compound stays).
+            if let Some(tag) = stack.tag.as_mut()
+                && let Some(mc_core::nbt::Tag::Compound(display)) = tag.get_mut("display")
+            {
+                display.remove("color");
+            }
+            Self::set_water_level(w, x, y, z, level - 1);
+            return true;
+        }
+        false
+    }
+}
+
 /// `BlockCake`: on a solid material; a hungry player eats a slice (food 2,
 /// saturation 0.1) per right-click or hit, the sixth slice removes it;
 /// drops nothing.
@@ -6970,7 +7128,8 @@ fn fallback_items() -> &'static crate::item::ItemRegistry {
 /// `World.func_147453_f`: notifies adjacent comparators (including through a
 /// normal cube) when a block's comparator output changes.
 pub fn notify_comparators(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, block: u16) {
-    for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+    // Direction.offsetX / offsetZ order: south, west, north, east.
+    for (dx, dz) in [(0, 1), (-1, 0), (0, -1), (1, 0)] {
         let (nx, nz) = (x + dx, z + dz);
         let id = w.block(nx, y, nz);
         let is_comp = |id: u16| {
@@ -8731,6 +8890,7 @@ pub(crate) fn vanilla_behavior(
         "BlockFlowerPot" => Arc::new(FlowerPot { id }),
         "BlockCake" => Arc::new(Cake),
         "BlockJukebox" => Arc::new(Jukebox { id }),
+        "BlockCauldron" => Arc::new(Cauldron),
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),
         }),

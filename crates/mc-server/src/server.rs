@@ -655,6 +655,7 @@ impl Server {
             // moveEntity's doBlockCollisions: plates, wooden buttons, tripwires, cactus, web, fire/lava.
             self.refresh_player_boxes();
             let bb = self.players[index].bounding_box();
+            let burning = self.players[index].fire > 0;
             let (px, py, pz) = self.players[index].pos;
             let walk_pos =
                 if self.players[index].on_ground && !self.players[index].entity.sneaking() {
@@ -670,7 +671,7 @@ impl Server {
                 if let Some((wx, wy, wz)) = walk_pos {
                     w.entity_walk(wx, wy, wz);
                 }
-                w.player_block_collisions(&bb)
+                w.player_block_collisions(&bb, burning)
             });
             self.handle_player_collisions(index, hit);
         }

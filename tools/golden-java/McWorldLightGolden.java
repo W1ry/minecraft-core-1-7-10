@@ -270,7 +270,7 @@ public class McWorldLightGolden {
                     z = Double.doubleToRawLongBits(e.posZ);
                 op("drop", (int) (x >>> 32), (int) x, (int) (y >>> 32), (int) y, (int) (z >>> 32), (int) z,
                     Item.getIdFromItem(s.getItem()), s.stackSize, s.getMetadata(), item.delayBeforeCanPickup);
-                if (item.delayBeforeCanPickup == 0) {
+                if (item.delayBeforeCanPickup == 0 && !randomMotionDrops) {
                     long mx = Double.doubleToRawLongBits(e.motionX), my = Double.doubleToRawLongBits(e.motionY),
                         mz = Double.doubleToRawLongBits(e.motionZ);
                     op("drop_motion", (int) (mx >>> 32), (int) mx, (int) (my >>> 32), (int) my, (int) (mz >>> 32), (int) mz);
@@ -284,6 +284,9 @@ public class McWorldLightGolden {
     static TestWorld world;
     /** spawnItem's own items join the world (block drops are only recorded). */
     static boolean realItems = false;
+    /** The recorded drops come with EntityItem's Math.random motion
+     *  (BlockCauldron's water bottle): their motion is not recorded. */
+    static boolean randomMotionDrops = false;
     static int spawnedItems = 0;
     static Method relightBlock, propagate;
     static Field gapUpdated, queuedChecks;
@@ -396,17 +399,64 @@ public class McWorldLightGolden {
      *  damage, size), in creative mode or not: whether it was used and the
      *  held stack after (item -1 when none is left). */
     static void activateHolding(int x, int y, int z, int item, int damage, int size, boolean creative) {
+        activateHolding(x, y, z, item, damage, size, creative, false, 0);
+    }
+
+    /** activateHolding with a display.color tag on the stack when dyed;
+     *  then a held_tag op: whether the stack after has a tag (-1: no
+     *  stack), a display compound, a display.color, its value and the
+     *  display compound's key count. */
+    static void activateHolding(int x, int y, int z, int item, int damage, int size, boolean creative,
+            boolean dyed, int color) {
         player.capabilities.isCreativeMode = creative;
         player.capabilities.disableDamage = creative;
         player.inventory.currentItem = 0;
-        player.inventory.mainInventory[0] = new ItemStack(Item.getItemById(item), size, damage);
+        ItemStack held = new ItemStack(Item.getItemById(item), size, damage);
+        if (dyed) {
+            NBTTagCompound tag = new NBTTagCompound();
+            NBTTagCompound display = new NBTTagCompound();
+            display.setInteger("color", color);
+            tag.setTag("display", display);
+            held.setTagCompound(tag);
+        }
+        player.inventory.mainInventory[0] = held;
         boolean r = world.getBlock(x, y, z).onBlockActivated(world, x, y, z, player, 1, 0.5F, 0.5F, 0.5F);
         ItemStack after = player.inventory.getCurrentItem();
         op("activate_holding", x, y, z, item, damage, size, creative ? 1 : 0, r ? 1 : 0,
-            after == null ? -1 : Item.getIdFromItem(after.getItem()), after == null ? 0 : after.stackSize);
+            after == null ? -1 : Item.getIdFromItem(after.getItem()), after == null ? 0 : after.stackSize,
+            dyed ? 1 : 0, color);
+        if (dyed) {
+            if (after == null) {
+                op("held_tag", -1);
+            } else if (!after.hasTagCompound()) {
+                op("held_tag", 0);
+            } else {
+                NBTTagCompound t = after.getTagCompound();
+                boolean hasDisplay = t.hasKey("display", 10);
+                NBTTagCompound d = t.getCompoundTag("display");
+                op("held_tag", 1, hasDisplay ? 1 : 0, d.hasKey("color", 3) ? 1 : 0, d.getInteger("color"),
+                    d.getKeySet().size());
+            }
+        }
         player.inventory.mainInventory[0] = null;
         player.capabilities.isCreativeMode = false;
         player.capabilities.disableDamage = false;
+    }
+
+    /** Fills the player's main inventory slots 1..35 with stacks of item
+     *  (0: empties them). */
+    static void invFill(int item, int size) {
+        op("inv_fill", item, size);
+        for (int i = 1; i < 36; i++) {
+            player.inventory.mainInventory[i] = item == 0 ? null : new ItemStack(Item.getItemById(item), size, 0);
+        }
+    }
+
+    /** The player's main inventory slot: item (-1: empty), damage, size. */
+    static void invIs(int slot) {
+        ItemStack s = player.inventory.mainInventory[slot];
+        op("inv_is", slot, s == null ? -1 : Item.getIdFromItem(s.getItem()), s == null ? 0 : s.getMetadata(),
+            s == null ? 0 : s.stackSize);
     }
 
     /** Sets the player's food level and saturation. */
@@ -3047,6 +3097,112 @@ public class McWorldLightGolden {
         comparatorOut(5, 71, 5);
         snapshot();
         fill(1, 70, 1, 14, 76, 14, 0, 0);
+        ticks(2);
+        snapshot();
+
+        // Cauldrons: placed by ItemReed; water buckets fill them (an empty
+        // bucket back in survival), glass bottles (single and stacks,
+        // survival and creative) take a level as a water bottle into the
+        // inventory or, with a full inventory, as an item entity above;
+        // leather armour (dyed or not) loses its colour and a level, other
+        // items and empty levels do nothing; a comparator behind one reads
+        // the level; a burning player standing in the water is put out
+        // for a level (not when above the water line or not burning); a
+        // pickaxe harvest and dropBlockAsItem drop the cauldron item, a
+        // bare hand drops nothing.
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        fill(1, 70, 1, 14, 70, 14, 1, 0);
+        invFill(0, 0);
+        use(380, 0, 5, 70, 4, 1, 8, 16, 8, 0.0F);
+        use(404, 0, 5, 70, 5, 1, 8, 16, 8, 0.0F);
+        setBlock(5, 71, 6, 55, 0);
+        use(380, 0, 9, 70, 4, 1, 8, 16, 8, 0.0F);
+        use(380, 0, 11, 70, 4, 1, 8, 16, 8, 0.0F);
+        use(380, 0, 10, 70, 4, 1, 8, 16, 8, 0.0F);
+        activateHolding(5, 71, 4, 374, 0, 1, false);
+        activateHolding(5, 71, 4, 1, 0, 1, false);
+        activate(5, 71, 4);
+        activateHolding(5, 71, 4, 326, 0, 1, false);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        snapshot();
+        activateHolding(5, 71, 4, 326, 0, 1, false);
+        activateHolding(5, 71, 4, 326, 0, 1, true);
+        activateHolding(5, 71, 4, 374, 0, 16, false);
+        invIs(1);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        activateHolding(5, 71, 4, 374, 0, 1, false);
+        invIs(1);
+        invIs(2);
+        activateHolding(5, 71, 4, 374, 0, 5, true);
+        invIs(3);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        activateHolding(5, 71, 4, 374, 0, 5, false);
+        activateHolding(5, 71, 4, 326, 0, 1, true);
+        invFill(1, 64);
+        randomMotionDrops = true;
+        activateHolding(5, 71, 4, 374, 0, 5, false);
+        randomMotionDrops = false;
+        invIs(1);
+        invIs(35);
+        invFill(0, 0);
+        activateHolding(5, 71, 4, 299, 0, 1, false, true, 0x123456);
+        activateHolding(5, 71, 4, 301, 0, 1, false);
+        activateHolding(5, 71, 4, 298, 0, 1, true, true, 0xabcdef);
+        activateHolding(5, 71, 4, 300, 0, 1, false, true, 7);
+        activateHolding(5, 71, 4, 307, 0, 1, false);
+        activateHolding(5, 71, 4, 326, 0, 1, false);
+        activateHolding(5, 71, 4, 307, 0, 1, false);
+        activateHolding(5, 71, 4, 311, 0, 1, false, true, 9);
+        activateHolding(5, 71, 4, 298, 0, 1, true, true, 0xabcdef);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        snapshot();
+        activateHolding(9, 71, 4, 326, 0, 1, true);
+        activateHolding(9, 71, 4, 374, 0, 1, true);
+        activateHolding(11, 71, 4, 326, 0, 1, true);
+        activateHolding(10, 71, 4, 326, 0, 1, true);
+        health(20.0F, 0.0F, 20, 5.0F, 0.0F, 0, 3);
+        envReset(0, 300, 0.0F, 3);
+        minerAt(5 * 16 + 8, 71 * 16 + 5, 4 * 16 + 8, true);
+        envTicks(1);
+        envReset(100, 300, 0.0F, 3);
+        envTicks(1);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        envReset(100, 300, 0.0F, 3);
+        envTicks(1);
+        envReset(100, 300, 0.0F, 3);
+        envTicks(1);
+        minerAt(9 * 16 + 8, 71 * 16 + 14, 4 * 16 + 8, true);
+        envReset(100, 300, 0.0F, 3);
+        envTicks(1);
+        minerAt(9 * 16 + 8, 71 * 16 + 12, 4 * 16 + 8, true);
+        envReset(100, 300, 0.0F, 3);
+        envTicks(1);
+        minerAt(11 * 16 + 8, 71 * 16 + 14, 4 * 16 + 8, true);
+        envReset(100, 300, 0.0F, 3);
+        envTicks(1);
+        envTicks(1);
+        minerAt(10 * 16, 71 * 16 + 5, 4 * 16 + 8, true);
+        envReset(100, 300, 0.0F, 3);
+        envTicks(1);
+        snapshot();
+        hold(257, 0, 0, 0, 0, 0, 0, 4);
+        minerAt(7 * 16, 71 * 16, 7 * 16, true);
+        playerHarvest(5, 71, 4);
+        hold(0, 0, 0, 0, 0, 0, 0, 4);
+        playerHarvest(9, 71, 4);
+        dropBlock(11, 71, 4, 0);
+        setBlock(11, 71, 4, 0, 0);
+        setBlock(10, 71, 4, 0, 0);
+        ticks(4);
+        comparatorOut(5, 71, 5);
+        snapshot();
+        fill(1, 70, 1, 14, 76, 14, 0, 0);
+        envReset(0, 300, 0.0F, 3);
         ticks(2);
         snapshot();
 

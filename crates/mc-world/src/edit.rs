@@ -128,9 +128,10 @@ pub struct XpDrop {
 pub struct BlockDrop {
     /// Where the item entity spawns.
     pub pos: (f64, f64, f64),
-    /// Explicit motion (`None`: `EntityItem`'s default random motion and
-    /// 10-tick pickup delay).
+    /// Explicit motion (`None`: `EntityItem`'s default random motion).
     pub motion: Option<(f64, f64, f64)>,
+    /// `delayBeforeCanPickup`.
+    pub pickup_delay: i32,
     /// The stack.
     pub stack: crate::item::ItemStack,
 }
@@ -632,6 +633,15 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
         self.drops.push(BlockDrop {
             pos: (x, y, z),
             motion: None,
+            pickup_delay: 10,
+            stack,
+        });
+    }
+    fn spawn_item(&mut self, x: f64, y: f64, z: f64, stack: crate::item::ItemStack) {
+        self.drops.push(BlockDrop {
+            pos: (x, y, z),
+            motion: None,
+            pickup_delay: 0,
             stack,
         });
     }
@@ -646,6 +656,7 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
         self.drops.push(BlockDrop {
             pos: (x, y, z),
             motion: Some(motion),
+            pickup_delay: 0,
             stack,
         });
     }
@@ -1882,17 +1893,25 @@ pub struct PlayerCollisions {
     pub in_web: bool,
     /// `World.func_147470_e` (fire or lava inside the contracted box).
     pub fire_or_lava: bool,
+    /// Put out by a `BlockCauldron` (`extinguish`: fire 0).
+    pub extinguished: bool,
 }
 
 impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
-    /// `Entity.doBlockCollisions` for a player's box: pressure plates, wooden
-    /// buttons, cactus, cobweb, and `func_147470_e` fire/lava contact.
-    pub fn player_block_collisions(&mut self, bb: &AxisAlignedBB) -> PlayerCollisions {
+    /// `Entity.doBlockCollisions` for a player's box (`burning`: whether
+    /// the player is on fire): pressure plates, wooden buttons, cactus,
+    /// cobweb, cauldrons, and `func_147470_e` fire/lava contact.
+    pub fn player_block_collisions(
+        &mut self,
+        bb: &AxisAlignedBB,
+        burning: bool,
+    ) -> PlayerCollisions {
         use mc_core::math::floor_double;
         let mut out = PlayerCollisions {
             cactus: false,
             in_web: false,
             fire_or_lava: self.fire_in_bb(&bb.contract(0.001, 0.001, 0.001)),
+            extinguished: false,
         };
         let x0 = floor_double(bb.min_x + 0.001);
         let y0 = floor_double(bb.min_y + 0.001);
@@ -1913,6 +1932,14 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     match def.info.class {
                         "BlockCactus" => out.cactus = true,
                         "BlockWeb" => out.in_web = true,
+                        "BlockCauldron" => {
+                            let burning = burning && !out.extinguished;
+                            if crate::block::behavior::cauldron_extinguish(
+                                self, x, y, z, bb.min_y, burning,
+                            ) {
+                                out.extinguished = true;
+                            }
+                        }
                         "BlockPressurePlate"
                         | "BlockPressurePlateWeighted"
                         | "BlockButtonWood"

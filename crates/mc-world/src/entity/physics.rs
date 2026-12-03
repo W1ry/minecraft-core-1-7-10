@@ -289,39 +289,11 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
 
     /// `BlockCauldron.onEntityCollidedWithBlock`: a burning entity low
     /// enough in a filled cauldron is put out and takes one level of water.
-    /// The level change tells adjacent comparators (`updateNeighborsAbout
-    /// BlockChange`); comparators are not ported, so next to one the
-    /// cauldron leaves the entity burning.
     fn cauldron_collision(&mut self, e: &mut Entity, x: i32, y: i32, z: i32) {
-        let level = i32::from(self.block_metadata(x, y, z));
-        let surface = y as f32 + (6.0 + (3 * level) as f32) / 16.0;
-        if !(e.is_burning() && level > 0 && e.bb.min_y <= f64::from(surface)) {
-            return;
+        let burning = e.is_burning();
+        if crate::block::behavior::cauldron_extinguish(self, x, y, z, e.bb.min_y, burning) {
+            e.fire = 0;
         }
-        if self.comparator_watches(x, y, z) {
-            return;
-        }
-        e.fire = 0;
-        self.set_metadata_with_notify(x, y, z, (level - 1).clamp(0, 3), 2);
-    }
-
-    /// Whether `updateNeighborsAboutBlockChange(x, y, z)` reaches a
-    /// comparator (beside the block, or behind a normal cube beside it).
-    fn comparator_watches(&self, x: i32, y: i32, z: i32) -> bool {
-        let is_comparator = |id: u16| {
-            self.blocks.id_from_name("unpowered_comparator") == Some(id)
-                || self.blocks.id_from_name("powered_comparator") == Some(id)
-        };
-        [(0, 1), (-1, 0), (0, -1), (1, 0)].iter().any(|&(dx, dz)| {
-            let id = self.block_id(x + dx, y, z + dz);
-            if is_comparator(id) {
-                true
-            } else if self.blocks.fast(id).is_normal_cube {
-                is_comparator(self.block_id(x + 2 * dx, y, z + 2 * dz))
-            } else {
-                false
-            }
-        })
     }
 
     /// `World.func_147470_e(bb)`: fire or lava inside the box (in loaded
