@@ -839,6 +839,68 @@ impl JukeboxTile {
     }
 }
 
+/// `TileEntityEnchantmentTable` (`"EnchantTable"`): optional `CustomName`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EnchantTableTile {
+    /// `field_145922_s` (`CustomName`).
+    pub custom_name: Option<String>,
+}
+
+impl EnchantTableTile {
+    /// `new TileEntityEnchantmentTable()`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `func_145921_b()` (`hasCustomInventoryName`): non-empty `CustomName`.
+    #[must_use]
+    pub fn has_custom_name(&self) -> bool {
+        self.custom_name.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// Name passed to `displayGUIEnchantment`: `Some(name)` when custom, `None` otherwise.
+    #[must_use]
+    pub fn gui_name(&self) -> Option<&str> {
+        if self.has_custom_name() {
+            self.custom_name.as_deref()
+        } else {
+            None
+        }
+    }
+
+    /// `writeToNBT`: `id = "EnchantTable"`, `x`, `y`, `z`, and `CustomName` when set.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "EnchantTable");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        if let Some(name) = self.gui_name() {
+            c.set_string("CustomName", name);
+        }
+        c
+    }
+
+    /// `readFromNBT`: `id = "EnchantTable"`.
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "EnchantTable" {
+            return None;
+        }
+        let custom_name = if c.has_key_of_type("CustomName", tag_id::STRING) {
+            Some(c.get_string("CustomName").to_owned())
+        } else {
+            None
+        };
+        Some((
+            (c.get_int("x"), c.get_int("y"), c.get_int("z")),
+            Self { custom_name },
+        ))
+    }
+}
+
 /// `TileEntityFlowerPot`: the item in the pot (`None` when empty) and its
 /// data value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1940,6 +2002,57 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
         c.modified = true;
         c.jukeboxes.remove(&local_key(x, y, z))
+    }
+
+    /// The enchantment table tile entity at a position.
+    #[must_use]
+    pub fn enchant_table_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&EnchantTableTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .enchant_tables
+            .get(&local_key(x, y, z))
+    }
+
+    /// Mutable enchantment table tile entity at a position.
+    pub fn enchant_table_tile_at_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut EnchantTableTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.enchant_tables.get_mut(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_enchant_table_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        t: EnchantTableTile,
+    ) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.enchant_tables.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_enchant_table_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<EnchantTableTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.enchant_tables.remove(&local_key(x, y, z))
     }
 
     /// The dispenser or dropper tile entity at a position.

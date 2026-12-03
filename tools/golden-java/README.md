@@ -12,6 +12,7 @@
 | `McWorldRecipes.java` | `crates/mc-world/src/crafting/vanilla.rs` (source data, not a test) | every vanilla crafting recipe in `CraftingManager` order |
 | `McWorldFurnaceRecipes.java` | `crates/mc-world/src/crafting/furnace_vanilla.rs` (source data, not a test) | every vanilla `FurnaceRecipes` smelting recipe + XP and `TileEntityFurnace.getItemBurnTime` fuel table |
 | `McCraftingGolden.java` | `crates/mc-world/tests/golden/crafting_vectors.rs` | `findMatchingRecipe` over many grids (shaped, mirrored, shapeless, repair, the special recipes), `ContainerPlayer.slotClick` sequences, `ContainerWorkbench.slotClick` + `onContainerClosed` sequences, `ContainerChest.slotClick` + `onContainerClosed` sequences (single & double chests), `ContainerFurnace.slotClick` + `onContainerClosed` sequences, and `ContainerDispenser.slotClick` + `onContainerClosed` sequences on real containers |
+| `McEnchantGolden.java` | `crates/mc-world/tests/golden/enchant_vectors.rs` | all 24 enchantments' bounds, `canApplyTogether` (24x24), `canApply` (24x315), `calcItemStackEnchantability` + `buildEnchantmentList` across all enchantable items and `0..=15` bookshelves, `TileEntityEnchantmentTable` NBT, bookshelf layouts, and `ContainerEnchantment` replay |
 | `McWorldBlocks.java` | `crates/mc-world/src/block/vanilla.rs` (source data, not a test) | the registered block table: properties, materials, sounds, item forms, overridden behaviour hooks |
 
 `McCoreGolden.java` produces the expected values for the `mc-core` parity tests. It is compiled against the
@@ -96,6 +97,12 @@ cargo test -p mc-world --test golden biome
 javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)"       -d "$OUT/classes" tools/golden-java/McEntityItemGolden.java
 java -cp "$OUT/classes;$OUT;$CP" McEntityItemGolden crates/mc-world/tests/golden/entity_item_vectors.rs
 cargo test -p mc-world --test golden entity_item
+
+# mc-world enchantments & ContainerEnchantment
+javac -nowarn -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m $MCP/src/minecraft)" \
+      -d "$OUT/classes" tools/golden-java/McEnchantGolden.java
+java -cp "$OUT/classes;$OUT;$CP" McEnchantGolden crates/mc-world/tests/golden/enchant_vectors.rs
+cargo test -p mc-world --test golden enchant
 ```
 
 `javac` prints deprecation/unchecked notes for the vanilla sources; they are

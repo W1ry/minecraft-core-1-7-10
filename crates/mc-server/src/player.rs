@@ -307,7 +307,7 @@ impl Player {
         }
     }
 
-    /// `EntityPlayer.addExperienceLevel`.
+    /// `EntityPlayerMP.addExperienceLevel`.
     pub(crate) fn add_experience_level(&mut self, levels: i32, world: &mut World) {
         self.experience_level = self.experience_level.wrapping_add(levels);
         if self.experience_level < 0 {
@@ -315,6 +315,7 @@ impl Player {
             self.experience_bar = 0.0;
             self.experience_total = 0;
         }
+        self.sent.experience_total = -1;
         if levels > 0
             && self.experience_level % 5 == 0
             && (self.last_levelup_tick as f32) < self.ticks_existed as f32 - 100.0

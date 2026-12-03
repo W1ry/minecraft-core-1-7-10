@@ -6,12 +6,12 @@
 
 use mc_protocol::packets::play::clientbound;
 use mc_protocol::packets::play::serverbound::{
-    ClickWindow, CloseWindow, ConfirmTransaction, CreativeInventoryAction,
+    ClickWindow, CloseWindow, ConfirmTransaction, CreativeInventoryAction, EnchantItem,
 };
 use mc_protocol::types::{GameType, ItemStackWire};
 use mc_world::inventory::{
-    ChestInv, ChestInvMut, ChestWindow, DispenserWindow, EnderInventory, FurnaceWindow,
-    HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
+    ChestInv, ChestInvMut, ChestWindow, DispenserWindow, EnchantmentWindow, EnderInventory,
+    FurnaceWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
 };
 use mc_world::{CraftingContext, CraftingManager, ItemRegistry, ItemStack};
 use tracing::warn;
@@ -32,6 +32,8 @@ pub enum OpenKind {
     Dispenser(DispenserWindow),
     /// `ContainerChest` over the player's `InventoryEnderChest` (27 slots).
     EnderChest(ChestWindow),
+    /// `ContainerEnchantment` (1 enchanting slot).
+    Enchantment(EnchantmentWindow),
 }
 
 /// An open non-0 container window (`EntityPlayerMP.openContainer`).
@@ -93,6 +95,7 @@ impl Player {
                 OpenKind::Furnace(fu) => fu.can_craft,
                 OpenKind::Dispenser(d) => d.can_craft,
                 OpenKind::EnderChest(ch) => ch.can_craft,
+                OpenKind::Enchantment(en) => en.can_craft,
             },
             None => self.window.can_craft,
         }
@@ -106,6 +109,7 @@ impl Player {
                 OpenKind::Furnace(fu) => fu.can_craft = can_craft,
                 OpenKind::Dispenser(d) => d.can_craft = can_craft,
                 OpenKind::EnderChest(ch) => ch.can_craft = can_craft,
+                OpenKind::Enchantment(en) => en.can_craft = can_craft,
             },
             None => self.window.can_craft = can_craft,
         }
@@ -379,6 +383,57 @@ impl Player {
         self.sync_inventory_window(world, items);
     }
 
+    /// `EntityPlayerMP.displayGUIEnchantment(x, y, z, customName)`: sends
+    /// `S2D` (type 4, `customName` or `""`, 9 slots, `useProvidedTitle =
+    /// customName.is_some()`), opens `ContainerEnchantment`, and runs
+    /// `onCraftGuiOpened`.
+    pub fn display_gui_enchantment(
+        &mut self,
+        world: &World,
+        pos: (i32, i32, i32),
+        custom_name: Option<String>,
+        items: &ItemRegistry,
+    ) {
+        let window_id = self.next_window_id();
+        let use_provided_title = custom_name.is_some();
+        let window_title = custom_name.unwrap_or_default();
+        self.connection.send(clientbound::OpenWindow {
+            window_id,
+            inventory_type: 4,
+            window_title,
+            slot_count: 9,
+            use_provided_title,
+            entity_id: None,
+        });
+        let table_id = world.blocks().id_from_name("enchanting_table").unwrap_or(116);
+        let bookshelf_id = world.blocks().id_from_name("bookshelf").unwrap_or(47);
+        let ench_win = EnchantmentWindow::new(pos, table_id, bookshelf_id);
+        let stacks = ench_win
+            .contents(&self.inventory)
+            .into_iter()
+            .map(|s| wire_stack(s.as_ref(), items))
+            .collect();
+        let props = ench_win.initial_properties();
+        self.open_container = Some(OpenContainer {
+            window_id,
+            kind: OpenKind::Enchantment(ench_win),
+        });
+        self.connection.send(clientbound::WindowItems { window_id, stacks });
+        self.connection.send(clientbound::SetSlot {
+            window_id: -1,
+            slot: -1,
+            stack: wire_stack(self.inventory.cursor.as_ref(), items),
+        });
+        for (property, value) in props {
+            self.connection.send(clientbound::WindowProperty {
+                window_id,
+                property,
+                value,
+            });
+        }
+        self.sync_inventory_window_inner(Some(world), items);
+    }
+
     /// `EntityPlayerMP.closeScreen()`: sends `S2EPacketCloseWindow` and
     /// closes the container, returning any dropped items.
     pub fn close_screen(&mut self, world: &mut World) -> Vec<ItemStack> {
@@ -405,6 +460,7 @@ impl Player {
                     self.close_ender_inventory(world);
                     dropped
                 }
+                OpenKind::Enchantment(en) => en.on_container_closed(&mut self.inventory),
             },
             None => self.window.on_container_closed(&mut self.inventory),
         }
@@ -432,6 +488,9 @@ impl Player {
                 OpenKind::EnderChest(ch) => {
                     dropped.extend(ch.on_container_closed(&mut self.inventory));
                     self.close_ender_inventory(world);
+                }
+                OpenKind::Enchantment(en) => {
+                    dropped.extend(en.on_container_closed(&mut self.inventory));
                 }
             }
         }
@@ -494,6 +553,11 @@ impl Player {
                     &self.inventory,
                     ChestInv::Single(&self.ender_inventory.slots),
                 ),
+                OpenKind::Enchantment(en) => {
+                    let ch = en.detect_changes(&self.inventory);
+                    prop_changes = ch.properties.to_vec();
+                    ch.slots
+                }
             },
             None => self.window.detect_changes(&self.inventory),
         };
@@ -630,6 +694,17 @@ impl Player {
                     world.notify_comparators(pos);
                     res
                 }
+                OpenKind::Enchantment(en) => en.slot_click(
+                    &mut self.inventory,
+                    world.chunk_map(),
+                    i32::from(packet.slot),
+                    i32::from(packet.button),
+                    i32::from(packet.mode),
+                    creative,
+                    items,
+                    recipes,
+                    &ctx,
+                ),
             },
             None => self.window.slot_click(
                 &mut self.inventory,
@@ -674,6 +749,7 @@ impl Player {
                         &self.inventory,
                         ChestInv::Single(&self.ender_inventory.slots),
                     ),
+                    OpenKind::Enchantment(en) => en.sync_sent(&self.inventory),
                 },
                 None => self.window.sync_sent(&self.inventory),
             }
@@ -736,6 +812,13 @@ impl Player {
                             })
                             .unwrap_or_default()
                     }
+                    OpenKind::Enchantment(en) => {
+                        en.can_craft = false;
+                        en.contents(&self.inventory)
+                            .iter()
+                            .map(|s| wire_stack(s.as_ref(), items))
+                            .collect()
+                    }
                 },
                 None => {
                     self.window.can_craft = false;
@@ -777,6 +860,41 @@ impl Player {
         {
             self.set_active_can_craft(true);
         }
+    }
+
+    /// `NetHandlerPlayServer.processEnchantItem` (`C11PacketEnchantItem`).
+    pub fn handle_enchant_item(
+        &mut self,
+        world: &mut World,
+        packet: &EnchantItem,
+        items: &ItemRegistry,
+    ) {
+        let creative = self.game_type == GameType::Creative;
+        let xp_level = self.experience_level;
+        let Some(open) = self.open_container.as_mut() else {
+            return;
+        };
+        if i32::from(open.window_id) != i32::from(packet.window_id) {
+            return;
+        }
+        let OpenKind::Enchantment(en) = &mut open.kind else {
+            return;
+        };
+        if !en.can_craft {
+            return;
+        }
+        let outcome = en.enchant_item(
+            i32::from(packet.button),
+            xp_level,
+            creative,
+            world.chunk_map(),
+            items,
+            &world.enchantments,
+        );
+        if outcome.xp_level_delta != 0 {
+            self.add_experience_level(outcome.xp_level_delta, world);
+        }
+        self.sync_inventory_window(world, items);
     }
 
     /// `processCreativeInventoryAction`.

@@ -19,6 +19,9 @@ mod entity_item;
 #[rustfmt::skip]
 mod crafting_vectors;
 mod crafting;
+#[rustfmt::skip]
+mod enchant_vectors;
+mod enchant;
 
 use std::collections::HashMap;
 
@@ -972,6 +975,7 @@ fn lighting_matches_vanilla() {
                             c.ender_chests.remove(&key);
                             c.signs.remove(&key);
                             c.dispensers.remove(&key);
+                            c.enchant_tables.remove(&key);
                         }
                     }
                 }

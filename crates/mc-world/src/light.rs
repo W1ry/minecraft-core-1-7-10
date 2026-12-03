@@ -145,6 +145,8 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub open_chest: Option<crate::tile::ChestCoords>,
     /// Furnace GUI requested by `BlockFurnace.onBlockActivated`.
     pub open_furnace: Option<(i32, i32, i32)>,
+    /// Enchantment table GUI requested by `BlockEnchantmentTable.onBlockActivated`.
+    pub open_enchantment_table: Option<(i32, i32, i32, Option<String>)>,
     /// Ender chest GUI requested by `BlockEnderChest.onBlockActivated`: the
     /// tile entity's position and identity.
     pub open_ender_chest: Option<((i32, i32, i32), u64)>,
@@ -219,6 +221,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             open_workbench: None,
             open_chest: None,
             open_furnace: None,
+            open_enchantment_table: None,
             open_ender_chest: None,
             open_dispenser: None,
             furnace_recipes: None,

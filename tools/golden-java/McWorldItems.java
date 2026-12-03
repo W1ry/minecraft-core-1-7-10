@@ -102,6 +102,7 @@ public class McWorldItems {
                 + ", block: " + block
                 + ", armor_type: " + armor
                 + ", container_item: " + containerId
+                + ", enchantability: " + item.getItemEnchantability()
                 + ", overrides: " + ov
                 + " },");
         }

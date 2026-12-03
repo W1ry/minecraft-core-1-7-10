@@ -417,6 +417,11 @@ impl Server {
                     let serial = self.world.dispenser_tile(d.pos).map(|t| t.serial);
                     d.can_interact_with(serial, player.pos)
                 }
+                Some(crate::inventory::OpenKind::Enchantment(en)) => {
+                    let (ex, ey, ez) = en.pos;
+                    let block = self.world.view().block_id(ex, ey, ez);
+                    en.can_interact_with(block, player.pos)
+                }
                 None => true,
             };
             if !can_interact {
@@ -647,6 +652,9 @@ impl Server {
             }
             PlayServerbound::ConfirmTransaction(p) => {
                 player.handle_confirm_transaction(&p);
+            }
+            PlayServerbound::EnchantItem(p) => {
+                player.handle_enchant_item(&mut self.world, &p, &self.items);
             }
             PlayServerbound::CreativeInventoryAction(p) => {
                 if let crate::inventory::CreativeOutcome::Dropped(stack) =

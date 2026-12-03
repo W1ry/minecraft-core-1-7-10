@@ -266,6 +266,46 @@ pub trait BlockWorld {
         let _ = (x, y, z);
         None
     }
+    /// The `TileEntityEnchantmentTable` at a position.
+    fn enchant_table_tile(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&crate::tile::EnchantTableTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// Mutable `TileEntityEnchantmentTable` at a position.
+    fn enchant_table_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::EnchantTableTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of an enchantment table tile entity.
+    fn set_enchant_table_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        tile: crate::tile::EnchantTableTile,
+    ) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of an enchantment table tile entity.
+    fn remove_enchant_table_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::EnchantTableTile> {
+        let _ = (x, y, z);
+        None
+    }
     /// The `TileEntityDispenser` (or `TileEntityDropper`) at a position.
     fn dispenser_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::DispenserTile> {
         let _ = (x, y, z);
@@ -329,6 +369,10 @@ pub trait BlockWorld {
     /// `EntityPlayer.func_146101_a(TileEntityFurnace)`: opens the furnace GUI.
     fn open_furnace(&mut self, x: i32, y: i32, z: i32) {
         let _ = (x, y, z);
+    }
+    /// `EntityPlayer.displayGUIEnchantment(x, y, z, customName)`.
+    fn open_enchantment_table(&mut self, x: i32, y: i32, z: i32, custom_name: Option<String>) {
+        let _ = (x, y, z, custom_name);
     }
     /// `InventoryEnderChest.setChestTileEntity(tile)` then
     /// `EntityPlayer.displayGUIChest(InventoryEnderChest)`: the tile at a
@@ -7608,6 +7652,56 @@ impl BlockBehavior for Workbench {
     }
 }
 
+/// `BlockEnchantmentTable`: creates `TileEntityEnchantmentTable` (`CustomName`),
+/// opens `ContainerEnchantment` on right-click, and removes its tile on break.
+#[derive(Debug)]
+struct EnchantmentTable;
+
+impl BlockBehavior for EnchantmentTable {
+    fn ports(&self, method: &str) -> bool {
+        matches!(
+            method,
+            "onBlockAdded"
+                | "onBlockPlacedBy"
+                | "onBlockActivated"
+                | "breakBlock"
+                | "createNewTileEntity"
+        )
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        w.set_enchant_table_tile(x, y, z, crate::tile::EnchantTableTile::new());
+    }
+
+    fn on_block_placed_by_stack(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _placer: Placer,
+        display_name: Option<&str>,
+    ) {
+        if let Some(name) = display_name
+            && let Some(tile) = w.enchant_table_tile_mut(x, y, z)
+        {
+            tile.custom_name = Some(name.to_owned());
+        }
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let name = w
+            .enchant_table_tile(x, y, z)
+            .and_then(|t| t.gui_name().map(str::to_owned));
+        w.open_enchantment_table(x, y, z, name);
+        true
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _meta: u8) {
+        w.remove_enchant_table_tile(x, y, z);
+    }
+}
+
 /// `Container.calcRedstoneFromInventory(IInventory)`: comparator signal
 /// `0..=15` from inventory fullness.
 #[must_use]
@@ -10149,6 +10243,7 @@ pub(crate) fn vanilla_behavior(
         }),
         "BlockCake" => Arc::new(Cake),
         "BlockJukebox" => Arc::new(Jukebox { id }),
+        "BlockEnchantmentTable" => Arc::new(EnchantmentTable),
         "BlockCauldron" => Arc::new(Cauldron),
         "BlockStone" => Arc::new(Drops {
             rule: DropRule::Item("cobblestone", 1),

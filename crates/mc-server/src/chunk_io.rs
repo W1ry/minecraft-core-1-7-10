@@ -104,6 +104,17 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
                 );
                 list.push(t.to_nbt(x, y, z));
             }
+            let mut enchant_keys: Vec<_> = chunk.enchant_tables.keys().copied().collect();
+            enchant_keys.sort_unstable();
+            for k in enchant_keys {
+                let t = &chunk.enchant_tables[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
             let mut pot_keys: Vec<_> = chunk.flower_pots.keys().copied().collect();
             pot_keys.sort_unstable();
             for k in pot_keys {
@@ -214,6 +225,10 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegist
             chunk
                 .jukeboxes
                 .insert(mc_world::tile::local_key(x, y, z), jukebox);
+        } else if let Some(((x, y, z), enchant)) = mc_world::tile::EnchantTableTile::from_nbt(&t) {
+            chunk
+                .enchant_tables
+                .insert(mc_world::tile::local_key(x, y, z), enchant);
         } else if let Some(((x, y, z), pot)) = mc_world::tile::FlowerPotTile::from_nbt(&t, items) {
             chunk
                 .flower_pots

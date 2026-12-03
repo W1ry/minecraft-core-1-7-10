@@ -593,6 +593,42 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn remove_jukebox_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::JukeboxTile> {
         Lighting::remove_jukebox_tile(self, x, y, z)
     }
+    fn enchant_table_tile(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&crate::tile::EnchantTableTile> {
+        self.enchant_table_tile_at(x, y, z)
+    }
+    fn enchant_table_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::EnchantTableTile> {
+        self.enchant_table_tile_at_mut(x, y, z)
+    }
+    fn set_enchant_table_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        tile: crate::tile::EnchantTableTile,
+    ) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        self.store_enchant_table_tile(x, y, z, tile);
+    }
+    fn remove_enchant_table_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::EnchantTableTile> {
+        Lighting::remove_enchant_table_tile(self, x, y, z)
+    }
     fn dispenser_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::DispenserTile> {
         self.dispenser_tile_at(x, y, z)
     }
@@ -647,6 +683,9 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn open_furnace(&mut self, x: i32, y: i32, z: i32) {
         self.open_furnace = Some((x, y, z));
+    }
+    fn open_enchantment_table(&mut self, x: i32, y: i32, z: i32, custom_name: Option<String>) {
+        self.open_enchantment_table = Some((x, y, z, custom_name));
     }
     fn open_ender_chest(&mut self, x: i32, y: i32, z: i32, serial: u64) {
         self.open_ender_chest = Some(((x, y, z), serial));

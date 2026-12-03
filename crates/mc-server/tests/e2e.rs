@@ -5167,3 +5167,166 @@ async fn pvp_hit_and_pvp_disabled() {
     server2.stop().await;
     let _ = std::fs::remove_dir_all(&dir2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn enchanting_table_enchants_pickaxe() {
+    use mc_core::nbt::{NbtCompound, NbtList, Tag, tag_id};
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-enchant-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let id = mc_core::util::offline_player_uuid("Alex");
+    let mut saved = NbtCompound::new();
+    saved.set_int("playerGameType", 0);
+    saved.set_int("XpLevel", 30);
+    let mut inv_list = NbtList::new();
+    let mut pick = NbtCompound::new();
+    pick.set_byte("Slot", 0);
+    pick.set_short("id", 278);
+    pick.set_byte("Count", 1);
+    pick.set_short("Damage", 0);
+    inv_list.push(Tag::Compound(pick));
+    saved.insert("Inventory", Tag::List(inv_list));
+    let mut f = std::fs::File::create(players.join(format!("{}.dat", id.hyphenated()))).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
+
+    let gx = feet.0.floor() as i32 + 2;
+    let gz = feet.2.floor() as i32;
+    let table_item = ItemStackWire {
+        item_id: 116,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(table_item.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: gx,
+            y: 3,
+            z: gz,
+            direction: 1,
+            stack: Some(table_item),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, (gx, 4, gz)).await.block_id, 116);
+
+    // Alex steps beside the table and right-clicks it.
+    walk_to(
+        &mut alex,
+        alex_feet,
+        (f64::from(gx) + 1.5, 4.0, f64::from(gz) + 0.5),
+        true,
+    )
+    .await;
+    alex.play(serverbound::PlayerBlockPlacement {
+        x: gx,
+        y: 4,
+        z: gz,
+        direction: 1,
+        stack: None,
+        facing_x: 0.5,
+        facing_y: 0.5,
+        facing_z: 0.5,
+    })
+    .await;
+
+    let open = next_matching(&mut alex, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(open.inventory_type, 4);
+    assert_eq!(open.window_title, "");
+    assert_eq!(open.slot_count, 9);
+    assert!(!open.use_provided_title);
+
+    // Shift-click the diamond pickaxe (hotbar 0 = window slot 28) into slot 0.
+    alex.play(serverbound::ClickWindow {
+        window_id: open.window_id as i8,
+        slot: 28,
+        button: 0,
+        action_number: 1,
+        mode: 1,
+        clicked_item: Some(ItemStackWire {
+            item_id: 278,
+            count: 1,
+            damage: 0,
+            tag: None,
+        }),
+    })
+    .await;
+
+    let prop2 = next_matching(&mut alex, |p| match p {
+        PlayClientbound::WindowProperty(w)
+            if w.window_id == open.window_id && w.property == 2 && w.value > 0 =>
+        {
+            Some(w.value)
+        }
+        _ => None,
+    })
+    .await;
+    assert!(prop2 > 0, "expected positive enchantment level, got {prop2}");
+
+    // Click slot 2 (bottom button) to enchant.
+    alex.play(serverbound::EnchantItem {
+        window_id: open.window_id as i8,
+        button: 2,
+    })
+    .await;
+
+    let enchanted = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SetSlot(s)
+            if s.window_id == open.window_id as i8
+                && s.slot == 0
+                && s.stack
+                    .as_ref()
+                    .and_then(|st| st.tag.as_ref())
+                    .is_some_and(|t| t.has_key_of_type("ench", tag_id::LIST)) =>
+        {
+            s.stack.clone()
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(enchanted.item_id, 278);
+
+    // Trigger a tick so SetExperience is sent if not already flushed.
+    alex.play(serverbound::Player { on_ground: true }).await;
+    let xp = next_matching(&mut alex, |p| match p {
+        PlayClientbound::SetExperience(e) if i32::from(e.level) == 30 - i32::from(prop2) => {
+            Some(e.level)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(i32::from(xp), 30 - i32::from(prop2));
+
+    drop(steve);
+    drop(alex);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
