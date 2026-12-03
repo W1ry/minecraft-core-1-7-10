@@ -81,6 +81,7 @@ impl EntityFallingBlock {
         w.drops.push(BlockDrop {
             pos: (x, y, z),
             motion: None,
+            pickup_delay: 10,
             stack: ItemStack::new(item, 1, damage),
         });
     }

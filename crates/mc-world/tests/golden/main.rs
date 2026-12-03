@@ -191,6 +191,10 @@ fn lighting_matches_vanilla() {
     // The generator's player's rotation (activate uses it).
     // The generator's player's food (EntityPlayer.getFoodStats()).
     let mut food = mc_world::living::FoodStats::default();
+    // The generator's player's inventory (slot 0 holds activate_holding's
+    // stack) and the stack left after the last activate_holding.
+    let mut inventory = mc_world::inventory::PlayerInventory::default();
+    let mut last_held: Option<ItemStack> = None;
     let mut player_look = Placer {
         yaw: 0.0,
         pitch: 0.0,
@@ -337,8 +341,17 @@ fn lighting_matches_vanilla() {
                         .with_rand(&mut rand)
                         .with_item_rand(&mut item_rand)
                         .with_torch_toggles(&mut toggles);
-                    l.player_block_collisions(&bb)
+                    l.total_time = now;
+                    l.items = Some(&items);
+                    let col = l.player_block_collisions(&bb, miner_fire > 0);
+                    let schedules = std::mem::take(&mut l.schedules);
+                    drop(l);
+                    apply(&mut ticks, &chunks, &blocks, schedules, now);
+                    col
                 };
+                if col.extinguished {
+                    miner_fire = 0;
+                }
                 let hurt = |src: mc_world::living::DamageSource, amt: f32,
                             fall: f32,
                             armor: &mut [Option<ItemStack>; 4],
@@ -1049,19 +1062,67 @@ fn lighting_matches_vanilla() {
             }
             "activate_holding" => {
                 let id = light.block_id(a[0], a[1], a[2]);
-                let mut held = Some(ItemStack::new(a[3] as u16, a[5], a[4]));
+                let mut stack = ItemStack::new(a[3] as u16, a[5], a[4]);
+                if a[10] == 1 {
+                    let mut display = mc_core::nbt::NbtCompound::new();
+                    display.set_int("color", a[11]);
+                    let mut tag = mc_core::nbt::NbtCompound::new();
+                    tag.set_compound("display", display);
+                    stack.tag = Some(tag);
+                }
+                let mut held = Some(stack);
+                inventory.main[0].clone_from(&held);
                 let mut acting = ActingPlayer {
                     look: player_look,
                     held: &mut held,
                     creative: a[6] == 1,
                     invulnerable: a[6] == 1,
                     food: &mut food,
+                    inventory: &mut inventory,
                 };
                 let used = blocks.behavior(id).cloned().is_some_and(|b| {
                     b.on_block_activated_holding(&mut light, a[0], a[1], a[2], &mut acting)
                 });
+                inventory.main[0] = None;
+                last_held.clone_from(&held);
                 let after = held.map_or((-1, 0), |s| (i32::from(s.item), s.size));
                 assert_eq!((used, after), (a[7] == 1, (a[8], a[9])), "step {step}: {name} {a:?}");
+            }
+            "held_tag" => {
+                let got = match &last_held {
+                    None => vec![-1],
+                    Some(s) => match &s.tag {
+                        None => vec![0],
+                        Some(t) => {
+                            let display = match t.get("display") {
+                                Some(mc_core::nbt::Tag::Compound(d)) => Some(d),
+                                _ => None,
+                            };
+                            let color = display
+                                .filter(|d| d.has_key_of_type("color", mc_core::nbt::tag_id::INT))
+                                .map(|d| d.get_int("color"));
+                            vec![
+                                1,
+                                i32::from(display.is_some()),
+                                i32::from(color.is_some()),
+                                color.unwrap_or(0),
+                                display.map_or(0, |d| d.len() as i32),
+                            ]
+                        }
+                    },
+                };
+                assert_eq!(got[..], a[..got.len()], "step {step}: {name} {a:?}");
+            }
+            "inv_fill" => {
+                for slot in &mut inventory.main[1..] {
+                    *slot = (a[0] != 0).then(|| ItemStack::new(a[0] as u16, a[1], 0));
+                }
+            }
+            "inv_is" => {
+                let got = inventory.main[a[0] as usize]
+                    .as_ref()
+                    .map_or((-1, 0, 0), |s| (i32::from(s.item), s.damage(), s.size));
+                assert_eq!(got, (a[1], a[2], a[3]), "step {step}: {name} {a:?}");
             }
             "food_set" => {
                 food.level = a[0];
@@ -1092,6 +1153,7 @@ fn lighting_matches_vanilla() {
                         creative: false,
                         invulnerable: false,
                         food: &mut food,
+                        inventory: &mut inventory,
                     };
                     b.on_block_clicked_by(&mut light, a[0], a[1], a[2], &mut acting);
                 }
@@ -1409,8 +1471,7 @@ fn lighting_matches_vanilla() {
     let got: Vec<_> = drops
         .into_iter()
         .map(|d| {
-            let delay = if d.motion.is_some() { 0 } else { 10 };
-            (d.pos, d.stack, delay)
+            (d.pos, d.stack, d.pickup_delay)
         })
         .collect();
     assert_eq!(got, expected_drops, "block drops");

@@ -2305,6 +2305,171 @@ async fn a_sign_is_placed_written_seen_and_kept_across_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_survival_player_fills_a_cauldron_and_takes_a_water_bottle() {
+    use mc_core::nbt::{NbtCompound, NbtList, Tag};
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-cauldron-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    // Steve is a survival player with a water bucket (slot 0) and two
+    // glass bottles (slot 1).
+    let players = dir.join("world").join("playerdata");
+    std::fs::create_dir_all(&players).unwrap();
+    let id = mc_core::util::offline_player_uuid("Steve");
+    let mut inventory = NbtList::default();
+    for (slot, item, count) in [(0, 326, 1), (1, 374, 2)] {
+        let mut s = NbtCompound::new();
+        s.set_byte("Slot", slot);
+        s.set_short("id", item);
+        s.set_byte("Count", count);
+        s.set_short("Damage", 0);
+        inventory.push(Tag::Compound(s));
+    }
+    let mut saved = NbtCompound::new();
+    saved.set_list("Inventory", inventory);
+    saved.set_int("playerGameType", 0);
+    let path = players.join(format!("{}.dat", id.hyphenated()));
+    let mut f = std::fs::File::create(&path).unwrap();
+    mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
+    drop(f);
+
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    // Alex (creative) puts a cauldron down two blocks east of the spawn.
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
+    let ground = (alex_feet.0.floor() as i32 + 2, 3, alex_feet.2.floor() as i32);
+    let cauldron = (ground.0, 4, ground.2);
+    let item = ItemStackWire {
+        item_id: 380,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    alex.play(serverbound::CreativeInventoryAction {
+        slot: 36,
+        stack: Some(item.clone()),
+    })
+    .await;
+    alex.play(serverbound::PlayerBlockPlacement {
+        x: ground.0,
+        y: ground.1 as u8,
+        z: ground.2,
+        direction: 1,
+        stack: Some(item),
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    })
+    .await;
+    assert_eq!(block_change_at(&mut alex, cauldron).await.block_id, 118);
+
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    walk_east(&mut steve, &spawn, 0).await;
+    // Spawns are spread out: Steve steps next to the cauldron.
+    steve
+        .play(serverbound::PlayerPosition {
+            x: f64::from(cauldron.0) - 1.5,
+            y: 4.0,
+            stance: 5.62,
+            z: f64::from(cauldron.2) + 0.5,
+            on_ground: true,
+        })
+        .await;
+    let click = |stack: ItemStackWire| serverbound::PlayerBlockPlacement {
+        x: cauldron.0,
+        y: cauldron.1 as u8,
+        z: cauldron.2,
+        direction: 1,
+        stack: Some(stack),
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    };
+    let wire = |item_id: i16, count: i8| ItemStackWire {
+        item_id,
+        count,
+        damage: 0,
+        tag: None,
+    };
+    let window_slot = |w: &mc_protocol::packets::play::clientbound::WindowItems, slot: usize| {
+        w.stacks[slot].as_ref().map(|s| (s.item_id, s.count, s.damage))
+    };
+    // The cauldron's new metadata (S23 or S22) and the first window 0
+    // contents that `ready` accepts, in whichever order they come.
+    async fn level_and_window(
+        c: &mut Client,
+        pos: (i32, i32, i32),
+        level: u8,
+        ready: impl Fn(&mc_protocol::packets::play::clientbound::WindowItems) -> bool,
+    ) -> mc_protocol::packets::play::clientbound::WindowItems {
+        let mut seen_level = false;
+        let mut window = None;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !seen_level || window.is_none() {
+                match c.recv_play().await {
+                    PlayClientbound::BlockChange(b)
+                        if (b.x, i32::from(b.y), b.z) == pos && b.metadata == level =>
+                    {
+                        seen_level = true;
+                    }
+                    PlayClientbound::MultiBlockChange(m)
+                        if (m.chunk_x, m.chunk_z) == (pos.0 >> 4, pos.2 >> 4) =>
+                    {
+                        let key = ((pos.0 & 15) << 12 | (pos.2 & 15) << 8 | pos.1) as u16;
+                        if m.records.iter().any(|&(p, st)| p == key && st & 15 == u16::from(level)) {
+                            seen_level = true;
+                        }
+                    }
+                    PlayClientbound::WindowItems(w) if w.window_id == 0 && ready(&w) => {
+                        window = Some(w);
+                    }
+                    PlayClientbound::KeepAlive(k) => {
+                        c.play(serverbound::KeepAlive { key: k.key }).await;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for the cauldron and the inventory");
+        window.unwrap()
+    }
+
+    // The water bucket fills the cauldron (metadata 3) and becomes an
+    // empty bucket (window slot 36 = hotbar 0).
+    steve.play(click(wire(326, 1))).await;
+    let items = level_and_window(&mut steve, cauldron, 3, |w| {
+        window_slot(w, 36) == Some((325, 1, 0))
+    })
+    .await;
+    assert_eq!(window_slot(&items, 37), Some((374, 2, 0)));
+
+    // A glass bottle (hotbar 1) takes one level as a water bottle (potion
+    // 373, damage 0) into the first empty slot (hotbar 2 = window 38).
+    steve.play(serverbound::HeldItemChange { slot: 1 }).await;
+    steve.play(click(wire(374, 2))).await;
+    let items = level_and_window(&mut steve, cauldron, 2, |w| window_slot(w, 38).is_some()).await;
+    assert_eq!(window_slot(&items, 38), Some((373, 1, 0)));
+    assert_eq!(window_slot(&items, 37), Some((374, 1, 0)));
+    assert_eq!(window_slot(&items, 36), Some((325, 1, 0)));
+    // Alex sees the level go down too.
+    loop {
+        if block_change_at(&mut alex, cauldron).await.metadata == 2 {
+            break;
+        }
+    }
+    drop((steve, alex));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;
 

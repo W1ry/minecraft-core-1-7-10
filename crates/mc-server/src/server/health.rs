@@ -114,6 +114,9 @@ impl Server {
         index: usize,
         hit: mc_world::edit::PlayerCollisions,
     ) {
+        if hit.extinguished {
+            self.players[index].fire = 0;
+        }
         if hit.cactus {
             self.hurt_player(index, DamageSource::Cactus, 1.0);
         }

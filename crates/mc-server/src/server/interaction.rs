@@ -488,22 +488,22 @@ impl Server {
         in_hand: &mut Option<ItemStack>,
         f: impl FnOnce(&mut mc_world::Lighting<'_, crate::world::Columns>, &mut ActingPlayer<'_>) -> R,
     ) -> R {
-        let p = &self.players[index];
+        let p = &mut self.players[index];
         let creative = p.game_type == GameType::Creative;
         let invulnerable = p.abilities().invulnerable;
-        let mut food = p.living.food;
-        let r = self.world.edit(|w| {
+        let food = &mut p.living.food;
+        let inventory = &mut p.inventory;
+        self.world.edit(|w| {
             let mut acting = ActingPlayer {
                 look,
                 held: in_hand,
                 creative,
                 invulnerable,
-                food: &mut food,
+                food,
+                inventory,
             };
             f(w, &mut acting)
-        });
-        self.players[index].living.food = food;
-        r
+        })
     }
 
     /// `ItemInWorldManager.onBlockClicked`.
@@ -906,11 +906,14 @@ impl Server {
                         pos: player.pos,
                     };
                     let mut in_hand = held.clone();
+                    let before = self.players[index].inventory.main.clone();
                     let used = self.with_acting_player(index, player, &mut in_hand, |w, p| {
                         b.on_block_activated_holding(w, x, y, z, p)
                     });
-                    if in_hand != held {
-                        // The block used up the held stack.
+                    let given = self.players[index].inventory.main != before;
+                    if in_hand != held || given {
+                        // The block used up or changed the held stack, or
+                        // gave the player something (sendContainerToPlayer).
                         let p = &mut self.players[index];
                         if let Ok(slot) = usize::try_from(p.inventory.current_item) {
                             p.inventory.set(slot, in_hand);
