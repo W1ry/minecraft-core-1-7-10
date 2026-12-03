@@ -43,6 +43,8 @@ pub struct VanillaItem {
     pub armor_type: Option<u8>,
     /// `getContainerItem()` (what stays in the crafting grid).
     pub container_item: Option<u16>,
+    /// `getItemEnchantability()` (0 when not enchantable).
+    pub enchantability: i32,
     /// Behaviour hooks the Java class overrides (`onItemUse`, ...).
     pub overrides: &'static [&'static str],
 }

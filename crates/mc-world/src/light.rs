@@ -145,6 +145,8 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub open_chest: Option<crate::tile::ChestCoords>,
     /// Furnace GUI requested by `BlockFurnace.onBlockActivated`.
     pub open_furnace: Option<(i32, i32, i32)>,
+    /// Enchantment table GUI requested by `BlockEnchantmentTable.onBlockActivated`.
+    pub open_enchantment_table: Option<(i32, i32, i32, Option<String>)>,
     /// `BlockFurnace.field_149934_M`: skips dropping contents while switching
     /// between `furnace` and `lit_furnace`.
     pub keep_furnace_inventory: bool,
@@ -211,6 +213,7 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             open_workbench: None,
             open_chest: None,
             open_furnace: None,
+            open_enchantment_table: None,
             keep_furnace_inventory: false,
             entity_boxes: Vec::new(),
             players: Vec::new(),

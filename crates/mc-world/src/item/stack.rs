@@ -99,6 +99,82 @@ impl ItemStack {
             .map_or(0, |e| i32::from(e.get_short("lvl")))
     }
 
+    /// `Item.isItemTool(stack)`: true for single-stack damageable items,
+    /// single books (`ItemBook`), and false for enchanted books.
+    #[must_use]
+    pub fn is_item_tool(&self, items: &ItemRegistry) -> bool {
+        let Some(item) = items.get(i32::from(self.item)) else {
+            return false;
+        };
+        match item.class {
+            "ItemBook" => self.size == 1,
+            "ItemEnchantedBook" => false,
+            _ => item.max_stack_size == 1 && item.damageable,
+        }
+    }
+
+    /// `ItemStack.isItemEnchanted()`: has an `ench` list tag.
+    #[must_use]
+    pub fn is_enchanted(&self) -> bool {
+        self.tag
+            .as_ref()
+            .is_some_and(|t| t.has_key_of_type("ench", tag_id::LIST))
+    }
+
+    /// `ItemStack.isItemEnchantable()`.
+    #[must_use]
+    pub fn is_enchantable(&self, items: &ItemRegistry) -> bool {
+        self.is_item_tool(items) && !self.is_enchanted()
+    }
+
+    /// `ItemStack.addEnchantment(enchantment, level)`.
+    ///
+    /// Note: vanilla narrows `level` to `byte` before storing it as a `short`.
+    pub fn add_enchantment(&mut self, id: i16, level: i32) {
+        let tag = self.tag.get_or_insert_with(NbtCompound::new);
+        let mut list = if tag.has_key_of_type("ench", tag_id::LIST) {
+            tag.get_list("ench", tag_id::COMPOUND).clone()
+        } else {
+            mc_core::nbt::NbtList::new()
+        };
+        let mut entry = NbtCompound::new();
+        entry.set_short("id", id);
+        entry.set_short("lvl", i16::from(level as i8));
+        list.push(Tag::Compound(entry));
+        tag.insert("ench", Tag::List(list));
+    }
+
+    /// `ItemEnchantedBook.addEnchantment(stack, data)`: updates or appends to
+    /// `StoredEnchantments`.
+    pub fn add_stored_enchantment(&mut self, id: i16, level: i32) {
+        let tag = self.tag.get_or_insert_with(NbtCompound::new);
+        let mut list = if tag.has_key_of_type("StoredEnchantments", tag_id::LIST) {
+            tag.get_list("StoredEnchantments", tag_id::COMPOUND).clone()
+        } else {
+            mc_core::nbt::NbtList::new()
+        };
+        let mut found = false;
+        for i in 0..list.len() {
+            let entry = list.get_compound_at(i);
+            if entry.get_short("id") == id {
+                if i32::from(entry.get_short("lvl")) < level {
+                    let mut updated = entry.clone();
+                    updated.set_short("lvl", level as i16);
+                    list.set(i, Tag::Compound(updated));
+                }
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            let mut entry = NbtCompound::new();
+            entry.set_short("id", id);
+            entry.set_short("lvl", level as i16);
+            list.push(Tag::Compound(entry));
+        }
+        tag.insert("StoredEnchantments", Tag::List(list));
+    }
+
     /// `getMaxStackSize()` (1 for an unregistered item).
     #[must_use]
     pub fn max_stack_size(&self, items: &ItemRegistry) -> i32 {

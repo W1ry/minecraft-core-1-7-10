@@ -964,6 +964,14 @@ impl Server {
                             self.drop_item(index, Some(stack), false);
                         }
                     }
+                    if let Some((ex, ey, ez, name)) = self.world.take_open_enchantment_table() {
+                        self.players[index].display_gui_enchantment(
+                            &self.world,
+                            (ex, ey, ez),
+                            name,
+                            &self.items,
+                        );
+                    }
                     if used {
                         return;
                     }

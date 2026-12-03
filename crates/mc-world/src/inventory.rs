@@ -2202,6 +2202,468 @@ impl CraftingWindowOps for FurnaceContainer<'_, '_> {
     }
 }
 
+/// Slot count of `ContainerEnchantment` (1 table slot + 36 player slots).
+pub const ENCHANT_WINDOW_SLOTS: usize = 37;
+
+/// Maps a `ContainerEnchantment` window slot index (`0..37`) to a
+/// [`PlayerSlot`] (`Chest(0)` is the table's single slot).
+#[must_use]
+pub const fn enchant_window_slot(slot: usize) -> Option<PlayerSlot> {
+    match slot {
+        0 => Some(PlayerSlot::Chest(0)),
+        1..=27 => Some(PlayerSlot::Inventory(slot + 8)),
+        28..=36 => Some(PlayerSlot::Inventory(slot - 28)),
+        _ => None,
+    }
+}
+
+/// Result of `ContainerEnchantment.enchantItem`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnchantOutcome {
+    /// Whether `enchantItem` accepted the click and returned `true`.
+    pub accepted: bool,
+    /// `addExperienceLevel` delta (`-cost` when enchanted, `0` otherwise).
+    pub xp_level_delta: i32,
+}
+
+/// Delta produced by `EnchantmentWindow::detect_changes`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EnchantmentChanges {
+    /// Changed window slots (`S2F`).
+    pub slots: Vec<(i16, Option<ItemStack>)>,
+    /// The three enchantment level properties (`S31` properties `0..=2`).
+    pub properties: [(i16, i16); 3],
+}
+
+/// `ContainerEnchantment`: 1 enchanting slot (`0`) plus 36 player inventory
+/// slots (`1..=36`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnchantmentWindow {
+    /// `tableInventory` slot 0 (stack limit 1).
+    pub table_slot: Option<ItemStack>,
+    /// Enchanting table block coordinates.
+    pub pos: (i32, i32, i32),
+    /// Block id of `minecraft:enchanting_table` (116).
+    enchant_table_id: u16,
+    /// Block id of `minecraft:bookshelf` (47).
+    bookshelf_id: u16,
+    /// `ContainerEnchantment.rand`.
+    pub rand: mc_core::JavaRandom,
+    /// `ContainerEnchantment.nameSeed`.
+    pub name_seed: i64,
+    /// `ContainerEnchantment.enchantLevels[0..3]`.
+    pub enchant_levels: [i32; 3],
+    /// Last stacks sent to the player (`inventoryItemStacks`).
+    sent: Vec<Option<ItemStack>>,
+    /// Drag state for mode 5.
+    drag: DragState,
+    /// `Container.getCanCraft(player)`.
+    pub can_craft: bool,
+}
+
+impl EnchantmentWindow {
+    /// Creates a new `ContainerEnchantment` at `pos`.
+    #[must_use]
+    pub fn new(pos: (i32, i32, i32), enchant_table_id: u16, bookshelf_id: u16) -> Self {
+        Self::with_rand(
+            pos,
+            enchant_table_id,
+            bookshelf_id,
+            mc_core::JavaRandom::new_unseeded(),
+        )
+    }
+
+    /// Creates a new `ContainerEnchantment` with an explicit RNG (for tests).
+    #[must_use]
+    pub fn with_rand(
+        pos: (i32, i32, i32),
+        enchant_table_id: u16,
+        bookshelf_id: u16,
+        rand: mc_core::JavaRandom,
+    ) -> Self {
+        Self {
+            table_slot: None,
+            pos,
+            enchant_table_id,
+            bookshelf_id,
+            rand,
+            name_seed: 0,
+            enchant_levels: [0; 3],
+            sent: vec![None; ENCHANT_WINDOW_SLOTS],
+            drag: DragState::default(),
+            can_craft: true,
+        }
+    }
+
+    /// `ContainerEnchantment.canInteractWith`: table is still there and player
+    /// is within 8 blocks (`distSq <= 64.0`).
+    #[must_use]
+    pub fn can_interact_with(&self, block_at_pos: u16, player_pos: (f64, f64, f64)) -> bool {
+        if block_at_pos != self.enchant_table_id {
+            return false;
+        }
+        let dx = player_pos.0 - (f64::from(self.pos.0) + 0.5);
+        let dy = player_pos.1 - (f64::from(self.pos.1) + 0.5);
+        let dz = player_pos.2 - (f64::from(self.pos.2) + 0.5);
+        dx * dx + dy * dy + dz * dz <= 64.0
+    }
+
+    /// `ContainerEnchantment.onCraftMatrixChanged(tableInventory)`.
+    pub fn on_craft_matrix_changed(
+        &mut self,
+        chunks: &dyn crate::light::ChunkMap,
+        items: &ItemRegistry,
+    ) {
+        let Some(stack) = self.table_slot.as_ref() else {
+            self.enchant_levels = [0; 3];
+            return;
+        };
+        if !stack.is_enchantable(items) {
+            self.enchant_levels = [0; 3];
+            return;
+        }
+        self.name_seed = self.rand.next_long();
+
+        let (x, y, z) = self.pos;
+        let block_at = |bx: i32, by: i32, bz: i32| -> u16 {
+            if !(0..256).contains(&by) {
+                return 0;
+            }
+            chunks
+                .chunk(bx >> 4, bz >> 4)
+                .map_or(0, |c| c.block_id((bx & 15) as usize, by, (bz & 15) as usize))
+        };
+
+        let mut shelves = 0;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if (dz != 0 || dx != 0)
+                    && block_at(x + dx, y, z + dz) == 0
+                    && block_at(x + dx, y + 1, z + dz) == 0
+                {
+                    if block_at(x + dx * 2, y, z + dz * 2) == self.bookshelf_id {
+                        shelves += 1;
+                    }
+                    if block_at(x + dx * 2, y + 1, z + dz * 2) == self.bookshelf_id {
+                        shelves += 1;
+                    }
+                    if dx != 0 && dz != 0 {
+                        if block_at(x + dx * 2, y, z + dz) == self.bookshelf_id {
+                            shelves += 1;
+                        }
+                        if block_at(x + dx * 2, y + 1, z + dz) == self.bookshelf_id {
+                            shelves += 1;
+                        }
+                        if block_at(x + dx, y, z + dz * 2) == self.bookshelf_id {
+                            shelves += 1;
+                        }
+                        if block_at(x + dx, y + 1, z + dz * 2) == self.bookshelf_id {
+                            shelves += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        for slot in 0..3 {
+            self.enchant_levels[slot] = crate::enchant::calc_item_stack_enchantability(
+                &mut self.rand,
+                slot,
+                shelves,
+                stack,
+                items,
+            );
+        }
+    }
+
+    /// `ContainerEnchantment.enchantItem(player, id)`.
+    pub fn enchant_item(
+        &mut self,
+        button_id: i32,
+        player_xp_level: i32,
+        creative: bool,
+        chunks: &dyn crate::light::ChunkMap,
+        items: &ItemRegistry,
+        enchants: &crate::enchant::EnchantmentRegistry,
+    ) -> EnchantOutcome {
+        let Ok(idx) = usize::try_from(button_id) else {
+            return EnchantOutcome {
+                accepted: false,
+                xp_level_delta: 0,
+            };
+        };
+        if idx >= 3 {
+            return EnchantOutcome {
+                accepted: false,
+                xp_level_delta: 0,
+            };
+        }
+        let cost = self.enchant_levels[idx];
+        if cost <= 0 || !(player_xp_level >= cost || creative) {
+            return EnchantOutcome {
+                accepted: false,
+                xp_level_delta: 0,
+            };
+        }
+        let Some(stack) = self.table_slot.as_mut() else {
+            return EnchantOutcome {
+                accepted: false,
+                xp_level_delta: 0,
+            };
+        };
+        let list = crate::enchant::build_enchantment_list(
+            &mut self.rand,
+            stack,
+            cost,
+            items,
+            enchants,
+        );
+        let is_book = stack.item == 340;
+        if let Some(list) = list {
+            if is_book {
+                stack.item = 403;
+            }
+            let skip_idx = if is_book && list.len() > 1 {
+                Some(self.rand.next_int_bounded(list.len() as i32) as usize)
+            } else {
+                None
+            };
+            for (i, data) in list.iter().enumerate() {
+                if !is_book || Some(i) != skip_idx {
+                    if is_book {
+                        stack.add_stored_enchantment(i16::from(data.id), data.level);
+                    } else {
+                        stack.add_enchantment(i16::from(data.id), data.level);
+                    }
+                }
+            }
+            self.on_craft_matrix_changed(chunks, items);
+            EnchantOutcome {
+                accepted: true,
+                xp_level_delta: -cost,
+            }
+        } else {
+            EnchantOutcome {
+                accepted: true,
+                xp_level_delta: 0,
+            }
+        }
+    }
+
+    /// `getInventory()`: every slot, in window order.
+    #[must_use]
+    pub fn contents(&self, inv: &PlayerInventory) -> Vec<Option<ItemStack>> {
+        (0..ENCHANT_WINDOW_SLOTS)
+            .map(|slot| match enchant_window_slot(slot)? {
+                PlayerSlot::Chest(0) => self.table_slot.clone(),
+                PlayerSlot::Inventory(i) => inv.get(i).cloned(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `ContainerEnchantment.onCraftGuiOpened`: initial `(property_id, value)`
+    /// pairs (`0..=2` -> `enchantLevels[0..3]`).
+    #[must_use]
+    pub fn initial_properties(&self) -> [(i16, i16); 3] {
+        [
+            (0, self.enchant_levels[0] as i16),
+            (1, self.enchant_levels[1] as i16),
+            (2, self.enchant_levels[2] as i16),
+        ]
+    }
+
+    /// `ContainerEnchantment.detectAndSendChanges`: changed slots (`S2F`) and
+    /// the three enchantment level properties (`S31`).
+    pub fn detect_changes(&mut self, inv: &PlayerInventory) -> EnchantmentChanges {
+        let mut slots = Vec::new();
+        for slot in 0..self.sent.len() {
+            let current = match enchant_window_slot(slot) {
+                Some(PlayerSlot::Chest(0)) => self.table_slot.clone(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+            if self.sent[slot] != current {
+                self.sent[slot] = current.clone();
+                slots.push((slot as i16, current));
+            }
+        }
+        EnchantmentChanges {
+            slots,
+            properties: self.initial_properties(),
+        }
+    }
+
+    /// Updates `sent` without emitting `S2F` packets.
+    pub fn sync_sent(&mut self, inv: &PlayerInventory) {
+        for slot in 0..self.sent.len() {
+            self.sent[slot] = match enchant_window_slot(slot) {
+                Some(PlayerSlot::Chest(0)) => self.table_slot.clone(),
+                Some(PlayerSlot::Inventory(i)) => inv.get(i).cloned(),
+                _ => None,
+            };
+        }
+    }
+
+    /// `Container.slotClick(slotId, clickedButton, mode, player)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        chunks: &dyn crate::light::ChunkMap,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+    ) -> SlotClickResult {
+        let mut c = EnchantmentContainer {
+            window: self,
+            chunks,
+            items,
+        };
+        c.slot_click(inv, slot_id, clicked_button, mode, creative, items, recipes, ctx)
+    }
+
+    /// `ContainerEnchantment.onContainerClosed`: drops the cursor stack and
+    /// any item left in the table's slot.
+    pub fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        let mut dropped = Vec::new();
+        if let Some(cursor) = inv.cursor.take() {
+            dropped.push(cursor);
+        }
+        if let Some(stack) = self.table_slot.take() {
+            self.enchant_levels = [0; 3];
+            dropped.push(stack);
+        }
+        dropped
+    }
+}
+
+struct EnchantmentContainer<'a> {
+    window: &'a mut EnchantmentWindow,
+    chunks: &'a dyn crate::light::ChunkMap,
+    items: &'a ItemRegistry,
+}
+
+impl CraftingWindowOps for EnchantmentContainer<'_> {
+    fn slot_count(&self) -> usize {
+        ENCHANT_WINDOW_SLOTS
+    }
+    fn map_slot(&self, slot: usize) -> Option<PlayerSlot> {
+        enchant_window_slot(slot)
+    }
+    fn is_item_valid(&self, _slot: usize, _stack: &ItemStack, _items: &ItemRegistry) -> bool {
+        true
+    }
+    fn slot_stack_limit(&self, slot: usize) -> i32 {
+        if slot == 0 { 1 } else { STACK_LIMIT }
+    }
+    fn is_inventory_slot(&self, slot: usize) -> bool {
+        (1..ENCHANT_WINDOW_SLOTS).contains(&slot)
+    }
+    fn has_craft_result(&self) -> bool {
+        false
+    }
+    fn chest_get(&self, index: usize) -> Option<&ItemStack> {
+        if index == 0 {
+            self.window.table_slot.as_ref()
+        } else {
+            None
+        }
+    }
+    fn chest_set(&mut self, index: usize, stack: Option<ItemStack>) {
+        if index == 0 {
+            self.window.table_slot = stack;
+            // `InventoryBasic.setInventorySlotContents` calls `markDirty()`,
+            // then `Slot.putStack` calls `onSlotChanged()` -> `markDirty()`.
+            self.window.on_craft_matrix_changed(self.chunks, self.items);
+            self.window.on_craft_matrix_changed(self.chunks, self.items);
+        }
+    }
+    fn chest_decr(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        if index != 0 {
+            return None;
+        }
+        let stack = self.window.table_slot.as_mut()?;
+        let taken = if stack.size <= count {
+            self.window.table_slot.take()?
+        } else {
+            let t = stack.split(count);
+            if stack.size == 0 {
+                self.window.table_slot = None;
+            }
+            t
+        };
+        self.window.on_craft_matrix_changed(self.chunks, self.items);
+        Some(taken)
+    }
+    fn craft_matrix(&self) -> Option<&CraftingGrid> {
+        None
+    }
+    fn craft_matrix_mut(&mut self) -> Option<&mut CraftingGrid> {
+        None
+    }
+    fn craft_result(&self) -> Option<&ItemStack> {
+        None
+    }
+    fn craft_result_mut(&mut self) -> Option<&mut Option<ItemStack>> {
+        None
+    }
+    fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
+        &mut self.window.sent
+    }
+    fn drag_mut(&mut self) -> &mut DragState {
+        &mut self.window.drag
+    }
+    fn transfer_stack_in_slot(
+        &mut self,
+        inv: &mut PlayerInventory,
+        index: usize,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+        dropped: &mut Vec<(ItemStack, bool)>,
+    ) -> Option<ItemStack> {
+        let mut stack = self.stack(inv, index)?.clone();
+        let orig = stack.clone();
+
+        if index == 0 {
+            if !self.merge_item_stack(inv, &mut stack, 1, 37, true, items, recipes, ctx) {
+                return None;
+            }
+        } else {
+            if self.window.table_slot.is_some() {
+                return None;
+            }
+            if stack.tag.is_some() && stack.size == 1 {
+                self.put(inv, 0, Some(stack.clone()), items, recipes, ctx);
+                stack.size = 0;
+            } else if stack.size >= 1 {
+                let single = ItemStack::new(stack.item, 1, stack.damage());
+                self.put(inv, 0, Some(single), items, recipes, ctx);
+                stack.size -= 1;
+            }
+        }
+
+        if stack.size == 0 {
+            self.put(inv, index, None, items, recipes, ctx);
+        } else {
+            self.put(inv, index, Some(stack.clone()), items, recipes, ctx);
+        }
+
+        if stack.size == orig.size {
+            return None;
+        }
+
+        self.on_pickup_from_slot(inv, index, creative, items, recipes, ctx, dropped);
+        Some(orig)
+    }
+}
+
 fn can_add_item_to_slot(slot_stack: Option<&ItemStack>, stack: &ItemStack) -> bool {
     let Some(existing) = slot_stack else {
         return true;

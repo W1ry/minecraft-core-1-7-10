@@ -409,6 +409,11 @@ impl Server {
                     let exists = self.world.furnace_exists(fu.pos);
                     fu.can_interact_with(exists, player.pos)
                 }
+                Some(crate::inventory::OpenKind::Enchantment(en)) => {
+                    let (ex, ey, ez) = en.pos;
+                    let block = self.world.view().block_id(ex, ey, ez);
+                    en.can_interact_with(block, player.pos)
+                }
                 None => true,
             };
             if !can_interact {
@@ -639,6 +644,9 @@ impl Server {
             }
             PlayServerbound::ConfirmTransaction(p) => {
                 player.handle_confirm_transaction(&p);
+            }
+            PlayServerbound::EnchantItem(p) => {
+                player.handle_enchant_item(&mut self.world, &p, &self.items);
             }
             PlayServerbound::CreativeInventoryAction(p) => {
                 if let crate::inventory::CreativeOutcome::Dropped(stack) =

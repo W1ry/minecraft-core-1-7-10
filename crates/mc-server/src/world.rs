@@ -203,6 +203,8 @@ pub struct World {
     pub open_chests: Vec<mc_world::tile::OpenChestViewer>,
     /// Furnace smelting recipes and fuel burn times.
     pub furnace_recipes: mc_world::crafting::FurnaceRecipes,
+    /// Vanilla + mod enchantments.
+    pub enchantments: mc_world::enchant::EnchantmentRegistry,
     /// `playerEntities`: each player's entity id and feet (orbs fly to
     /// them).
     pub player_positions: Vec<(i32, [f64; 3])>,
@@ -216,6 +218,8 @@ pub struct World {
     open_chest: Option<mc_world::tile::ChestCoords>,
     /// Furnace GUI requested by `BlockFurnace.onBlockActivated`.
     open_furnace: Option<(i32, i32, i32)>,
+    /// Enchantment table GUI requested by `BlockEnchantmentTable.onBlockActivated`.
+    open_enchantment_table: Option<(i32, i32, i32, Option<String>)>,
     /// World spawn point (`SpawnX/Y/Z`).
     pub spawn: (i32, i32, i32),
 }
@@ -266,6 +270,7 @@ struct Recorded {
     open_workbench: Option<(i32, i32, i32)>,
     open_chest: Option<mc_world::tile::ChestCoords>,
     open_furnace: Option<(i32, i32, i32)>,
+    open_enchantment_table: Option<(i32, i32, i32, Option<String>)>,
 }
 
 impl Recorded {
@@ -283,6 +288,7 @@ impl Recorded {
             open_workbench: view.open_workbench.take(),
             open_chest: view.open_chest.take(),
             open_furnace: view.open_furnace.take(),
+            open_enchantment_table: view.open_enchantment_table.take(),
         }
     }
 }
@@ -331,6 +337,7 @@ impl World {
             player_boxes: Vec::new(),
             open_chests: Vec::new(),
             furnace_recipes: mc_world::crafting::FurnaceRecipes::vanilla(),
+            enchantments: mc_world::enchant::EnchantmentRegistry::vanilla(),
             player_positions: Vec::new(),
             block_events: mc_world::tile::BlockEventQueue::default(),
             sent_block_events: Vec::new(),
@@ -339,6 +346,7 @@ impl World {
             open_workbench: None,
             open_chest: None,
             open_furnace: None,
+            open_enchantment_table: None,
             spawn: (0, 4, 0),
         }
     }
@@ -366,6 +374,18 @@ impl World {
     /// Consumes a furnace open request recorded by `BlockFurnace.onBlockActivated`.
     pub fn take_open_furnace(&mut self) -> Option<(i32, i32, i32)> {
         self.open_furnace.take()
+    }
+
+    /// Consumes an enchantment table open request recorded by
+    /// `BlockEnchantmentTable.onBlockActivated`.
+    pub fn take_open_enchantment_table(&mut self) -> Option<(i32, i32, i32, Option<String>)> {
+        self.open_enchantment_table.take()
+    }
+
+    /// Read-only `ChunkMap` view of loaded columns.
+    #[must_use]
+    pub fn chunk_map(&self) -> &Columns {
+        &self.columns
     }
 
     /// Whether a furnace tile entity exists at `(x, y, z)`.
@@ -871,6 +891,7 @@ impl World {
             open_workbench,
             open_chest,
             open_furnace,
+            open_enchantment_table,
         } = recorded;
         if open_workbench.is_some() {
             self.open_workbench = open_workbench;
@@ -880,6 +901,9 @@ impl World {
         }
         if open_furnace.is_some() {
             self.open_furnace = open_furnace;
+        }
+        if open_enchantment_table.is_some() {
+            self.open_enchantment_table = open_enchantment_table;
         }
         for e in block_events {
             self.block_events.add(e);

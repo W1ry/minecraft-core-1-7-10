@@ -19,6 +19,9 @@ mod entity_item;
 #[rustfmt::skip]
 mod crafting_vectors;
 mod crafting;
+#[rustfmt::skip]
+mod enchant_vectors;
+mod enchant;
 
 use std::collections::HashMap;
 
