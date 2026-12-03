@@ -2470,6 +2470,106 @@ async fn a_survival_player_fills_a_cauldron_and_takes_a_water_bottle() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_dragon_egg_teleports_when_right_clicked() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-egg-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    walk_east(&mut alex, &alex_spawn, 0).await;
+    let (x, z) = (feet.0.floor() as i32 + 2, feet.2.floor() as i32);
+    wait_for_chunk(&mut alex, (x >> 4, z >> 4)).await;
+    let stack = |id: i16| ItemStackWire {
+        item_id: id,
+        count: 64,
+        damage: 0,
+        tag: None,
+    };
+    let click = |y: i32, id: i16| serverbound::PlayerBlockPlacement {
+        x,
+        y: y as u8,
+        z,
+        direction: 1,
+        stack: Some(stack(id)),
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    };
+    // A stone pillar (y 4..=9) with the egg on top at y 10: every spot the
+    // egg can teleport to (within 7 blocks up or down) is in the world.
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stack(1)),
+        })
+        .await;
+    for y in 3..9 {
+        steve.play(click(y, 1)).await;
+    }
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stack(122)),
+        })
+        .await;
+    steve.play(click(9, 122)).await;
+    let egg = (x, 10, z);
+    assert_eq!(block_change_at(&mut alex, egg).await.block_id, 122);
+
+    // Right-clicking the egg (onBlockActivated consumes the click, so
+    // nothing is placed): Alex sees it leave its spot and appear at another.
+    steve.play(click(10, 122)).await;
+    let (mut gone, mut moved_to) = (false, None);
+    while !gone || moved_to.is_none() {
+        let changes = next_matching(&mut alex, |p| match p {
+            PlayClientbound::BlockChange(b) => {
+                Some(vec![((b.x, i32::from(b.y), b.z), b.block_id)])
+            }
+            PlayClientbound::MultiBlockChange(m) => Some(
+                m.records
+                    .iter()
+                    .map(|&(pos, state)| {
+                        let at = (
+                            m.chunk_x * 16 + i32::from(pos >> 12),
+                            i32::from(pos & 255),
+                            m.chunk_z * 16 + i32::from((pos >> 8) & 15),
+                        );
+                        (at, i32::from(state >> 4))
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .await;
+        for (at, id) in changes {
+            if at == egg && id == 0 {
+                gone = true;
+            } else if at != egg && id == 122 && moved_to.is_none() {
+                moved_to = Some(at);
+            }
+        }
+    }
+    let to = moved_to.unwrap();
+    assert!(
+        (to.0 - x).abs() <= 15 && (to.1 - 10).abs() <= 7 && (to.2 - z).abs() <= 15,
+        "teleported to {to:?}"
+    );
+    drop(alex);
+    drop(steve);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;
 

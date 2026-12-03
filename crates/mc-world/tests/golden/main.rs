@@ -1137,6 +1137,10 @@ fn lighting_matches_vanilla() {
                 let got = tile.map_or((-2, 0), |t| (t.item.map_or(-1, i32::from), t.data));
                 assert_eq!(got, (a[3], a[4]), "step {step}: {name} {a:?}");
             }
+            "block_is" => {
+                let got = (light.block_id(a[0], a[1], a[2]), light.block_metadata(a[0], a[1], a[2]));
+                assert_eq!(got, (a[3] as u16, a[4] as u8), "step {step}: {name} {a:?}");
+            }
             "sign" => {
                 let got = light
                     .sign_tile_at(a[0], a[1], a[2])

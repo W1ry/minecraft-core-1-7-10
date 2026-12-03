@@ -485,6 +485,22 @@ public class McWorldLightGolden {
         }
     }
 
+    /** Where the one dragon egg in the loaded chunks is (null: none);
+     *  checked by the replay as a `block_is` op. */
+    static int[] findEgg() {
+        int[] found = null;
+        for (int x = -32; x < 48; x++)
+            for (int z = -32; z < 48; z++)
+                for (int y = 0; y < 256; y++)
+                    if (Block.getIdFromBlock(world.getBlock(x, y, z)) == 122) {
+                        if (found != null) throw new IllegalStateException("two dragon eggs");
+                        found = new int[] {x, y, z};
+                    }
+        if (found != null) op("block_is", found[0], found[1], found[2], 122, world.getBlockMetadata(found[0], found[1], found[2]));
+        System.err.println("dragon egg at " + (found == null ? "none" : found[0] + "," + found[1] + "," + found[2]));
+        return found;
+    }
+
     /** The sign tile entity in the chunk's map (no getTileEntity, which
      *  would create one): 1 when editable, 0 when not, -2 when none. */
     static void sign(int x, int y, int z) {
@@ -3048,6 +3064,116 @@ public class McWorldLightGolden {
         snapshot();
         fill(1, 70, 1, 14, 76, 14, 0, 0);
         ticks(2);
+        snapshot();
+
+        // A dragon egg teleported next to an unsupported sand block: the egg
+        // is set with flag 2, so the sand is not told and stays up. The
+        // target is found ahead by replaying func_150019_m's draws on a
+        // Random with the same seed; stone holds the egg there.
+        {
+            fill(1, 196, 1, 14, 204, 14, 0, 0);
+            fill(8, 200, 8, 8, 200, 8, 122, 0);
+            java.util.Random r = new java.util.Random(4242);
+            int[] t = null;
+            for (int i = 0; i < 1000 && t == null; i++) {
+                int tx = 8 + r.nextInt(16) - r.nextInt(16);
+                int ty = 200 + r.nextInt(8) - r.nextInt(8);
+                int tz = 8 + r.nextInt(16) - r.nextInt(16);
+                if (world.getBlock(tx, ty, tz).getMaterial() == net.minecraft.block.material.Material.air) t = new int[] {tx, ty, tz};
+            }
+            fill(t[0], t[1] - 1, t[2], t[0], t[1] - 1, t[2], 1, 0);
+            fill(t[0] + 1, t[1], t[2], t[0] + 1, t[1], t[2], 12, 0);
+            seed(4242);
+            activate(8, 200, 8);
+            ticks(10);
+            snapshot();
+            fill(t[0], t[1] - 1, t[2], t[0] + 1, t[1], t[2], 0, 0);
+            fill(-32, 190, -32, 47, 210, 47, 0, 0);
+        }
+
+        // Dragon eggs (BlockDragonEgg) with a seeded World.rand, high above
+        // the other scenes: teleported by right-clicks and left-clicks over
+        // a stone floor with a stone box and a wall around (spots that are
+        // not air make the search try again), keeping their metadata,
+        // falling where they land in the air (as entities, or instantly
+        // where the neighbourhood is not loaded); staying when all 1000
+        // tries hit stone or cobwebs; lost when the spot found is above the world.
+        fill(-32, 136, -32, 47, 175, 47, 0, 0);
+        fill(-32, 142, -32, 47, 149, 47, 1, 0);
+        fill(2, 150, 2, 6, 154, 6, 1, 0);
+        fill(-4, 150, 10, 12, 152, 12, 1, 0);
+        fill(-12, 150, -8, -8, 150, -2, 9, 0);
+        seed(2024);
+        setBlock(4, 150, 4, 122, 3);
+        ticks(6);
+        activate(4, 150, 4);
+        int[] egg = findEgg();
+        snapshot();
+        for (int i = 0; i < 5; i++) {
+            ticks(40);
+            egg = findEgg();
+            if (i % 2 == 0) activate(egg[0], egg[1], egg[2]);
+            else clickBlock(egg[0], egg[1], egg[2]);
+            findEgg();
+            snapshot();
+        }
+        ticks(40);
+        findEgg();
+        snapshot();
+        fill(-32, 136, -32, 47, 175, 47, 0, 0);
+        fill(-12, 136, -12, 20, 142, 20, 1, 0);
+        fill(-12, 143, -12, 20, 152, 20, 30, 0);
+        seed(2);
+        setBlock(4, 144, 4, 122, 7);
+        activate(4, 144, 4);
+        clickBlock(4, 144, 4);
+        findEgg();
+        ticks(6);
+        // With the cobwebs gone and still water on the floor, the next
+        // teleport draws from the random after those 2 x 1000 tries; the
+        // egg set with flag 2 leaves the water beside it still.
+        fill(-12, 143, -12, 20, 152, 20, 0, 0);
+        fill(-12, 143, -12, 20, 143, 20, 9, 0);
+        setBlock(4, 144, 4, 122, 7);
+        activate(4, 144, 4);
+        findEgg();
+        ticks(40);
+        egg = findEgg();
+        snapshot();
+        setBlock(egg[0], egg[1], egg[2], 0, 0);
+        fill(-12, 136, -12, 20, 152, 20, 0, 0);
+        fill(-12, 244, -12, 20, 255, 20, 1, 0);
+        setBlock(4, 251, 4, 122, 0);
+        activate(4, 251, 4);
+        findEgg();
+        ticks(6);
+        snapshot();
+        fill(-12, 244, -12, 20, 255, 20, 0, 0);
+
+        // Falling dragon eggs (as entities with metadata 0 where every chunk
+        // within 32 blocks is loaded): onto the ground, through water to its
+        // floor, onto a torch (dropped as an item), once the block under it
+        // goes; and instantly (metadata 0, flag 2: the still water beside
+        // it stays still) where the neighbourhood is not loaded.
+        fill(-16, 142, -16, 31, 149, 31, 1, 0);
+        fill(9, 150, 4, 11, 151, 6, 9, 0);
+        setBlock(4, 150, 12, 50, 5);
+        fill(21, 150, 20, 21, 150, 20, 9, 0);
+        seed(5150);
+        setBlock(4, 156, 4, 122, 5);
+        setBlock(10, 156, 5, 122, 0);
+        setBlock(4, 155, 12, 122, 0);
+        setBlock(20, 156, 20, 122, 5);
+        setBlock(44, 155, 44, 122, 0);
+        setBlock(13, 150, 13, 1, 0);
+        setBlock(13, 151, 13, 122, 0);
+        ticks(5);
+        snapshot();
+        setBlock(13, 150, 13, 0, 0);
+        ticks(60);
+        snapshot();
+        fill(-32, 136, -32, 47, 175, 47, 0, 0);
+        ticks(10);
         snapshot();
 
         // Cake: placed only on solid materials, eaten slice by slice by

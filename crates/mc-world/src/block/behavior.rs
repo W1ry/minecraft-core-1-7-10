@@ -777,6 +777,12 @@ pub trait BlockBehavior: Send + Sync + Debug {
         None
     }
 
+    /// Why this block's `onBlockClicked` cannot run here yet.
+    fn refuse_click(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let _ = (w, x, y, z);
+        None
+    }
+
     /// `onBlockDestroyedByPlayer(metadata)`, after a player removed it.
     fn on_block_destroyed_by_player(
         &self,
@@ -1849,6 +1855,173 @@ impl BlockBehavior for Falling {
 
     fn damage_dropped(&self, metadata: u8) -> i32 {
         if self.sand { i32::from(metadata) } else { 0 }
+    }
+}
+
+/// `BlockDragonEgg`: falls like sand (`func_150018_e`) and teleports when
+/// a player hits or right-clicks it (`func_150019_m`).
+#[derive(Debug)]
+struct DragonEgg {
+    id: u16,
+}
+
+impl DragonEgg {
+    /// `func_150019_m`'s search, drawing from `rand` as `World.rand`: the
+    /// first of up to 1000 random spots nearby whose block is air (`None`:
+    /// the egg stays). Outside the world `getBlock` is air too.
+    fn teleport_target(
+        &self,
+        w: &dyn BlockWorld,
+        rand: &mut mc_core::JavaRandom,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<(i32, i32, i32)> {
+        if w.block(x, y, z) != self.id {
+            return None;
+        }
+        for _ in 0..1000 {
+            let tx = x + rand.next_int_bounded(16) - rand.next_int_bounded(16);
+            let ty = y + rand.next_int_bounded(8) - rand.next_int_bounded(8);
+            let tz = z + rand.next_int_bounded(16) - rand.next_int_bounded(16);
+            let id = w.block(tx, ty, tz);
+            if w.blocks().def(id).is_none_or(|d| d.material.name == "air") {
+                return Some((tx, ty, tz));
+            }
+        }
+        None
+    }
+
+    /// Whether `setBlock` can put a block at a position at all (`World`
+    /// refuses outside the world).
+    fn in_world(x: i32, y: i32, z: i32) -> bool {
+        (-30_000_000..30_000_000).contains(&x)
+            && (-30_000_000..30_000_000).contains(&z)
+            && (0..256).contains(&y)
+    }
+
+    /// Why the teleport would need behaviour that is not ported: the egg
+    /// set at its target (a target in a chunk that is not loaded, which
+    /// vanilla would load or generate, is refused here) and the old spot
+    /// set to air.
+    fn refuse_teleport(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        let mut rand = w.rand_snapshot();
+        let (tx, ty, tz) = self.teleport_target(w, &mut rand, x, y, z)?;
+        if Self::in_world(tx, ty, tz)
+            && let Some(what) = w.check_edit(tx, ty, tz, self.id)
+        {
+            return Some(what);
+        }
+        w.check_edit(x, y, z, 0)
+    }
+
+    /// `func_150019_m` on the server: the egg moves to the target with its
+    /// metadata (flag 2) and its old spot becomes air. A target outside the
+    /// world takes no block, so the egg is lost. (The client's particle
+    /// loop does not run on the server and draws nothing from its random.)
+    fn teleport(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let mut rand = w.rand_snapshot();
+        let target = self.teleport_target(&*w, &mut rand, x, y, z);
+        *w.rand() = rand;
+        if let Some((tx, ty, tz)) = target {
+            let meta = i32::from(w.metadata(x, y, z));
+            w.set_block_with_flags(tx, ty, tz, self.id, meta, 2);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+}
+
+impl BlockBehavior for DragonEgg {
+    fn ports(&self, hook: &str) -> bool {
+        // (getItem is the client's pick-block.)
+        matches!(
+            hook,
+            "updateTick"
+                | "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "onBlockActivated"
+                | "onBlockClicked"
+                | "tickRate"
+                | "getItem"
+        )
+    }
+
+    fn tick_rate(&self, _w: &dyn BlockWorld) -> i32 {
+        5
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let delay = self.tick_rate(&*w);
+        w.schedule_update(x, y, z, self.id, delay);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        let delay = self.tick_rate(&*w);
+        w.schedule_update(x, y, z, self.id, delay);
+    }
+
+    /// The fall removes the egg and places it lower down: both edits must
+    /// be ported (as for [`Falling`]).
+    fn refuse_tick(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        if !(can_fall_below(w, x, y - 1, z) && y >= 0) {
+            return None;
+        }
+        if let Some(what) = w.check_edit(x, y, z, 0) {
+            return Some(what);
+        }
+        let land = Falling::landing(w, x, y - 1, z);
+        if land > 0 {
+            return w.check_edit(x, land, z, self.id);
+        }
+        None
+    }
+
+    /// `func_150018_e`.
+    fn update_tick(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if !(can_fall_below(w, x, y - 1, z) && y >= 0) {
+            return;
+        }
+        // fallInstantly is only set by world generation.
+        if w.chunks_exist(x - 32, y - 32, z - 32, x + 32, y + 32, z + 32) {
+            // new EntityFallingBlock(world, x, y, z, this): metadata 0.
+            w.spawn_falling_block(
+                f64::from(x as f32 + 0.5),
+                f64::from(y as f32 + 0.5),
+                f64::from(z as f32 + 0.5),
+                self.id,
+                0,
+            );
+        } else {
+            set_block_to_air(w, x, y, z);
+            let land = Falling::landing(w, x, y, z);
+            if land > 0 {
+                w.set_block_with_flags(x, land, z, self.id, 0, 2);
+            }
+        }
+    }
+
+    fn refuse_activate(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        self.refuse_teleport(w, x, y, z)
+    }
+
+    fn refuse_click(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        self.refuse_teleport(w, x, y, z)
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        self.teleport(w, x, y, z);
+        true
+    }
+
+    fn on_block_clicked(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        self.teleport(w, x, y, z);
     }
 }
 
@@ -9210,6 +9383,7 @@ pub(crate) fn vanilla_behavior(
         "BlockVine" => Arc::new(Vine { id }),
         "BlockCactus" => Arc::new(Stalk { id, cactus: true }),
         "BlockReed" => Arc::new(Stalk { id, cactus: false }),
+        "BlockDragonEgg" => Arc::new(DragonEgg { id }),
         "BlockSand" | "BlockGravel" => Arc::new(Falling {
             id,
             sand: class == "BlockSand",
