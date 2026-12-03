@@ -39,14 +39,17 @@ Original MCP v9.08 Java source: `c:\Users\User\Desktop\1710\src\minecraft\net\mi
   3. Check off items in `docs/rust-migration/06_Migration_Checklist.md`.
   4. Log any vanilla quirks in `docs/rust-migration/07_Vanilla_Quirks.md` (kept/fixed).
 
-## 5. External Review (Antigravity)
-Run ONLY when explicitly requested or when closing a major milestone (worldgen, mobs, etc.):
+## 5. Offloading Work & Review to Antigravity
+Delegate heavy work to the `antigravity` CLI to save Claude Code quota — not only read-only review but also working mode. Recommended for: analysing large parts of the Java 1.7.10 sources, planning complex merges, generating boilerplate and mechanical edits, drafting a whole checklist step, and reviews.
+- **Working mode:** run it in its own git worktree (`git worktree add ../ag-<task> -b ag-<task> <base>`) with `--mode accept-edits`, a brief written to a file (`-p "$(cat brief.md)"`), and `--print-timeout` large enough for the task. Tell it to follow this file, not to commit or push, and to report files changed, golden coverage, mutations and test/clippy results.
+- **Before merging its work:** verify it like any other change — read the diff against the Java source, check for stubs and for a mutation left applied after an interrupted run, run your own mutation checks on its rules and extend the goldens until each is caught, then the Definition of Done (§4). Commit on its branch, then merge.
+- **Review:** run it read-only when explicitly requested or when closing a major milestone (worldgen, mobs, etc.):
 ```bash
 git diff <milestone-base>..HEAD -- . ':!**/vectors.rs' > .tmp_review.diff
 antigravity --mode plan --print-timeout 900s -p "Review .tmp_review.diff against docs/rust-migration/ for Minecraft 1.7.10 (protocol 5) 1-to-1 parity, wire-format bugs, panics on untrusted input, and Rust performance issues. Do not modify files. List only concrete CRITICAL and WARNING issues with file:line."
 rm .tmp_review.diff
 ```
-Verify every finding against code + Java source before acting; fix all confirmed CRITICALs. If unavailable/quota exhausted, self-review and note it in the report.
+Verify every finding against code + Java source before acting; fix all confirmed CRITICALs. If unavailable/quota exhausted, do the work or self-review in Claude Code and note it in the report.
 
 ## 6. Token & Context Discipline
 - Never read large files whole; use `Grep` + targeted line ranges.
