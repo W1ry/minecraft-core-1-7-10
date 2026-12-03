@@ -390,6 +390,81 @@ impl FurnaceTile {
     }
 }
 
+/// `TileEntityEnderChest`: the lid of an ender chest. Its items are the
+/// opening player's own (`InventoryEnderChest`); only the base tile entity
+/// (`id`, `x`, `y`, `z`) is saved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnderChestTile {
+    /// Identity in the ticking list (`getTileEntity(..) == this`).
+    pub serial: u64,
+    /// `field_145972_a`: the lid angle (`0..=1`).
+    pub lid_angle: f32,
+    /// `prevLidAngle`.
+    pub prev_lid_angle: f32,
+    /// `field_145973_j`: how many players have it open.
+    pub num_using_players: i32,
+    /// `field_145974_k`: ticks since it was created (a block event every 20).
+    pub ticks: i32,
+}
+
+impl Default for EnderChestTile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EnderChestTile {
+    /// `new TileEntityEnderChest()`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            lid_angle: 0.0,
+            prev_lid_angle: 0.0,
+            num_using_players: 0,
+            ticks: 0,
+        }
+    }
+
+    /// `TileEntity.writeToNBT`: `id` (`EnderChest`), `x`, `y`, `z`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "EnderChest");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        c
+    }
+
+    /// `readFromNBT` of an `EnderChest` tile entity: its position and itself.
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "EnderChest" {
+            return None;
+        }
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), Self::new()))
+    }
+
+    /// `func_145971_a(player)`: the tile is still the one in the world
+    /// (`still_there`) and the player's feet are within 8 blocks of its
+    /// middle (`getDistanceSq <= 64`).
+    #[must_use]
+    pub fn usable_by(
+        still_there: bool,
+        (x, y, z): (i32, i32, i32),
+        player_pos: (f64, f64, f64),
+    ) -> bool {
+        if !still_there {
+            return false;
+        }
+        let dx = player_pos.0 - (f64::from(x) + 0.5);
+        let dy = player_pos.1 - (f64::from(y) + 0.5);
+        let dz = player_pos.2 - (f64::from(z) + 0.5);
+        dx * dx + dy * dy + dz * dz <= 64.0
+    }
+}
+
 /// Coordinates of a single or double chest (`(upper, lower)`).
 pub type ChestCoords = ((i32, i32, i32), Option<(i32, i32, i32)>);
 
@@ -987,6 +1062,63 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         c.notes.get_mut(&local_key(x, y, z))
     }
 
+    /// The ender chest tile entity at a position.
+    #[must_use]
+    pub fn ender_chest_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&EnderChestTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .ender_chests
+            .get(&local_key(x, y, z))
+    }
+
+    /// Mutable access to the ender chest tile entity at a position.
+    pub fn ender_chest_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut EnderChestTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.ender_chests.get_mut(&local_key(x, y, z))
+    }
+
+    /// `TileEntityEnderChest.func_145969_a` (`InventoryEnderChest.openChest`)
+    /// on the tile at a position with identity `serial`: one more player,
+    /// and block event 1 with the count.
+    pub fn open_ender_chest_tile(&mut self, (x, y, z): (i32, i32, i32), serial: u64) {
+        self.ender_chest_users(x, y, z, serial, 1);
+    }
+
+    /// `TileEntityEnderChest.func_145970_b` (`InventoryEnderChest.closeChest`):
+    /// one player less, and block event 1 with the count.
+    pub fn close_ender_chest_tile(&mut self, (x, y, z): (i32, i32, i32), serial: u64) {
+        self.ender_chest_users(x, y, z, serial, -1);
+    }
+
+    /// Changes the count of the tile with identity `serial` (a tile that
+    /// left the world has nobody left to tell).
+    fn ender_chest_users(&mut self, x: i32, y: i32, z: i32, serial: u64, delta: i32) {
+        // Blocks.ender_chest, whatever stands there now.
+        let Some(block) = self.blocks.id_from_name("ender_chest") else {
+            return;
+        };
+        let Some(t) = self
+            .ender_chest_tile_mut(x, y, z)
+            .filter(|t| t.serial == serial)
+        else {
+            return;
+        };
+        t.num_using_players += delta;
+        let count = t.num_using_players;
+        self.block_events.push(BlockEvent {
+            pos: (x, y, z),
+            block,
+            id: 1,
+            param: count,
+        });
+    }
+
     /// `TileEntityChest.openChest()`: increments `numPlayersUsing`, queues
     /// block event 1, and notifies neighbours at `(x, y, z)` and `(x, y - 1, z)`.
     pub fn open_chest_tile(&mut self, x: i32, y: i32, z: i32) {
@@ -1067,6 +1199,11 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 .is_some_and(|t| t.serial == serial)
             {
                 self.update_daylight_detector_tile(pos);
+            } else if self
+                .ender_chest_tile_at(pos.0, pos.1, pos.2)
+                .is_some_and(|t| t.serial == serial)
+            {
+                self.update_ender_chest_tile(pos);
             }
             let still = self
                 .piston_tile_at(pos.0, pos.1, pos.2)
@@ -1079,6 +1216,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     .is_some_and(|t| t.serial == serial)
                 || self
                     .daylight_detector_tile_at(pos.0, pos.1, pos.2)
+                    .is_some_and(|t| t.serial == serial)
+                || self
+                    .ender_chest_tile_at(pos.0, pos.1, pos.2)
                     .is_some_and(|t| t.serial == serial);
             if still {
                 i += 1;
@@ -1171,6 +1311,57 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         self.set_metadata_with_notify(x, y, z, i32::from(meta), 2);
         if let Some(tile) = tile {
             self.store_furnace_tile(x, y, z, tile);
+        }
+    }
+
+    /// `TileEntityEnderChest.updateEntity`: block event 1 with the count
+    /// every 20 ticks, then the lid opening or closing with its sounds.
+    fn update_ender_chest_tile(&mut self, (x, y, z): (i32, i32, i32)) {
+        use crate::block::behavior::BlockWorld;
+        let Some(mut t) = self.ender_chest_tile_at(x, y, z).copied() else {
+            return;
+        };
+        t.ticks = t.ticks.wrapping_add(1);
+        // `++field_145974_k % 20 * 4 == 0` is `(k % 20) * 4 == 0`.
+        if (t.ticks % 20) * 4 == 0
+            && let Some(block) = self.blocks.id_from_name("ender_chest")
+        {
+            self.block_events.push(BlockEvent {
+                pos: (x, y, z),
+                block,
+                id: 1,
+                param: t.num_using_players,
+            });
+        }
+        t.prev_lid_angle = t.lid_angle;
+        let step = 0.1_f32;
+        let (sx, sy, sz) = (f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5);
+        if t.num_using_players > 0 && t.lid_angle == 0.0 {
+            let pitch = self.rand().next_float() * 0.1 + 0.9;
+            self.play_sound("random.chestopen", sx, sy, sz, 0.5, pitch);
+        }
+        if (t.num_using_players == 0 && t.lid_angle > 0.0)
+            || (t.num_using_players > 0 && t.lid_angle < 1.0)
+        {
+            let prev = t.lid_angle;
+            if t.num_using_players > 0 {
+                t.lid_angle += step;
+            } else {
+                t.lid_angle -= step;
+            }
+            if t.lid_angle > 1.0 {
+                t.lid_angle = 1.0;
+            }
+            if t.lid_angle < 0.5 && prev >= 0.5 {
+                let pitch = self.rand().next_float() * 0.1 + 0.9;
+                self.play_sound("random.chestclosed", sx, sy, sz, 0.5, pitch);
+            }
+            if t.lid_angle < 0.0 {
+                t.lid_angle = 0.0;
+            }
+        }
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.ender_chests.insert(local_key(x, y, z), t);
         }
     }
 
@@ -1433,6 +1624,24 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
         c.modified = true;
         c.chests.remove(&local_key(x, y, z))
+    }
+
+    pub(crate) fn store_ender_chest_tile(&mut self, x: i32, y: i32, z: i32, t: EnderChestTile) {
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.ender_chests.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_ender_chest_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<EnderChestTile> {
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.ender_chests.remove(&local_key(x, y, z))
     }
 
     pub(crate) fn store_furnace_tile(&mut self, x: i32, y: i32, z: i32, t: FurnaceTile) {

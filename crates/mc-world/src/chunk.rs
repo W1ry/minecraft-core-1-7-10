@@ -75,6 +75,8 @@ pub struct Chunk {
     pub signs: rustc_hash::FxHashMap<u16, crate::tile::SignTile>,
     /// `TileEntityJukebox`es, by [`crate::tile::local_key`].
     pub jukeboxes: rustc_hash::FxHashMap<u16, crate::tile::JukeboxTile>,
+    /// `TileEntityEnderChest`s, by [`crate::tile::local_key`].
+    pub ender_chests: rustc_hash::FxHashMap<u16, crate::tile::EnderChestTile>,
 }
 
 impl Chunk {
@@ -111,6 +113,7 @@ impl Chunk {
             flower_pots: rustc_hash::FxHashMap::default(),
             signs: rustc_hash::FxHashMap::default(),
             jukeboxes: rustc_hash::FxHashMap::default(),
+            ender_chests: rustc_hash::FxHashMap::default(),
         }
     }
 

@@ -3,7 +3,7 @@
 //! Loading reads position, rotation, health, food, experience, game mode,
 //! flight and the inventory. Saving starts from the previously loaded compound so that
 //! everything this server does not simulate yet (attributes,
-//! potion effects, bed spawn, ender chest, riding) survives a round trip
+//! potion effects, bed spawn, riding) survives a round trip
 //! unchanged, overwrites the keys it owns, and fills any missing vanilla
 //! key with the value a new `EntityPlayerMP` would write.
 
@@ -116,6 +116,7 @@ impl Player {
         self.entity.set_air(self.air as i16);
         // EntityPlayer: Inventory + SelectedItemSlot.
         self.inventory.read_player_nbt(nbt, items);
+        self.ender_inventory.read_player_nbt(nbt, items);
         self.saved = Some(nbt.clone());
         if let Some(p) = pos {
             self.pos = p;
@@ -146,7 +147,6 @@ impl Player {
         default("Sleeping", Tag::Byte(0));
         default("SleepTimer", Tag::Short(0));
         default("Score", Tag::Int(0));
-        default("EnderItems", Tag::List(NbtList::default()));
 
         c.insert(
             "Pos",
@@ -202,6 +202,7 @@ impl Player {
         abilities.set_float("walkSpeed", caps.walk_speed);
         c.set_compound("abilities", abilities);
         c.set_int("playerGameType", self.game_type.id());
+        self.ender_inventory.write_player_nbt(&mut c);
         c
     }
 }

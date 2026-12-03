@@ -53,6 +53,7 @@ public class McWorldLightGolden {
     static int snapshotCount = 0;
     static String chestNbtHex = "";
     static String furnaceNbtHex = "";
+    static String enderChestNbtHex = "";
 
     static class Provider implements IChunkProvider {
         final World world;
@@ -946,6 +947,57 @@ public class McWorldLightGolden {
         ((TileEntityChest) world.getTileEntity(x, y, z)).closeChest();
     }
 
+    /** The inventory the player's displayGUIChest was last given. */
+    static net.minecraft.inventory.IInventory guiOpened;
+
+    /** BlockEnderChest.onBlockActivated by the player: whether it was used,
+     *  whether displayGUIChest ran, and whether it got the player's own
+     *  InventoryEnderChest named "container.enderchest" (27 slots, not
+     *  custom). An opened window is then a real ContainerChest (its
+     *  constructor runs openChest), as EntityPlayerMP.displayGUIChest makes. */
+    static void enderActivate(int x, int y, int z) {
+        guiOpened = null;
+        boolean r = world.getBlock(x, y, z).onBlockActivated(world, x, y, z, player, 1, 0.5F, 0.5F, 0.5F);
+        boolean opened = guiOpened != null;
+        boolean own = opened && guiOpened == player.getInventoryEnderChest()
+            && "container.enderchest".equals(guiOpened.getInventoryName())
+            && guiOpened.getSizeInventory() == 27 && !guiOpened.isCustomInventoryName();
+        op("ender_activate", x, y, z, r ? 1 : 0, opened ? 1 : 0, own ? 1 : 0);
+        if (opened) player.openContainer = new net.minecraft.inventory.ContainerChest(player.inventory, guiOpened);
+    }
+
+    /** The player's ender chest window closes (ContainerChest.onContainerClosed). */
+    static void enderGuiClose() {
+        op("ender_gui_close");
+        player.openContainer.onContainerClosed(player);
+        player.openContainer = player.inventoryContainer;
+    }
+
+    /** Another player opens or closes the ender chest (func_145969_a / func_145970_b). */
+    static void enderOpen(int x, int y, int z) {
+        op("ender_open", x, y, z);
+        ((net.minecraft.tileentity.TileEntityEnderChest) world.getTileEntity(x, y, z)).func_145969_a();
+    }
+
+    static void enderClose(int x, int y, int z) {
+        op("ender_close", x, y, z);
+        ((net.minecraft.tileentity.TileEntityEnderChest) world.getTileEntity(x, y, z)).func_145970_b();
+    }
+
+    /** setChestTileEntity with the tile now at (x, y, z) (on = 0: null). */
+    static void enderAssociate(int x, int y, int z, int on) {
+        op("ender_associate", x, y, z, on);
+        player.getInventoryEnderChest().setChestTileEntity(
+            on == 1 ? (net.minecraft.tileentity.TileEntityEnderChest) world.getTileEntity(x, y, z) : null);
+    }
+
+    /** InventoryEnderChest.isUseableByPlayer with the player's feet at (x, y, z) / 16. */
+    static void enderUsable(int x16, int y16, int z16) {
+        player.setPosition(x16 / 16.0, y16 / 16.0, z16 / 16.0);
+        op("ender_usable", x16, y16, z16, player.getInventoryEnderChest().isUseableByPlayer(player) ? 1 : 0);
+        player.setLocationAndAngles(1000.5, 100.0, 1000.5, 0.0F, 0.0F);
+    }
+
     static void seedFurnace(int s) throws Exception {
         seed(s);
         Field f = BlockFurnace.class.getDeclaredField("field_149933_a");
@@ -1086,6 +1138,7 @@ public class McWorldLightGolden {
             public void onStaticEntitiesChanged() {}
         });
         player = new EntityPlayer(world, new com.mojang.authlib.GameProfile(UUID.fromString("069a79f4-44e9-4726-a5be-fca90e38aaf5"), "Notch")) {
+            public void displayGUIChest(net.minecraft.inventory.IInventory inv) { guiOpened = inv; }
             public void addChatMessage(IChatComponent message) {}
             public boolean canCommandSenderUseCommand(int level, String command) { return false; }
             public ChunkCoordinates getCommandSenderPosition() { return new ChunkCoordinates(0, 0, 0); }
@@ -3508,6 +3561,95 @@ public class McWorldLightGolden {
         ticks(2);
         snapshot();
 
+        // Ender chests: facings, the refusal under a normal cube, a player's
+        // window and a second player opening it (block events, lid sounds,
+        // the 20-tick resync), isUseableByPlayer, and drops.
+        fill(1, 50, 1, 14, 58, 14, 0, 0);
+        fill(1, 49, 1, 14, 49, 14, 1, 0);
+        use(130, 0, 2, 49, 2, 1, 8, 16, 8, 0.0f);
+        use(130, 0, 4, 49, 2, 1, 8, 16, 8, 90.0f);
+        use(130, 0, 6, 49, 2, 1, 8, 16, 8, 180.0f);
+        use(130, 0, 8, 49, 2, 1, 8, 16, 8, 270.0f);
+        use(130, 0, 10, 49, 2, 1, 8, 16, 8, 44.0f);
+        use(130, 0, 12, 49, 2, 1, 8, 16, 8, -135.0f);
+        snapshot();
+        fill(2, 51, 2, 2, 51, 2, 1, 0);   // stone (a normal cube) above
+        fill(4, 51, 2, 4, 51, 2, 20, 0);  // glass above
+        fill(8, 51, 2, 8, 51, 2, 44, 0);  // a slab above
+        enderActivate(2, 50, 2);
+        enderActivate(8, 50, 2);
+        enderGuiClose();
+        ticks(3);
+        seed(24680L);
+        enderActivate(4, 50, 2);
+        ticks(12);
+        enderOpen(4, 50, 2);
+        ticks(3);
+        enderGuiClose();
+        ticks(3);
+        enderClose(4, 50, 2);
+        ticks(16);
+        enderOpen(4, 50, 2);
+        enderClose(4, 50, 2);
+        ticks(6);
+        // Exact timing against op boundaries and a lever's click: the
+        // resync on the 20th update, the close sound on the lid's fifth
+        // step down, and the lid back at 0 for the next open sound.
+        use(130, 0, 12, 49, 6, 1, 8, 16, 8, 0.0f);
+        use(69, 0, 10, 49, 6, 1, 8, 16, 8, 0.0f);
+        ticks(19);
+        enderOpen(12, 50, 6);
+        ticks(1);
+        enderClose(12, 50, 6);
+        ticks(2);
+        enderOpen(12, 50, 6);
+        ticks(12);
+        enderClose(12, 50, 6);
+        ticks(4);
+        activate(10, 50, 6);
+        ticks(1);
+        activate(10, 50, 6);
+        ticks(9);
+        enderOpen(12, 50, 6);
+        ticks(1);
+        activate(10, 50, 6);
+        enderClose(12, 50, 6);
+        ticks(12);
+        harvest(12, 50, 6);
+        harvest(10, 50, 6);
+        // isUseableByPlayer: 8 blocks from the middle, the tile gone, a new tile there.
+        enderAssociate(6, 50, 2, 1);
+        enderUsable(6 * 16 + 8, 50 * 16 + 8, 2 * 16 + 8 + 128);
+        enderUsable(6 * 16 + 8, 50 * 16 + 8, 2 * 16 + 8 + 129);
+        enderUsable(6 * 16 + 8 - 128, 50 * 16 + 8, 2 * 16 + 8);
+        enderUsable(6 * 16 + 8, 50 * 16 + 8 + 129, 2 * 16 + 8);
+        harvest(6, 50, 2);
+        enderUsable(6 * 16 + 8, 50 * 16, 2 * 16 + 8);
+        setBlock(6, 50, 2, 130, 0);
+        enderUsable(6 * 16 + 8, 50 * 16, 2 * 16 + 8);
+        enderAssociate(6, 50, 2, 0);
+        enderUsable(6 * 16 + 8, 50 * 16 + 8 + 400, 2 * 16 + 8);
+        // Drops: eight obsidian with a pickaxe (with fortune too), itself
+        // with silk touch, nothing by hand.
+        hold(278, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(8, 50, 2);
+        hold(278, 0, 35, 3, 0, 0, 0, 0);
+        playerHarvest(2, 50, 2);
+        hold(278, 0, 33, 1, 0, 0, 0, 0);
+        playerHarvest(10, 50, 2);
+        hold(0, 0, 0, 0, 0, 0, 0, 0);
+        playerHarvest(6, 50, 2);
+        dropBlock(4, 50, 2, 0);
+        harvest(4, 50, 2);
+        harvest(12, 50, 2);
+        ticks(2);
+        snapshot();
+        net.minecraft.tileentity.TileEntityEnderChest nbtEnder = new net.minecraft.tileentity.TileEntityEnderChest();
+        nbtEnder.xCoord = -7; nbtEnder.yCoord = 70; nbtEnder.zCoord = 9;
+        NBTTagCompound etag = new NBTTagCompound();
+        nbtEnder.writeToNBT(etag);
+        enderChestNbtHex = nbtHex(etag);
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;
@@ -3638,6 +3780,8 @@ public class McWorldLightGolden {
         out.append("/// Vanilla-written `TileEntityNote` NBT (uncompressed).\n");
         out.append("pub const NOTE_NBT_HEX: &str = \"").append(noteNbtHex).append("\";\n");
         out.append("/// Vanilla-written `TileEntityJukebox` NBT (uncompressed): with record 2262, a legacy Record-only tag (2263), and that tag read and written again.\n");
+        out.append("/// Vanilla-written `TileEntityEnderChest` NBT (uncompressed).\n");
+        out.append("pub const ENDER_CHEST_NBT_HEX: &str = \"").append(enderChestNbtHex).append("\";\n");
         out.append("pub const JUKEBOX_NBT_HEX: [&str; 3] = [\"").append(jukeboxNbtHex[0]).append("\", \"").append(jukeboxNbtHex[1]).append("\", \"").append(jukeboxNbtHex[2]).append("\"];\n");
         out.append("/// Vanilla-written `TileEntityFlowerPot` NBT (uncompressed): a red flower 5, then an empty pot.\n");
         out.append("pub const FLOWER_POT_NBT_HEX: [&str; 2] = [\"").append(potNbtHex[0]).append("\", \"").append(potNbtHex[1]).append("\"];\n");

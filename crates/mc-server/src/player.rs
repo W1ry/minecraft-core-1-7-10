@@ -135,6 +135,8 @@ pub struct Player {
     pub(crate) flying: bool,
     /// `InventoryPlayer`.
     pub inventory: PlayerInventory,
+    /// `theInventoryEnderChest` (kept across respawns, saved as `EnderItems`).
+    pub ender_inventory: mc_world::inventory::EnderInventory,
     /// `inventoryContainer` as last sent to the client.
     pub(crate) window: PlayerWindow,
     /// `openContainer` when a non-0 window is open (`None` = window 0).
@@ -228,6 +230,7 @@ impl Player {
             experience_bar: 0.0,
             flying: false,
             inventory: PlayerInventory::default(),
+            ender_inventory: mc_world::inventory::EnderInventory::default(),
             window: PlayerWindow::default(),
             open_container: None,
             current_window_id: 0,
@@ -554,13 +557,9 @@ impl Player {
         self.entity = PlayerEntity::new(0.0);
         self.entity.set_score(score);
         self.entity.set_health(self.living.health);
-        self.saved = self.saved.take().and_then(|mut nbt| {
-            nbt.remove("EnderItems").map(|ender| {
-                let mut fresh = mc_core::nbt::NbtCompound::default();
-                fresh.insert("EnderItems", ender);
-                fresh
-            })
-        });
+        // clonePlayer: the new entity keeps theInventoryEnderChest (the
+        // ender_inventory field stays); nothing else of the old file.
+        self.saved = None;
         self.sent = SentStats {
             health: -1.0e8,
             food: -99_999_999,

@@ -954,6 +954,17 @@ impl Server {
                             self.drop_item(index, Some(stack), false);
                         }
                     }
+                    if let Some((pos, serial)) = self.world.take_open_ender_chest() {
+                        let dropped = self.players[index].display_gui_ender_chest(
+                            &mut self.world,
+                            pos,
+                            serial,
+                            &self.items,
+                        );
+                        for stack in dropped {
+                            self.drop_item(index, Some(stack), false);
+                        }
+                    }
                     if let Some(pos) = self.world.take_open_furnace() {
                         let dropped = self.players[index].display_gui_furnace(
                             &mut self.world,

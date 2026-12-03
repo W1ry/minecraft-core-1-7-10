@@ -1514,6 +1514,77 @@ impl CraftingWindowOps for WorkbenchWindow {
 }
 
 
+/// Number of slots of an `InventoryEnderChest`.
+pub const ENDER_CHEST_SLOTS: usize = 27;
+
+/// `InventoryEnderChest`: a player's own 27 slots, shown by every ender
+/// chest (`InventoryBasic("container.enderchest", false, 27)`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EnderInventory {
+    /// `inventoryContents`.
+    pub slots: [Option<ItemStack>; ENDER_CHEST_SLOTS],
+    /// `associatedChest`: the ender chest tile entity it was opened from
+    /// (position and identity), cleared by `closeChest`.
+    pub associated: Option<((i32, i32, i32), u64)>,
+}
+
+impl EnderInventory {
+    /// `getInventoryName()`.
+    pub const NAME: &'static str = "container.enderchest";
+
+    /// `setInventorySlotContents`: a stack over the limit (64) is cut down.
+    pub fn set(&mut self, index: usize, stack: Option<ItemStack>) {
+        if let Some(slot) = self.slots.get_mut(index) {
+            *slot = stack.map(|mut s| {
+                s.size = s.size.min(STACK_LIMIT);
+                s
+            });
+        }
+    }
+
+    /// `loadInventoryFromNBT(list)`: every slot cleared, then each entry
+    /// put at `Slot & 255` when that is a slot (an unknown item empties it).
+    pub fn read_nbt(&mut self, list: &NbtList, items: &ItemRegistry) {
+        for i in 0..ENDER_CHEST_SLOTS {
+            self.set(i, None);
+        }
+        for i in 0..list.len() {
+            let entry = list.get_compound_at(i);
+            let slot = usize::from(entry.get_byte("Slot") as u8);
+            if slot < ENDER_CHEST_SLOTS {
+                self.set(slot, ItemStack::read_nbt(entry, items));
+            }
+        }
+    }
+
+    /// `saveInventoryToNBT()`: the stacks in slot order with their `Slot`.
+    #[must_use]
+    pub fn write_nbt(&self) -> NbtList {
+        let mut list = NbtList::new();
+        for (slot, stack) in self.slots.iter().enumerate() {
+            if let Some(stack) = stack {
+                let mut c = NbtCompound::new();
+                c.set_byte("Slot", slot as i8);
+                stack.write_nbt(&mut c);
+                list.push(Tag::Compound(c));
+            }
+        }
+        list
+    }
+
+    /// `EntityPlayer.readEntityFromNBT`: `EnderItems` when it is a list.
+    pub fn read_player_nbt(&mut self, player: &NbtCompound, items: &ItemRegistry) {
+        if player.has_key_of_type("EnderItems", tag_id::LIST) {
+            self.read_nbt(player.get_list("EnderItems", tag_id::COMPOUND), items);
+        }
+    }
+
+    /// `EntityPlayer.writeEntityToNBT`: `EnderItems`.
+    pub fn write_player_nbt(&self, player: &mut NbtCompound) {
+        player.insert("EnderItems", Tag::List(self.write_nbt()));
+    }
+}
+
 /// Read-only view of a single or double chest's 27 or 54 slots.
 #[derive(Debug)]
 pub enum ChestInv<'a> {
