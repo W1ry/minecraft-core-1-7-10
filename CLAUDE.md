@@ -47,3 +47,10 @@ antigravity --mode plan --print-timeout 900s -p "Review .tmp_review.diff against
 rm .tmp_review.diff
 ```
 Verify every finding against code + Java source before acting; fix all confirmed CRITICALs. If unavailable/quota exhausted, self-review and note it in the report.
+
+## 6. Token & Context Discipline
+- Never read large files whole; use `Grep` + targeted line ranges.
+- Delegate all MCP Java source and `docs/rust-migration/` lookups to `java-reader` (Haiku).
+- Delegate `cargo check` / targeted `cargo test -p` runs to `test-runner` (Haiku) so raw logs stay out of main context.
+- Max 1–2 parallel subagents at a time; never spawn Opus subagents.
+- Keep responses terse (facts, file:line, next step — no code recaps). Stop and ask after 2 failed attempts on the same error.

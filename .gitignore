@@ -2,3 +2,7 @@
 .tmp_review.diff
 /server/
 /start-server.bat
+
+# Agent handoff files (Claude Code <-> AntiGravity)
+HANDOFF.md
+REVIEW.md
