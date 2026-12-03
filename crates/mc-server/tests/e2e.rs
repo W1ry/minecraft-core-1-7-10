@@ -1135,10 +1135,7 @@ async fn creative_players_place_and_break_blocks() {
 }
 
 /// Next play packet matching `pick` (keep-alives answered, others skipped).
-async fn next_matching<T>(
-    c: &mut Client,
-    pick: impl FnMut(&PlayClientbound) -> Option<T>,
-) -> T {
+async fn next_matching<T>(c: &mut Client, pick: impl FnMut(&PlayClientbound) -> Option<T>) -> T {
     tokio::time::timeout(Duration::from_secs(30), next_matching_forever(c, pick))
         .await
         .expect("timed out waiting for a matching packet")
@@ -1799,8 +1796,7 @@ async fn a_sunflower_is_placed_and_broken_by_its_top() {
                 i32::from((pos >> 8) & 15),
                 i32::from(pos & 255),
             );
-            ((m.chunk_x * 16 + x, y, m.chunk_z * 16 + z) == lower && state >> 4 == 0)
-                .then_some(0)
+            ((m.chunk_x * 16 + x, y, m.chunk_z * 16 + z) == lower && state >> 4 == 0).then_some(0)
         }),
         _ => None,
     })
@@ -2096,7 +2092,9 @@ async fn a_hungry_player_eats_cake() {
     .await;
     assert_eq!(food, 12);
     let bitten = next_matching(&mut steve, |p| match p {
-        PlayClientbound::BlockChange(b) if (b.x, i32::from(b.y), b.z) == cake && b.metadata == 1 => {
+        PlayClientbound::BlockChange(b)
+            if (b.x, i32::from(b.y), b.z) == cake && b.metadata == 1 =>
+        {
             Some(b.block_id)
         }
         PlayClientbound::MultiBlockChange(m) => m.records.iter().find_map(|&(pos, state)| {
@@ -2151,16 +2149,17 @@ async fn a_record_plays_in_a_jukebox_and_pops_out() {
     let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
     let jukebox = (ground.0, 4, ground.2);
     wait_for_chunk(&mut alex, (jukebox.0 >> 4, jukebox.2 >> 4)).await;
-    let click = |at: (i32, i32, i32), stack: Option<ItemStackWire>| serverbound::PlayerBlockPlacement {
-        x: at.0,
-        y: at.1 as u8,
-        z: at.2,
-        direction: 1,
-        stack,
-        facing_x: 0.5,
-        facing_y: 1.0,
-        facing_z: 0.5,
-    };
+    let click =
+        |at: (i32, i32, i32), stack: Option<ItemStackWire>| serverbound::PlayerBlockPlacement {
+            x: at.0,
+            y: at.1 as u8,
+            z: at.2,
+            direction: 1,
+            stack,
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        };
     let wire = |item_id: i16| ItemStackWire {
         item_id,
         count: 1,
@@ -2262,7 +2261,12 @@ async fn a_sign_is_placed_written_seen_and_kept_across_restart() {
     assert_eq!(opened, sign);
     // Its text goes to everyone as S33; a line with a section sign is
     // refused ("!?").
-    let lines = ["Hello", "\u{a7}cRed", "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}", ""];
+    let lines = [
+        "Hello",
+        "\u{a7}cRed",
+        "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}",
+        "",
+    ];
     steve
         .play(serverbound::UpdateSign {
             x: sign.0,
@@ -2271,7 +2275,13 @@ async fn a_sign_is_placed_written_seen_and_kept_across_restart() {
             lines: lines.map(str::to_owned),
         })
         .await;
-    let want = ["Hello", "!?", "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}", ""].map(str::to_owned);
+    let want = [
+        "Hello",
+        "!?",
+        "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}",
+        "",
+    ]
+    .map(str::to_owned);
     assert_eq!(sign_update_at(&mut alex, sign).await, want);
     // Another player cannot change it (the server only logs a warning);
     // the next text seen is the placer's again.
@@ -2300,6 +2310,353 @@ async fn a_sign_is_placed_written_seen_and_kept_across_restart() {
     let mut bob = Client::login(addr_of(&server), "Bob").await;
     assert_eq!(sign_update_at(&mut bob, sign).await[0], "Again");
     drop(bob);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Places a dispenser-like block (`item_id`) on `ground` facing east (the
+/// player looks west: yaw 90), and right-clicks it open: the `S2D` and the
+/// window's slots.
+async fn place_and_open_dispenser(
+    steve: &mut Client,
+    item_id: i16,
+    ground: (i32, i32, i32),
+) -> (
+    mc_protocol::packets::play::clientbound::OpenWindow,
+    Vec<Option<mc_protocol::types::ItemStackWire>>,
+) {
+    use mc_protocol::types::ItemStackWire;
+    let block = ItemStackWire {
+        item_id,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::PlayerLook {
+            yaw: 90.0,
+            pitch: 0.0,
+            on_ground: true,
+        })
+        .await;
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(block.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(block),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let at = (ground.0, ground.1 + 1, ground.2);
+    let placed = block_change_at(steve, at).await;
+    assert_eq!(
+        (placed.block_id, placed.metadata),
+        (i32::from(item_id), 5),
+        "facing east"
+    );
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: None,
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: at.0,
+            y: at.1 as u8,
+            z: at.2,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let open = next_matching(steve, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    let slots = next_matching(steve, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == open.window_id => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    (open, slots)
+}
+
+/// Shift-clicks the open window's `slot` (holding `stack`) and waits for
+/// the server to accept it.
+async fn shift_click(
+    c: &mut Client,
+    window_id: u8,
+    slot: i16,
+    action_number: i16,
+    stack: mc_protocol::types::ItemStackWire,
+) {
+    c.play(serverbound::ClickWindow {
+        window_id: window_id as i8,
+        slot,
+        button: 0,
+        action_number,
+        mode: 1,
+        clicked_item: Some(stack),
+    })
+    .await;
+    let ack = next_matching(c, |p| match p {
+        PlayClientbound::ConfirmTransaction(t)
+            if t.window_id == window_id && t.action_number == action_number =>
+        {
+            Some(t.accepted)
+        }
+        _ => None,
+    })
+    .await;
+    assert!(ack, "the click is accepted");
+}
+
+/// Places a lever on `ground` and flips it on.
+async fn place_and_flip_lever(c: &mut Client, ground: (i32, i32, i32)) {
+    use mc_protocol::types::ItemStackWire;
+    let lever = ItemStackWire {
+        item_id: 69,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    c.play(serverbound::CreativeInventoryAction {
+        slot: 36,
+        stack: Some(lever.clone()),
+    })
+    .await;
+    c.play(serverbound::PlayerBlockPlacement {
+        x: ground.0,
+        y: ground.1 as u8,
+        z: ground.2,
+        direction: 1,
+        stack: Some(lever.clone()),
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    })
+    .await;
+    let at = (ground.0, ground.1 + 1, ground.2);
+    assert_eq!(block_change_at(c, at).await.block_id, 69);
+    c.play(serverbound::PlayerBlockPlacement {
+        x: at.0,
+        y: at.1 as u8,
+        z: at.2,
+        direction: 1,
+        stack: Some(lever),
+        facing_x: 0.5,
+        facing_y: 0.5,
+        facing_z: 0.5,
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispenser_is_filled_and_fired_by_a_lever() {
+    use mc_core::data_watcher::WatchedValue;
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-dispenser-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    walk_east(&mut alex, &alex_spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let dispenser = (ground.0, 4, ground.2);
+    wait_for_chunk(&mut alex, (dispenser.0 >> 4, dispenser.2 >> 4)).await;
+    let cobble = ItemStackWire {
+        item_id: 4,
+        count: 10,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 37,
+            stack: Some(cobble.clone()),
+        })
+        .await;
+    // Right-clicked open: S2D type 3, the dispenser's name, 9 slots.
+    let (open, slots) = place_and_open_dispenser(&mut steve, 23, ground).await;
+    assert_eq!(open.inventory_type, 3);
+    assert_eq!(open.window_title, "container.dispenser");
+    assert_eq!(open.slot_count, 9);
+    assert!(!open.use_provided_title);
+    assert_eq!(slots.len(), 45);
+    assert_eq!(slots[37], Some(cobble.clone()), "hotbar 1");
+    // The cobblestone shift-clicked in (first dispenser slot), then closed.
+    shift_click(&mut steve, open.window_id, 37, 1, cobble.clone()).await;
+    steve
+        .play(serverbound::CloseWindow {
+            window_id: open.window_id as i8,
+        })
+        .await;
+    // A lever beside it, flipped on: one cobblestone flies out east, and
+    // the other player sees it with the click (1000) and the smoke to the
+    // east (2000, data 5).
+    place_and_flip_lever(&mut steve, (ground.0, 3, ground.2 + 1)).await;
+    let mut seen = (None, false, false);
+    while seen.0.is_none() || !seen.1 || !seen.2 {
+        let p = alex.recv_play().await;
+        match p {
+            PlayClientbound::KeepAlive(k) => alex.play(serverbound::KeepAlive { key: k.key }).await,
+            PlayClientbound::SpawnObject(o) if o.kind == 2 => seen.0 = Some(o.entity_id),
+            PlayClientbound::Effect(e) if (e.x, i32::from(e.y), e.z) == dispenser => {
+                match (e.effect_id, e.data) {
+                    (1000, 0) => seen.1 = true,
+                    (2000, 5) => seen.2 = true,
+                    other => panic!("unexpected effect {other:?}"),
+                }
+            }
+            _ => {}
+        }
+    }
+    let item_id = seen.0.unwrap();
+    let item = next_matching(&mut alex, |p| match p {
+        PlayClientbound::EntityMetadata(m) if m.entity_id == item_id => {
+            match m
+                .metadata
+                .iter()
+                .find(|e| e.id == 10)
+                .map(|e| e.value.clone())
+            {
+                Some(WatchedValue::Item(Some(w))) => Some((w.id, w.count)),
+                other => panic!("item metadata {other:?}"),
+            }
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(item, (4, 1), "one cobblestone");
+    drop((steve, alex));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropper_feeds_a_chest() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-dropper-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let chest = (ground.0 + 1, 4, ground.2);
+    let cobble = ItemStackWire {
+        item_id: 4,
+        count: 10,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 37,
+            stack: Some(cobble.clone()),
+        })
+        .await;
+    let (open, _) = place_and_open_dispenser(&mut steve, 158, ground).await;
+    assert_eq!(open.inventory_type, 10);
+    assert_eq!(open.window_title, "container.dropper");
+    shift_click(&mut steve, open.window_id, 37, 1, cobble.clone()).await;
+    steve
+        .play(serverbound::CloseWindow {
+            window_id: open.window_id as i8,
+        })
+        .await;
+    // A chest in front of it.
+    let chest_stack = ItemStackWire {
+        item_id: 54,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(chest_stack.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: chest.0,
+            y: 3,
+            z: chest.2,
+            direction: 1,
+            stack: Some(chest_stack),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, chest).await.block_id, 54);
+    // The lever: one cobblestone goes into the chest (no item flies out).
+    place_and_flip_lever(&mut steve, (ground.0, 3, ground.2 + 1)).await;
+    let mut in_chest = None;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        steve
+            .play(serverbound::PlayerBlockPlacement {
+                x: chest.0,
+                y: chest.1 as u8,
+                z: chest.2,
+                direction: 1,
+                stack: None,
+                facing_x: 0.5,
+                facing_y: 1.0,
+                facing_z: 0.5,
+            })
+            .await;
+        let window = next_matching(&mut steve, |p| match p {
+            PlayClientbound::OpenWindow(w) if w.inventory_type == 0 => Some(w.window_id),
+            _ => None,
+        })
+        .await;
+        let slots = next_matching(&mut steve, |p| match p {
+            PlayClientbound::WindowItems(w) if w.window_id == window => Some(w.stacks.clone()),
+            _ => None,
+        })
+        .await;
+        steve
+            .play(serverbound::CloseWindow {
+                window_id: window as i8,
+            })
+            .await;
+        if slots[0].is_some() {
+            in_chest = slots[0].clone();
+            break;
+        }
+    }
+    let got = in_chest.expect("the dropper fed the chest");
+    assert_eq!((got.item_id, got.count), (4, 1));
+    drop(steve);
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2532,7 +2889,12 @@ async fn a_survival_player_digs_grass_by_hand() {
     .await;
     next_matching(&mut alex, |p| match p {
         PlayClientbound::EntityMetadata(m) if m.entity_id == item_id => {
-            match m.metadata.iter().find(|e| e.id == 10).map(|e| e.value.clone()) {
+            match m
+                .metadata
+                .iter()
+                .find(|e| e.id == 10)
+                .map(|e| e.value.clone())
+            {
                 Some(WatchedValue::Item(Some(w))) => {
                     assert_eq!((w.id, w.count), (3, 1), "a dirt block");
                     Some(())
@@ -2584,7 +2946,11 @@ async fn mining_diamond_ore_gives_experience() {
     let mut alex = Client::login(addr, "Alex").await;
     let alex_spawn = spawn_of(&mut alex).await;
     let alex_feet = walk_east(&mut alex, &alex_spawn, 0).await;
-    let ground = (alex_feet.0.floor() as i32 + 2, 3, alex_feet.2.floor() as i32);
+    let ground = (
+        alex_feet.0.floor() as i32 + 2,
+        3,
+        alex_feet.2.floor() as i32,
+    );
     let ore = (ground.0, 4, ground.2);
     let item = ItemStackWire {
         item_id: 56,
@@ -2640,7 +3006,10 @@ async fn mining_diamond_ore_gives_experience() {
     .await;
     // 3 to 7 experience, split into orbs (getXPSplit: 4 is 3 + 1, 6 is
     // 3 + 3, 7 is one orb of 7).
-    assert!(matches!(orb.count, 1 | 3 | 7), "an orb of a split size: {orb:?}");
+    assert!(
+        matches!(orb.count, 1 | 3 | 7),
+        "an orb of a split size: {orb:?}"
+    );
     // The orb flies to Steve, who picks it up as he moves.
     let mut picked = None;
     for _ in 0..100 {
@@ -2671,7 +3040,10 @@ async fn mining_diamond_ore_gives_experience() {
         }
     }
     let xp = picked.expect("the orbs were picked up");
-    assert!((3..=7).contains(&xp.total), "diamond ore gives 3 to 7: {xp:?}");
+    assert!(
+        (3..=7).contains(&xp.total),
+        "diamond ore gives 3 to 7: {xp:?}"
+    );
     drop(steve);
     drop(alex);
     server.stop().await;
@@ -3073,7 +3445,10 @@ async fn survival_player_takes_fall_damage() {
         _ => None,
     })
     .await;
-    assert!(health < 20.0 && health > 0.0, "expected fall damage, got {health}");
+    assert!(
+        health < 20.0 && health > 0.0,
+        "expected fall damage, got {health}"
+    );
 
     let status = next_matching(&mut alex, |p| match p {
         PlayClientbound::EntityStatus(s) if s.entity_id == steve_id && s.status == 2 => Some(*s),
@@ -3135,7 +3510,8 @@ async fn void_death_drops_inventory_and_respawns() {
                 on_ground: false,
             })
             .await;
-        while let Ok(pkt) = tokio::time::timeout(Duration::from_millis(5), steve.recv_play()).await {
+        while let Ok(pkt) = tokio::time::timeout(Duration::from_millis(5), steve.recv_play()).await
+        {
             match pkt {
                 PlayClientbound::UpdateHealth(h) if h.health <= 0.0 => dead_health = true,
                 PlayClientbound::Chat(c) => {
@@ -3928,7 +4304,9 @@ async fn furnace_smelt_xp_and_resume_across_restart() {
 
     // Wait until the 2nd iron ore is mid-smelt, then restart the server.
     let mid_cook = next_matching(&mut steve, |p| match p {
-        PlayClientbound::WindowProperty(w) if w.window_id == 1 && w.property == 0 && w.value >= 10 => {
+        PlayClientbound::WindowProperty(w)
+            if w.window_id == 1 && w.property == 0 && w.value >= 10 =>
+        {
             Some(w.value)
         }
         _ => None,
@@ -3978,7 +4356,10 @@ async fn furnace_smelt_xp_and_resume_across_restart() {
     )
     .await
     .expect("timed out waiting for init_burn");
-    assert!(init_burn > 0, "furnace burnTime should resume after restart");
+    assert!(
+        init_burn > 0,
+        "furnace burnTime should resume after restart"
+    );
 
     let smelted2 = tokio::time::timeout(
         std::time::Duration::from_secs(20),
@@ -4002,12 +4383,7 @@ async fn furnace_smelt_xp_and_resume_across_restart() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-async fn walk_to(
-    c: &mut Client,
-    from: (f64, f64, f64),
-    to: (f64, f64, f64),
-    on_ground: bool,
-) {
+async fn walk_to(c: &mut Client, from: (f64, f64, f64), to: (f64, f64, f64), on_ground: bool) {
     let steps = 8;
     for i in 1..=steps {
         let t = f64::from(i) / f64::from(steps);
@@ -4040,7 +4416,10 @@ async fn player_in_lava_burns() {
     std::fs::create_dir_all(&players).unwrap();
     let mut saved = NbtCompound::new();
     saved.set_int("playerGameType", 0);
-    let path = players.join(format!("{}.dat", mc_core::util::offline_player_uuid("Steve").hyphenated()));
+    let path = players.join(format!(
+        "{}.dat",
+        mc_core::util::offline_player_uuid("Steve").hyphenated()
+    ));
     let mut f = std::fs::File::create(&path).unwrap();
     mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
     drop(f);
@@ -4086,7 +4465,10 @@ async fn player_in_lava_burns() {
     })
     .await;
     let placed = block_change_at(&mut alex, lava_pos).await;
-    assert!(matches!(placed.block_id, 10 | 11), "expected lava, got {placed:?}");
+    assert!(
+        matches!(placed.block_id, 10 | 11),
+        "expected lava, got {placed:?}"
+    );
 
     let mut steve = Client::login(addr, "Steve").await;
     let steve_spawn = spawn_of(&mut steve).await;
@@ -4102,7 +4484,11 @@ async fn player_in_lava_burns() {
     walk_to(
         &mut steve,
         steve_feet,
-        (f64::from(lava_pos.0) + 0.5, f64::from(lava_pos.1), f64::from(lava_pos.2) + 0.5),
+        (
+            f64::from(lava_pos.0) + 0.5,
+            f64::from(lava_pos.1),
+            f64::from(lava_pos.2) + 0.5,
+        ),
         false,
     )
     .await;
@@ -4148,7 +4534,10 @@ async fn player_underwater_loses_air_and_drowns() {
     std::fs::create_dir_all(&players).unwrap();
     let mut saved = NbtCompound::new();
     saved.set_int("playerGameType", 0);
-    let path = players.join(format!("{}.dat", mc_core::util::offline_player_uuid("Steve").hyphenated()));
+    let path = players.join(format!(
+        "{}.dat",
+        mc_core::util::offline_player_uuid("Steve").hyphenated()
+    ));
     let mut f = std::fs::File::create(&path).unwrap();
     mc_core::nbt::write_compressed(&saved, &mut f).unwrap();
     drop(f);
@@ -4272,7 +4661,9 @@ async fn pvp_hit_and_pvp_disabled() {
         .await;
 
     let status = next_matching(&mut alex, |p| match p {
-        PlayClientbound::EntityStatus(s) if s.entity_id == alex_id && s.status == 2 => Some(s.status),
+        PlayClientbound::EntityStatus(s) if s.entity_id == alex_id && s.status == 2 => {
+            Some(s.status)
+        }
         _ => None,
     })
     .await;
@@ -4335,7 +4726,9 @@ async fn pvp_hit_and_pvp_disabled() {
         std::time::Duration::from_millis(300),
         next_matching(&mut alex2, |p| match p {
             PlayClientbound::UpdateHealth(h) if h.health < 20.0 => Some(()),
-            PlayClientbound::EntityStatus(s) if s.entity_id == alex2_id && s.status == 2 => Some(()),
+            PlayClientbound::EntityStatus(s) if s.entity_id == alex2_id && s.status == 2 => {
+                Some(())
+            }
             _ => None,
         }),
     )

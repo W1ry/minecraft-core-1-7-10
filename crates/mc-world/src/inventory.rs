@@ -584,7 +584,11 @@ impl PlayerWindow {
     /// `Slot.getSlotStackLimit()` for `ContainerPlayer`.
     #[must_use]
     pub fn slot_stack_limit(slot: usize) -> i32 {
-        if (5..=8).contains(&slot) { 1 } else { STACK_LIMIT }
+        if (5..=8).contains(&slot) {
+            1
+        } else {
+            STACK_LIMIT
+        }
     }
 
     /// `Slot.isItemValid(stack)` for `ContainerPlayer`.
@@ -669,7 +673,16 @@ impl Container for PlayerWindow {
         recipes: &CraftingManager,
         ctx: &CraftingContext<'_>,
     ) -> SlotClickResult {
-        self.slot_click(inv, slot_id, clicked_button, mode, creative, items, recipes, ctx)
+        self.slot_click(
+            inv,
+            slot_id,
+            clicked_button,
+            mode,
+            creative,
+            items,
+            recipes,
+            ctx,
+        )
     }
     fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
         self.on_container_closed(inv)
@@ -703,7 +716,16 @@ impl Container for WorkbenchWindow {
         recipes: &CraftingManager,
         ctx: &CraftingContext<'_>,
     ) -> SlotClickResult {
-        self.slot_click(inv, slot_id, clicked_button, mode, creative, items, recipes, ctx)
+        self.slot_click(
+            inv,
+            slot_id,
+            clicked_button,
+            mode,
+            creative,
+            items,
+            recipes,
+            ctx,
+        )
     }
     fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
         self.on_container_closed(inv)
@@ -937,7 +959,11 @@ trait CraftingWindowOps {
     ) -> bool {
         let mut changed = false;
         if stack.is_stackable(items) {
-            let mut idx: isize = if reverse { end as isize - 1 } else { start as isize };
+            let mut idx: isize = if reverse {
+                end as isize - 1
+            } else {
+                start as isize
+            };
             while stack.size > 0
                 && ((!reverse && (idx as usize) < end) || (reverse && idx >= start as isize))
             {
@@ -965,7 +991,11 @@ trait CraftingWindowOps {
             }
         }
         if stack.size > 0 {
-            let mut idx: isize = if reverse { end as isize - 1 } else { start as isize };
+            let mut idx: isize = if reverse {
+                end as isize - 1
+            } else {
+                start as isize
+            };
             while (!reverse && (idx as usize) < end) || (reverse && idx >= start as isize) {
                 let slot = idx as usize;
                 if self.stack(inv, slot).is_none() {
@@ -1264,9 +1294,7 @@ trait CraftingWindowOps {
                     } else {
                         let _ = self.decr_slot(inv, slot, slot_s.size, items, recipes, ctx);
                         self.put(inv, slot, hotbar_stack, items, recipes, ctx);
-                        self.on_pickup_from_slot(
-                            inv, slot, creative, items, recipes, ctx, dropped,
-                        );
+                        self.on_pickup_from_slot(inv, slot, creative, items, recipes, ctx, dropped);
                     }
                 }
             } else if let Some(hs) = hotbar_stack
@@ -1307,15 +1335,8 @@ trait CraftingWindowOps {
             let reverse = clicked_button != 0;
             let max_stack = cursor.max_stack_size(items);
             for pass in 0..2 {
-                let mut i: isize = if reverse {
-                    slot_count as isize - 1
-                } else {
-                    0
-                };
-                while i >= 0
-                    && (i as usize) < slot_count
-                    && cursor.size < max_stack
-                {
+                let mut i: isize = if reverse { slot_count as isize - 1 } else { 0 };
+                while i >= 0 && (i as usize) < slot_count && cursor.size < max_stack {
                     let s_idx = i as usize;
                     if !self.is_craft_result(s_idx)
                         && let Some(s) = self.stack(inv, s_idx).cloned()
@@ -1404,7 +1425,16 @@ impl CraftingWindowOps for PlayerWindow {
             && self.stack(inv, 5 + usize::from(armor_type)).is_none()
         {
             let target = 5 + usize::from(armor_type);
-            if !self.merge_item_stack(inv, &mut stack, target, target + 1, false, items, recipes, ctx) {
+            if !self.merge_item_stack(
+                inv,
+                &mut stack,
+                target,
+                target + 1,
+                false,
+                items,
+                recipes,
+                ctx,
+            ) {
                 return None;
             }
         } else if (9..36).contains(&index) {
@@ -1433,7 +1463,6 @@ impl CraftingWindowOps for PlayerWindow {
         Some(orig)
     }
 }
-
 
 impl CraftingWindowOps for WorkbenchWindow {
     fn slot_count(&self) -> usize {
@@ -1513,7 +1542,6 @@ impl CraftingWindowOps for WorkbenchWindow {
     }
 }
 
-
 /// Read-only view of a single or double chest's 27 or 54 slots.
 #[derive(Debug)]
 pub enum ChestInv<'a> {
@@ -1544,7 +1572,10 @@ pub enum ChestInvMut<'a> {
     /// Single chest (27 slots).
     Single(&'a mut [Option<ItemStack>; 27]),
     /// Double chest (54 slots: `upper` then `lower`).
-    Double(&'a mut [Option<ItemStack>; 27], &'a mut [Option<ItemStack>; 27]),
+    Double(
+        &'a mut [Option<ItemStack>; 27],
+        &'a mut [Option<ItemStack>; 27],
+    ),
 }
 
 impl ChestInvMut<'_> {
@@ -1808,12 +1839,28 @@ impl CraftingWindowOps for ChestContainer<'_, '_> {
         let total = self.slot_count();
 
         if index < chest_slots {
-            if !self.merge_item_stack(inv, &mut stack, chest_slots, total, true, items, recipes, ctx)
-            {
+            if !self.merge_item_stack(
+                inv,
+                &mut stack,
+                chest_slots,
+                total,
+                true,
+                items,
+                recipes,
+                ctx,
+            ) {
                 return None;
             }
-        } else if !self.merge_item_stack(inv, &mut stack, 0, chest_slots, false, items, recipes, ctx)
-        {
+        } else if !self.merge_item_stack(
+            inv,
+            &mut stack,
+            0,
+            chest_slots,
+            false,
+            items,
+            recipes,
+            ctx,
+        ) {
             return None;
         }
 
@@ -1827,6 +1874,229 @@ impl CraftingWindowOps for ChestContainer<'_, '_> {
             return None;
         }
 
+        self.on_pickup_from_slot(inv, index, creative, items, recipes, ctx, dropped);
+        Some(orig)
+    }
+}
+
+/// Window slots of a `ContainerDispenser`.
+pub const DISPENSER_WINDOW_SLOTS: usize = 45;
+
+/// `ContainerDispenser` slot layout: `0..=8` the dispenser, `9..=35` main
+/// `9..=35`, `36..=44` hotbar `0..=8`.
+#[must_use]
+pub fn dispenser_window_slot(slot: usize) -> Option<PlayerSlot> {
+    Some(match slot {
+        0..=8 => PlayerSlot::Chest(slot),
+        9..=35 => PlayerSlot::Inventory(slot),
+        36..=44 => PlayerSlot::Inventory(slot - 36),
+        _ => return None,
+    })
+}
+
+/// `ContainerDispenser`: the 9 slots of a dispenser or dropper and the 36
+/// player inventory slots.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DispenserWindow {
+    /// The dispenser's position.
+    pub pos: (i32, i32, i32),
+    /// The tile entity the window was opened on (`isUseableByPlayer`
+    /// wants that same one still there).
+    pub serial: u64,
+    /// Last stacks sent to the player (`inventoryItemStacks`).
+    sent: Vec<Option<ItemStack>>,
+    /// Drag state for mode 5.
+    drag: DragState,
+    /// `Container.getCanCraft(player)`.
+    pub can_craft: bool,
+}
+
+impl DispenserWindow {
+    /// `new ContainerDispenser(inventory, tile)` for the tile at `pos`.
+    #[must_use]
+    pub fn new(pos: (i32, i32, i32), serial: u64) -> Self {
+        Self {
+            pos,
+            serial,
+            sent: vec![None; DISPENSER_WINDOW_SLOTS],
+            drag: DragState::default(),
+            can_craft: true,
+        }
+    }
+
+    /// `ContainerDispenser.canInteractWith` (`TileEntityDispenser.isUseableByPlayer`):
+    /// the same tile entity is still there and the player is within 8 blocks
+    /// of its middle (`distSq <= 64.0`).
+    #[must_use]
+    pub fn can_interact_with(&self, tile_serial: Option<u64>, player_pos: (f64, f64, f64)) -> bool {
+        if tile_serial != Some(self.serial) {
+            return false;
+        }
+        let dx = player_pos.0 - (f64::from(self.pos.0) + 0.5);
+        let dy = player_pos.1 - (f64::from(self.pos.1) + 0.5);
+        let dz = player_pos.2 - (f64::from(self.pos.2) + 0.5);
+        dx * dx + dy * dy + dz * dz <= 64.0
+    }
+
+    fn current(
+        slot: usize,
+        inv: &PlayerInventory,
+        tile: &crate::tile::DispenserTile,
+    ) -> Option<ItemStack> {
+        match dispenser_window_slot(slot)? {
+            PlayerSlot::Chest(i) => tile.contents[i].clone(),
+            PlayerSlot::Inventory(i) => inv.get(i).cloned(),
+            PlayerSlot::CraftResult | PlayerSlot::CraftMatrix(_) => None,
+        }
+    }
+
+    /// `getInventory()`: every slot, in window order.
+    #[must_use]
+    pub fn contents(
+        &self,
+        inv: &PlayerInventory,
+        tile: &crate::tile::DispenserTile,
+    ) -> Vec<Option<ItemStack>> {
+        (0..DISPENSER_WINDOW_SLOTS)
+            .map(|slot| Self::current(slot, inv, tile))
+            .collect()
+    }
+
+    /// `detectAndSendChanges`: the changed slots.
+    pub fn detect_changes(
+        &mut self,
+        inv: &PlayerInventory,
+        tile: &crate::tile::DispenserTile,
+    ) -> Vec<(i16, Option<ItemStack>)> {
+        let mut changed = Vec::new();
+        for slot in 0..self.sent.len() {
+            let current = Self::current(slot, inv, tile);
+            if self.sent[slot] != current {
+                self.sent[slot] = current.clone();
+                changed.push((slot as i16, current));
+            }
+        }
+        changed
+    }
+
+    /// Updates `sent` without emitting `S2F` packets.
+    pub fn sync_sent(&mut self, inv: &PlayerInventory, tile: &crate::tile::DispenserTile) {
+        for slot in 0..self.sent.len() {
+            self.sent[slot] = Self::current(slot, inv, tile);
+        }
+    }
+
+    /// `Container.slotClick(slotId, clickedButton, mode, player)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_click(
+        &mut self,
+        inv: &mut PlayerInventory,
+        tile: &mut crate::tile::DispenserTile,
+        slot_id: i32,
+        clicked_button: i32,
+        mode: i32,
+        creative: bool,
+        items: &ItemRegistry,
+    ) -> SlotClickResult {
+        let recipes = CraftingManager::default();
+        let ctx = CraftingContext::default();
+        let mut container = DispenserContainer { window: self, tile };
+        container.slot_click(
+            inv,
+            slot_id,
+            clicked_button,
+            mode,
+            creative,
+            items,
+            &recipes,
+            &ctx,
+        )
+    }
+
+    /// `Container.onContainerClosed`: drops the cursor stack.
+    pub fn on_container_closed(&mut self, inv: &mut PlayerInventory) -> Vec<ItemStack> {
+        inv.cursor.take().into_iter().collect()
+    }
+}
+
+struct DispenserContainer<'a, 'b> {
+    window: &'a mut DispenserWindow,
+    tile: &'b mut crate::tile::DispenserTile,
+}
+
+impl CraftingWindowOps for DispenserContainer<'_, '_> {
+    fn slot_count(&self) -> usize {
+        DISPENSER_WINDOW_SLOTS
+    }
+    fn map_slot(&self, slot: usize) -> Option<PlayerSlot> {
+        dispenser_window_slot(slot)
+    }
+    fn is_item_valid(&self, _slot: usize, _stack: &ItemStack, _items: &ItemRegistry) -> bool {
+        true
+    }
+    fn slot_stack_limit(&self, _slot: usize) -> i32 {
+        STACK_LIMIT
+    }
+    fn is_inventory_slot(&self, slot: usize) -> bool {
+        (9..DISPENSER_WINDOW_SLOTS).contains(&slot)
+    }
+    fn has_craft_result(&self) -> bool {
+        false
+    }
+    fn chest_get(&self, index: usize) -> Option<&ItemStack> {
+        self.tile.contents.get(index).and_then(Option::as_ref)
+    }
+    fn chest_set(&mut self, index: usize, stack: Option<ItemStack>) {
+        self.tile.set_slot(index, stack);
+    }
+    fn chest_decr(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        self.tile.decr_stack_size(index, count)
+    }
+    fn craft_matrix(&self) -> Option<&CraftingGrid> {
+        None
+    }
+    fn craft_matrix_mut(&mut self) -> Option<&mut CraftingGrid> {
+        None
+    }
+    fn craft_result(&self) -> Option<&ItemStack> {
+        None
+    }
+    fn craft_result_mut(&mut self) -> Option<&mut Option<ItemStack>> {
+        None
+    }
+    fn sent_mut(&mut self) -> &mut Vec<Option<ItemStack>> {
+        &mut self.window.sent
+    }
+    fn drag_mut(&mut self) -> &mut DragState {
+        &mut self.window.drag
+    }
+    fn transfer_stack_in_slot(
+        &mut self,
+        inv: &mut PlayerInventory,
+        index: usize,
+        creative: bool,
+        items: &ItemRegistry,
+        recipes: &CraftingManager,
+        ctx: &CraftingContext<'_>,
+        dropped: &mut Vec<(ItemStack, bool)>,
+    ) -> Option<ItemStack> {
+        let mut stack = self.stack(inv, index)?.clone();
+        let orig = stack.clone();
+        if index < 9 {
+            if !self.merge_item_stack(inv, &mut stack, 9, 45, true, items, recipes, ctx) {
+                return None;
+            }
+        } else if !self.merge_item_stack(inv, &mut stack, 0, 9, false, items, recipes, ctx) {
+            return None;
+        }
+        if stack.size == 0 {
+            self.put(inv, index, None, items, recipes, ctx);
+        } else {
+            self.put(inv, index, Some(stack.clone()), items, recipes, ctx);
+        }
+        if stack.size == orig.size {
+            return None;
+        }
         self.on_pickup_from_slot(inv, index, creative, items, recipes, ctx, dropped);
         Some(orig)
     }
@@ -2243,8 +2513,22 @@ mod tests {
         let mut inv = PlayerInventory::default();
         let mut window = PlayerWindow::default();
         assert!(window.detect_changes(&inv).is_empty());
-        assert!(window.put(&mut inv, 36, Some(ItemStack::new(1, 64, 0)), &items, &recipes, &ctx));
-        assert!(window.put(&mut inv, 2, Some(ItemStack::new(1, 1, 0)), &items, &recipes, &ctx));
+        assert!(window.put(
+            &mut inv,
+            36,
+            Some(ItemStack::new(1, 64, 0)),
+            &items,
+            &recipes,
+            &ctx
+        ));
+        assert!(window.put(
+            &mut inv,
+            2,
+            Some(ItemStack::new(1, 1, 0)),
+            &items,
+            &recipes,
+            &ctx
+        ));
         assert_eq!(
             window.detect_changes(&inv),
             vec![

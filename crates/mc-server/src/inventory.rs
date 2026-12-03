@@ -10,7 +10,7 @@ use mc_protocol::packets::play::serverbound::{
 };
 use mc_protocol::types::{GameType, ItemStackWire};
 use mc_world::inventory::{
-    ChestWindow, FurnaceWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
+    ChestWindow, DispenserWindow, FurnaceWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
 };
 use mc_world::{CraftingContext, CraftingManager, ItemRegistry, ItemStack};
 use tracing::warn;
@@ -27,6 +27,8 @@ pub enum OpenKind {
     Chest(ChestWindow),
     /// `ContainerFurnace` (3 furnace slots).
     Furnace(FurnaceWindow),
+    /// `ContainerDispenser` (9 dispenser or dropper slots).
+    Dispenser(DispenserWindow),
 }
 
 /// An open non-0 container window (`EntityPlayerMP.openContainer`).
@@ -86,6 +88,7 @@ impl Player {
                 OpenKind::Workbench(w) => w.can_craft,
                 OpenKind::Chest(ch) => ch.can_craft,
                 OpenKind::Furnace(fu) => fu.can_craft,
+                OpenKind::Dispenser(d) => d.can_craft,
             },
             None => self.window.can_craft,
         }
@@ -97,6 +100,7 @@ impl Player {
                 OpenKind::Workbench(w) => w.can_craft = can_craft,
                 OpenKind::Chest(ch) => ch.can_craft = can_craft,
                 OpenKind::Furnace(fu) => fu.can_craft = can_craft,
+                OpenKind::Dispenser(d) => d.can_craft = can_craft,
             },
             None => self.window.can_craft = can_craft,
         }
@@ -132,7 +136,8 @@ impl Player {
             window_id,
             kind: OpenKind::Workbench(wb),
         });
-        self.connection.send(clientbound::WindowItems { window_id, stacks });
+        self.connection
+            .send(clientbound::WindowItems { window_id, stacks });
         self.connection.send(clientbound::SetSlot {
             window_id: -1,
             slot: -1,
@@ -184,7 +189,8 @@ impl Player {
             window_id,
             kind: OpenKind::Chest(chest_win),
         });
-        self.connection.send(clientbound::WindowItems { window_id, stacks });
+        self.connection
+            .send(clientbound::WindowItems { window_id, stacks });
         self.connection.send(clientbound::SetSlot {
             window_id: -1,
             slot: -1,
@@ -233,7 +239,8 @@ impl Player {
             window_id,
             kind: OpenKind::Furnace(furnace_win),
         });
-        self.connection.send(clientbound::WindowItems { window_id, stacks });
+        self.connection
+            .send(clientbound::WindowItems { window_id, stacks });
         self.connection.send(clientbound::SetSlot {
             window_id: -1,
             slot: -1,
@@ -248,6 +255,49 @@ impl Player {
         }
         self.sync_inventory_window(world, items);
         dropped
+    }
+
+    /// `EntityPlayerMP.func_146102_a(TileEntityDispenser)`: sends `S2D` (type
+    /// 3 for a dispenser, 10 for a dropper, `inventory_name`, 9 slots,
+    /// `isCustomInventoryName`), opens `ContainerDispenser` (in place of
+    /// whatever was open, without closing it, as vanilla does), and runs
+    /// `onCraftGuiOpened`.
+    pub fn display_gui_dispenser(
+        &mut self,
+        world: &mut World,
+        pos: (i32, i32, i32),
+        items: &ItemRegistry,
+    ) {
+        let Some(tile) = world.dispenser_tile(pos) else {
+            return;
+        };
+        let window_id = self.next_window_id();
+        self.connection.send(clientbound::OpenWindow {
+            window_id,
+            inventory_type: if tile.dropper { 10 } else { 3 },
+            window_title: tile.inventory_name().to_owned(),
+            slot_count: 9,
+            use_provided_title: tile.is_custom_name(),
+            entity_id: None,
+        });
+        let window = DispenserWindow::new(pos, tile.serial);
+        let stacks = window
+            .contents(&self.inventory, tile)
+            .into_iter()
+            .map(|s| wire_stack(s.as_ref(), items))
+            .collect();
+        self.open_container = Some(OpenContainer {
+            window_id,
+            kind: OpenKind::Dispenser(window),
+        });
+        self.connection
+            .send(clientbound::WindowItems { window_id, stacks });
+        self.connection.send(clientbound::SetSlot {
+            window_id: -1,
+            slot: -1,
+            stack: wire_stack(self.inventory.cursor.as_ref(), items),
+        });
+        self.sync_inventory_window(world, items);
     }
 
     /// `EntityPlayerMP.closeScreen()`: sends `S2EPacketCloseWindow` and
@@ -270,6 +320,7 @@ impl Player {
                     dropped
                 }
                 OpenKind::Furnace(fu) => fu.on_container_closed(&mut self.inventory),
+                OpenKind::Dispenser(d) => d.on_container_closed(&mut self.inventory),
             },
             None => self.window.on_container_closed(&mut self.inventory),
         }
@@ -290,6 +341,9 @@ impl Player {
                 }
                 OpenKind::Furnace(fu) => {
                     dropped.extend(fu.on_container_closed(&mut self.inventory));
+                }
+                OpenKind::Dispenser(d) => {
+                    dropped.extend(d.on_container_closed(&mut self.inventory));
                 }
             }
         }
@@ -344,6 +398,10 @@ impl Player {
                         Vec::new()
                     }
                 }
+                OpenKind::Dispenser(d) => match world.and_then(|w| w.dispenser_tile(d.pos)) {
+                    Some(tile) => d.detect_changes(&self.inventory, tile),
+                    None => Vec::new(),
+                },
             },
             None => self.window.detect_changes(&self.inventory),
         };
@@ -387,8 +445,9 @@ impl Player {
         }
         let expected = match &packet.clicked_item {
             None => Some(None),
-            Some(w) => ItemStack::from_wire(w.item_id, w.count, w.damage, w.tag.clone(), items)
-                .map(Some),
+            Some(w) => {
+                ItemStack::from_wire(w.item_id, w.count, w.damage, w.tag.clone(), items).map(Some)
+            }
         };
         let creative = self.game_type == GameType::Creative;
         let ctx = CraftingContext::default();
@@ -452,6 +511,24 @@ impl Player {
                     world.notify_comparators(pos);
                     res
                 }
+                OpenKind::Dispenser(d) => {
+                    let pos = d.pos;
+                    let Some(tile) = world.dispenser_tile_mut(pos) else {
+                        return Vec::new();
+                    };
+                    let res = d.slot_click(
+                        &mut self.inventory,
+                        tile,
+                        i32::from(packet.slot),
+                        i32::from(packet.button),
+                        i32::from(packet.mode),
+                        creative,
+                        items,
+                    );
+                    // Slot.onSlotChanged / decrStackSize: markDirty.
+                    world.notify_comparators(pos);
+                    res
+                }
             },
             None => self.window.slot_click(
                 &mut self.inventory,
@@ -485,6 +562,11 @@ impl Player {
                     OpenKind::Furnace(fu) => {
                         if let Some(tile) = world.furnace_tile(fu.pos) {
                             fu.sync_sent(&self.inventory, tile);
+                        }
+                    }
+                    OpenKind::Dispenser(d) => {
+                        if let Some(tile) = world.dispenser_tile(d.pos) {
+                            d.sync_sent(&self.inventory, tile);
                         }
                     }
                 },
@@ -524,6 +606,18 @@ impl Player {
                             .furnace_tile(fu.pos)
                             .map(|tile| {
                                 fu.contents(&self.inventory, tile)
+                                    .iter()
+                                    .map(|s| wire_stack(s.as_ref(), items))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    }
+                    OpenKind::Dispenser(d) => {
+                        d.can_craft = false;
+                        world
+                            .dispenser_tile(d.pos)
+                            .map(|tile| {
+                                d.contents(&self.inventory, tile)
                                     .iter()
                                     .map(|s| wire_stack(s.as_ref(), items))
                                     .collect()

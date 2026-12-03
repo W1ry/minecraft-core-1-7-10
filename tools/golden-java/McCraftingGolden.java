@@ -597,6 +597,70 @@ public class McCraftingGolden {
         line("];");
         line("");
 
+        // Sequence 8: ContainerDispenser (9 dispenser slots + 36 player slots = 45 slots)
+        TestPlayer p8 = new TestPlayer(world, "DispenserTest");
+        net.minecraft.tileentity.TileEntityDispenser teDispenser = new net.minecraft.tileentity.TileEntityDispenser();
+        teDispenser.setInventorySlotContents(0, st(Items.arrow, 16, 0));
+        teDispenser.setInventorySlotContents(4, st(Blocks.cobblestone, 64, 0));
+        teDispenser.setInventorySlotContents(8, st(Items.iron_sword, 1, 7));
+        p8.inventory.setInventorySlotContents(0, st(Blocks.cobblestone, 20, 0)); // window slot 36 (hotbar 0)
+        p8.inventory.setInventorySlotContents(1, st(Items.arrow, 60, 0));        // window slot 37 (hotbar 1)
+        p8.inventory.setInventorySlotContents(9, st(Blocks.dirt, 32, 0));        // window slot 9 (main 9)
+        p8.inventory.setInventorySlotContents(35, st(Items.snowball, 3, 0));     // window slot 35 (main 35)
+        net.minecraft.inventory.ContainerDispenser cd = new net.minecraft.inventory.ContainerDispenser(p8.inventory, teDispenser);
+        line("pub const DISPENSER_CLICKS: &[ClickStep] = &[");
+        // Shift-click arrows from the dispenser (0) -> merge into hotbar 37, then the end (44, reverse)
+        emitClickStep(cd, p8, 0, 0, 1);
+        // Shift-click dirt from main (9) -> first free dispenser slot (1)
+        emitClickStep(cd, p8, 9, 0, 1);
+        // Shift-click cobblestone from hotbar (36) -> merges nowhere (4 full) then free slot 2
+        emitClickStep(cd, p8, 36, 0, 1);
+        // Shift-click the sword from the dispenser (8) -> reverse from 44
+        emitClickStep(cd, p8, 8, 0, 1);
+        // Pick up snowballs and right-click one into slot 6, the rest into 7
+        emitClickStep(cd, p8, 35, 0, 0);
+        emitClickStep(cd, p8, 6, 1, 0);
+        emitClickStep(cd, p8, 7, 0, 0);
+        // Number-key swap: dispenser slot 4 with hotbar 3 (empty)
+        emitClickStep(cd, p8, 4, 3, 2);
+        // Drag cobblestone (from hotbar 3) evenly over dispenser slots 3, 5, 8
+        emitClickStep(cd, p8, 39, 0, 0);
+        emitClickStep(cd, p8, -999, 0, 5);
+        emitClickStep(cd, p8, 3, 1, 5);
+        emitClickStep(cd, p8, 5, 1, 5);
+        emitClickStep(cd, p8, 8, 1, 5);
+        emitClickStep(cd, p8, -999, 2, 5);
+        // Double-click collect cobblestone onto empty slot 40 (gathers from the dispenser too)
+        emitClickStep(cd, p8, 39, 0, 0);
+        emitClickStep(cd, p8, 40, 0, 6);
+        // Q-drop one from dispenser slot 1 (mode 4), ctrl-Q the rest of slot 6
+        emitClickStep(cd, p8, 1, 0, 4);
+        emitClickStep(cd, p8, 6, 1, 4);
+        line("];");
+        line("");
+        p8.dropped.clear();
+        cd.onContainerClosed(p8);
+        line("pub const DISPENSER_CLOSE_DROPS: &[RawStack] = &[");
+        for (ItemStack s : p8.dropped) {
+            line("    " + fmtStack(s) + ",");
+        }
+        line("];");
+        line("");
+        // Sequence 8b: swords in dispenser slots 0..=7: a shift-click from the
+        // player lands in slot 8; then half of it and a sword picked up.
+        TestPlayer p9 = new TestPlayer(world, "DispenserFullTest");
+        net.minecraft.tileentity.TileEntityDispenser teFull = new net.minecraft.tileentity.TileEntityDispenser();
+        for (int i = 0; i < 8; i++) teFull.setInventorySlotContents(i, st(Items.iron_sword, 1, i));
+        p9.inventory.setInventorySlotContents(0, st(Blocks.dirt, 32, 0)); // window slot 36
+        net.minecraft.inventory.ContainerDispenser cd2 = new net.minecraft.inventory.ContainerDispenser(p9.inventory, teFull);
+        line("pub const DISPENSER_FULL_CLICKS: &[ClickStep] = &[");
+        emitClickStep(cd2, p9, 36, 0, 1);
+        emitClickStep(cd2, p9, 8, 1, 0);
+        emitClickStep(cd2, p9, 20, 0, 0);
+        emitClickStep(cd2, p9, 3, 0, 0);
+        line("];");
+        line("");
+
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
             w.write(out.toString());
         }

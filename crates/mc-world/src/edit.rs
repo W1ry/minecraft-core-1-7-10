@@ -446,7 +446,12 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn furnace_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::FurnaceTile> {
         self.furnace_tile_at(x, y, z)
     }
-    fn furnace_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::tile::FurnaceTile> {
+    fn furnace_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::FurnaceTile> {
         Lighting::furnace_tile_mut(self, x, y, z)
     }
     fn set_furnace_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::FurnaceTile) {
@@ -559,6 +564,41 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn remove_jukebox_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::JukeboxTile> {
         Lighting::remove_jukebox_tile(self, x, y, z)
+    }
+    fn dispenser_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::DispenserTile> {
+        self.dispenser_tile_at(x, y, z)
+    }
+    fn dispenser_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::DispenserTile> {
+        Lighting::dispenser_tile_mut(self, x, y, z)
+    }
+    fn set_dispenser_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::DispenserTile) {
+        self.store_dispenser_tile(x, y, z, tile);
+    }
+    fn remove_dispenser_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::DispenserTile> {
+        Lighting::remove_dispenser_tile(self, x, y, z)
+    }
+    fn open_dispenser(&mut self, x: i32, y: i32, z: i32) {
+        self.open_dispenser = Some((x, y, z));
+    }
+    fn furnace_recipes(&self) -> Option<&crate::crafting::FurnaceRecipes> {
+        self.furnace_recipes
+    }
+    fn mark_chunk_modified(&mut self, x: i32, y: i32, z: i32) {
+        if (0..256).contains(&y)
+            && let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4)
+        {
+            c.modified = true;
+        }
     }
     fn mark_block_for_update(&mut self, x: i32, y: i32, z: i32) {
         self.marks.push((x, y, z));
@@ -1092,9 +1132,11 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         self.check_player_harvest(x, y, z, held.as_ref(), items)?;
         let id = self.block_at(x, y, z);
         let meta = self.block_metadata(x, y, z);
-        let shears = held
-            .as_ref()
-            .is_some_and(|s| items.get(i32::from(s.item)).is_some_and(|d| d.class == "ItemShears"));
+        let shears = held.as_ref().is_some_and(|s| {
+            items
+                .get(i32::from(s.item))
+                .is_some_and(|d| d.class == "ItemShears")
+        });
         let removed = self.harvest_block_with_tool(x, y, z, false, shears)?;
         let can = crate::dig::can_harvest_block(items, self.blocks, held.as_ref(), id);
         let mut broke = None;
@@ -1627,9 +1669,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             return PlaceOutcome::Refused;
         }
         let (block, metadata) = if side == 1 {
-            let facing = mc_core::math::floor_double(
-                f64::from((placer.yaw + 180.0) * 16.0 / 360.0) + 0.5,
-            ) & 15;
+            let facing =
+                mc_core::math::floor_double(f64::from((placer.yaw + 180.0) * 16.0 / 360.0) + 0.5)
+                    & 15;
             (standing, facing)
         } else {
             (wall, side)
@@ -2108,7 +2150,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             .blocks
             .def(self.block_at(x, y, z))
             .is_some_and(|d| d.material.name == "water");
-        if !water || self.block_metadata(x, y, z) != 0 || !self.blocks.fast(self.block_at(x, y + 1, z)).is_air {
+        if !water
+            || self.block_metadata(x, y, z) != 0
+            || !self.blocks.fast(self.block_at(x, y + 1, z)).is_air
+        {
             return Ok(false);
         }
         let Some(lily) = self.blocks.id_from_name("waterlily") else {
@@ -2486,6 +2531,65 @@ mod tests {
                 block: 64,
                 what: "redstone power not ported",
             })
+        );
+    }
+
+    #[test]
+    fn dispenses_with_unported_behaviours_wait() {
+        let blocks = BlockRegistry::vanilla();
+        let items = ItemRegistry::vanilla();
+        let mut grid = flat(&blocks);
+        let mut queue = LightQueue::default();
+        let mut world = Lighting::new(&mut grid, &blocks, true, &mut queue);
+        world.items = Some(&items);
+        let (dispenser, dropper) = (23, 158);
+        assert!(world.set_block(5, 5, 5, dispenser, 0));
+        // Facing east (5), into air.
+        world.set_metadata_with_notify(5, 5, 5, 5, 2);
+        let b = blocks.behavior(dispenser).unwrap().clone();
+        for (item, damage, special) in [
+            (4, 0, false),      // cobblestone
+            (262, 0, true),     // arrow
+            (373, 1, false),    // a drinkable potion: the default behaviour
+            (373, 16385, true), // a splash potion
+            (351, 15, true),    // bone meal
+            (351, 1, false),    // another dye: the default behaviour
+            (46, 0, true),      // TNT
+            (306, 0, true),     // an iron helmet (ItemArmor)
+            (328, 0, true),     // a minecart (ItemMinecart)
+            (325, 0, true),     // a bucket
+        ] {
+            // One stack, in slot 3: the slot the tile's random picks.
+            world.dispenser_tile_mut(5, 5, 5).unwrap().contents[3] =
+                Some(ItemStack::new(item, 1, damage));
+            let got = b.refuse_tick(&world, 5, 5, 5);
+            assert_eq!(got.is_some(), special, "item {item}:{damage} -> {got:?}");
+        }
+        // The pick is made on a copy: the tile's random is untouched.
+        let before = world.dispenser_tile_at(5, 5, 5).unwrap().rand.clone();
+        let _ = b.refuse_tick(&world, 5, 5, 5);
+        assert_eq!(world.dispenser_tile_at(5, 5, 5).unwrap().rand, before);
+        // An empty dispenser clicks (1001): nothing to refuse.
+        world.dispenser_tile_mut(5, 5, 5).unwrap().contents = Default::default();
+        assert_eq!(b.refuse_tick(&world, 5, 5, 5), None);
+
+        // Droppers have no special behaviours, but a hopper in front waits.
+        assert!(world.set_block(8, 5, 5, dropper, 0));
+        world.set_metadata_with_notify(8, 5, 5, 5, 2);
+        world.dispenser_tile_mut(8, 5, 5).unwrap().contents[0] = Some(ItemStack::new(262, 4, 0));
+        let b = blocks.behavior(dropper).unwrap().clone();
+        assert_eq!(b.refuse_tick(&world, 8, 5, 5), None);
+        let hopper = blocks.id_from_name("hopper").unwrap();
+        world.set_block_with_flags(9, 5, 5, hopper, 0, 2);
+        assert_eq!(
+            b.refuse_tick(&world, 8, 5, 5),
+            Some("hopper, brewing stand or beacon inventory not ported")
+        );
+        // A dropper facing 6 (vanilla throws on Facing.offsetsXForSide[6]).
+        world.set_metadata_with_notify(8, 5, 5, 6, 2);
+        assert_eq!(
+            b.refuse_tick(&world, 8, 5, 5),
+            Some("dropper facing 6 or 7")
         );
     }
 }
