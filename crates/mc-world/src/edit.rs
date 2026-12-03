@@ -591,6 +591,26 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn open_dispenser(&mut self, x: i32, y: i32, z: i32) {
         self.open_dispenser = Some((x, y, z));
     }
+    fn hopper_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::HopperTile> {
+        self.hopper_tile_at(x, y, z)
+    }
+    fn hopper_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::tile::HopperTile> {
+        Lighting::hopper_tile_mut(self, x, y, z)
+    }
+    fn set_hopper_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::HopperTile) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        let serial = tile.serial;
+        self.store_hopper_tile(x, y, z, tile);
+        self.tiles_added.push(((x, y, z), serial));
+    }
+    fn remove_hopper_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::HopperTile> {
+        Lighting::remove_hopper_tile(self, x, y, z)
+    }
+    fn open_hopper(&mut self, x: i32, y: i32, z: i32) {
+        self.open_hopper = Some((x, y, z));
+    }
     fn furnace_recipes(&self) -> Option<&crate::crafting::FurnaceRecipes> {
         self.furnace_recipes
     }
@@ -2600,17 +2620,21 @@ mod tests {
         world.dispenser_tile_mut(5, 5, 5).unwrap().contents = Default::default();
         assert_eq!(b.refuse_tick(&world, 5, 5, 5), None);
 
-        // Droppers have no special behaviours, but a hopper in front waits.
+        // Droppers have no special behaviours; a hopper in front takes the
+        // item, a brewing stand in front waits.
         assert!(world.set_block(8, 5, 5, dropper, 0));
         world.set_metadata_with_notify(8, 5, 5, 5, 2);
         world.dispenser_tile_mut(8, 5, 5).unwrap().contents[0] = Some(ItemStack::new(262, 4, 0));
         let b = blocks.behavior(dropper).unwrap().clone();
         assert_eq!(b.refuse_tick(&world, 8, 5, 5), None);
         let hopper = blocks.id_from_name("hopper").unwrap();
-        world.set_block_with_flags(9, 5, 5, hopper, 0, 2);
+        assert!(world.set_block(9, 5, 5, hopper, 0));
+        assert_eq!(b.refuse_tick(&world, 8, 5, 5), None);
+        let brewing_stand = blocks.id_from_name("brewing_stand").unwrap();
+        world.set_block_with_flags(9, 5, 5, brewing_stand, 0, 2);
         assert_eq!(
             b.refuse_tick(&world, 8, 5, 5),
-            Some("hopper, brewing stand or beacon inventory not ported")
+            Some("brewing stand or beacon inventory not ported")
         );
         // A dropper facing 6 (vanilla throws on Facing.offsetsXForSide[6]).
         world.set_metadata_with_notify(8, 5, 5, 6, 2);

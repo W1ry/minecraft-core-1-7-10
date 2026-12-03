@@ -415,6 +415,10 @@ impl Server {
                     let serial = self.world.dispenser_tile(d.pos).map(|t| t.serial);
                     d.can_interact_with(serial, player.pos)
                 }
+                Some(crate::inventory::OpenKind::Hopper(h)) => {
+                    let serial = self.world.hopper_tile(h.pos).map(|t| t.serial);
+                    h.can_interact_with(serial, player.pos)
+                }
                 None => true,
             };
             if !can_interact {

@@ -976,6 +976,30 @@ public class McWorldLightGolden {
         ((Random) f.get(world.getTileEntity(x, y, z))).setSeed(s);
     }
 
+    /** Seeds BlockHopper.field_149922_a. */
+    static void seedHopperBlock(int s) throws Exception {
+        op("seed_hopper_block", 154, s);
+        Field f = net.minecraft.block.BlockHopper.class.getDeclaredField("field_149922_a");
+        f.setAccessible(true);
+        ((Random) f.get(Block.getBlockById(154))).setSeed(s);
+    }
+
+    /** setInventorySlotContents on a hopper (which does not mark itself
+     *  dirty), then markDirty (comparators hear of it). */
+    static void hopperPut(int x, int y, int z, int slot, int item, int count, int dmg) {
+        op("hopper_put", x, y, z, slot, item, count, dmg);
+        net.minecraft.tileentity.TileEntityHopper te = (net.minecraft.tileentity.TileEntityHopper) world.getTileEntity(x, y, z);
+        te.setInventorySlotContents(slot, new ItemStack(Item.getItemById(item), count, dmg));
+        te.markDirty();
+    }
+
+    /** TileEntityHopper.transferCooldown. */
+    static void hopperCooldown(int x, int y, int z) throws Exception {
+        Field f = net.minecraft.tileentity.TileEntityHopper.class.getDeclaredField("transferCooldown");
+        f.setAccessible(true);
+        op("hopper_cooldown", x, y, z, f.getInt(world.getTileEntity(x, y, z)));
+    }
+
     static void dispenserPut(int x, int y, int z, int slot, int item, int count, int dmg) {
         op("dispenser_put", x, y, z, slot, item, count, dmg);
         ((net.minecraft.tileentity.TileEntityDispenser) world.getTileEntity(x, y, z))
@@ -3853,6 +3877,247 @@ public class McWorldLightGolden {
         ticks(2);
         snapshot();
 
+        // Hoppers. Placement: facing the opposite of the clicked side (never
+        // up: a click on a block's bottom points down), a named hopper, and
+        // one placed next to power (off: bit 8), switched on again.
+        fill(1, 120, 1, 14, 135, 14, 0, 0);
+        fill(1, 120, 1, 14, 120, 14, 1, 0);
+        fill(1, 130, 1, 14, 130, 14, 1, 0);
+        ticks(1);
+        stand(1000 * 16 + 8, 100 * 16, 1000 * 16 + 8);
+        use(154, 0, 2, 120, 2, 1, 8, 16, 8, 0.0F);
+        fill(4, 122, 2, 4, 122, 2, 1, 0);
+        use(154, 0, 4, 122, 2, 0, 8, 0, 8, 0.0F);
+        fill(6, 121, 3, 6, 121, 3, 1, 0);
+        use(154, 0, 6, 121, 3, 2, 8, 8, 0, 0.0F);
+        fill(8, 121, 3, 8, 121, 3, 1, 0);
+        use(154, 0, 8, 121, 3, 3, 8, 8, 16, 0.0F);
+        fill(10, 121, 3, 10, 121, 3, 1, 0);
+        use(154, 0, 10, 121, 3, 4, 0, 8, 8, 0.0F);
+        fill(12, 121, 3, 12, 121, 3, 1, 0);
+        use(154, 0, 12, 121, 3, 5, 16, 8, 8, 0.0F);
+        useNamed(154, 0, 2, 120, 6, 1, 8, 16, 8, 0.0F);
+        invHash(2, 121, 6);
+        setBlock(5, 121, 6, 152, 0);
+        use(154, 0, 4, 120, 6, 1, 8, 16, 8, 0.0F);
+        snapshot();
+        setBlock(5, 121, 6, 0, 0);
+        snapshot();
+        // Chains: A -> B -> C (down) -> a chest below, and three hoppers
+        // stacked (each pulls from the one above while that one pushes into
+        // it) ending in a chest: an item every 8 ticks, the cooldown set
+        // by whoever filled a hopper, ticking in list order.
+        setBlock(2, 121, 9, 154, 5);
+        setBlock(3, 121, 9, 154, 5);
+        setBlock(4, 121, 9, 154, 0);
+        setBlock(4, 120, 9, 54, 0);
+        setBlock(7, 124, 9, 154, 0);
+        setBlock(7, 123, 9, 154, 0);
+        setBlock(7, 122, 9, 154, 5);
+        setBlock(8, 122, 9, 54, 0);
+        hopperPut(2, 121, 9, 0, 4, 3, 0);
+        hopperPut(2, 121, 9, 2, 3, 1, 0);
+        hopperPut(7, 124, 9, 0, 4, 2, 0);
+        hopperPut(7, 124, 9, 1, 3, 2, 0);
+        for (int t = 0; t < 40; t++) {
+            ticks(1);
+            int[][] chain = {{2, 121, 9}, {3, 121, 9}, {4, 121, 9}, {7, 124, 9}, {7, 123, 9}, {7, 122, 9}};
+            for (int[] h : chain) {
+                invHash(h[0], h[1], h[2]);
+                hopperCooldown(h[0], h[1], h[2]);
+            }
+        }
+        invHash(4, 120, 9);
+        invHash(8, 122, 9);
+        // Pulling from above: a chest, a double chest (its upper half, at
+        // x - 1, first), a furnace (the output, never the input nor coal in
+        // the fuel slot), a furnace with a bucket in its fuel slot, and one
+        // with both (the output first).
+        setBlock(2, 122, 12, 54, 0);
+        chestPut(2, 122, 12, 5, 4, 2, 0);
+        chestPut(2, 122, 12, 20, 3, 1, 0);
+        setBlock(2, 121, 12, 154, 4);
+        setBlock(5, 122, 12, 54, 0);
+        setBlock(6, 122, 12, 54, 0);
+        chestPut(6, 122, 12, 3, 4, 1, 0);
+        chestPut(5, 122, 12, 10, 3, 1, 0);
+        setBlock(6, 121, 12, 154, 0);
+        setBlock(9, 122, 12, 61, 0);
+        furnacePut(9, 122, 12, 0, 3, 1, 0);
+        furnacePut(9, 122, 12, 1, 263, 1, 0);
+        furnacePut(9, 122, 12, 2, 265, 2, 0);
+        setBlock(9, 121, 12, 154, 0);
+        setBlock(11, 122, 12, 61, 0);
+        furnacePut(11, 122, 12, 0, 3, 1, 0);
+        furnacePut(11, 122, 12, 1, 325, 1, 0);
+        setBlock(11, 121, 12, 154, 0);
+        setBlock(13, 122, 12, 61, 0);
+        furnacePut(13, 122, 12, 1, 325, 1, 0);
+        furnacePut(13, 122, 12, 2, 265, 1, 0);
+        setBlock(13, 121, 12, 154, 0);
+        fill(13, 121, 13, 13, 121, 13, 1, 0);
+        use(404, 0, 13, 121, 13, 1, 8, 16, 8, 0.0F);
+        // A hopper with room for nothing in the chest above it (every slot
+        // holds 63 dirt): the cobblestone taken out goes back.
+        setBlock(4, 126, 12, 54, 0);
+        chestPut(4, 126, 12, 0, 4, 5, 0);
+        setBlock(4, 125, 12, 154, 0);
+        for (int i = 0; i < 5; i++) hopperPut(4, 125, 12, i, 3, 63, 0);
+        // Pushing into furnaces: from above into the input, from a side
+        // into the fuel slot only (cobblestone stays, coal goes).
+        setBlock(2, 124, 14, 61, 0);
+        setBlock(2, 125, 14, 154, 0);
+        hopperPut(2, 125, 14, 0, 15, 2, 0);
+        setBlock(5, 124, 14, 61, 0);
+        setBlock(6, 124, 14, 154, 4);
+        hopperPut(6, 124, 14, 0, 4, 1, 0);
+        hopperPut(6, 124, 14, 1, 263, 2, 0);
+        // Full targets: a chest holding a sword in every slot (full by each
+        // item's own limit), a furnace whose fuel slot is full, a chest
+        // blocked from above (no inventory), and a full hopper under a chest
+        // (it pulls nothing). A powered hopper moves nothing.
+        setBlock(9, 124, 14, 54, 0);
+        for (int i = 0; i < 27; i++) chestPut(9, 124, 14, i, 276, 1, 0);
+        setBlock(10, 124, 14, 154, 4);
+        hopperPut(10, 124, 14, 0, 3, 1, 0);
+        setBlock(12, 124, 12, 61, 0);
+        furnacePut(12, 124, 12, 1, 263, 64, 0);
+        setBlock(13, 124, 12, 154, 4);
+        hopperPut(13, 124, 12, 0, 263, 1, 0);
+        setBlock(12, 123, 14, 54, 0);
+        setBlock(12, 124, 14, 1, 0);
+        setBlock(13, 123, 14, 154, 4);
+        hopperPut(13, 123, 14, 0, 3, 1, 0);
+        setBlock(13, 126, 9, 54, 0);
+        chestPut(13, 126, 9, 0, 3, 5, 0);
+        setBlock(13, 125, 9, 154, 0);
+        for (int i = 0; i < 5; i++) hopperPut(13, 125, 9, i, 4, 64, 0);
+        setBlock(11, 126, 9, 54, 0);
+        chestPut(11, 126, 9, 0, 3, 5, 0);
+        setBlock(11, 125, 9, 154, 0);
+        setBlock(10, 125, 9, 152, 0);
+        hopperPut(11, 125, 9, 0, 4, 1, 0);
+        ticks(1);
+        comparatorOut(13, 122, 13);
+        ticks(8);
+        invHash(13, 122, 12);
+        comparatorOut(13, 122, 13);
+        ticks(31);
+        comparatorOut(13, 122, 13);
+        int[][] pulls = {{2, 122, 12}, {2, 121, 12}, {5, 122, 12}, {6, 122, 12}, {6, 121, 12}, {9, 122, 12},
+            {9, 121, 12}, {11, 122, 12}, {11, 121, 12}, {2, 124, 14}, {2, 125, 14}, {5, 124, 14},
+            {6, 124, 14}, {9, 124, 14}, {10, 124, 14}, {12, 124, 12}, {13, 124, 12}, {12, 123, 14},
+            {13, 123, 14}, {13, 126, 9}, {13, 125, 9}, {11, 126, 9}, {11, 125, 9}, {13, 122, 12},
+            {13, 121, 12}, {4, 126, 12}, {4, 125, 12}};
+        for (int[] p : pulls) invHash(p[0], p[1], p[2]);
+        // Unpowered, it moves again.
+        setBlock(10, 125, 9, 0, 0);
+        ticks(9);
+        invHash(11, 126, 9);
+        invHash(11, 125, 9);
+        snapshot();
+        // A dropper filling a hopper (which then waits 8 ticks) that empties
+        // into a chest below.
+        use(158, 0, 10, 120, 6, 1, 8, 16, 8, 90.0F);
+        setBlock(11, 121, 6, 154, 0);
+        setBlock(11, 120, 6, 54, 0);
+        dispenserPut(10, 121, 6, 0, 4, 2, 0);
+        seedDispenser(10, 121, 6, 700);
+        setBlock(10, 121, 7, 152, 0);
+        for (int t = 0; t < 14; t++) {
+            ticks(1);
+            invHash(11, 121, 6);
+            hopperCooldown(11, 121, 6);
+        }
+        setBlock(10, 121, 7, 0, 0);
+        setBlock(10, 121, 7, 152, 0);
+        for (int t = 0; t < 14; t++) {
+            ticks(1);
+            invHash(11, 121, 6);
+            hopperCooldown(11, 121, 6);
+        }
+        invHash(10, 121, 6);
+        invHash(11, 120, 6);
+        // Item entities lying in the block above: a whole stack taken, part
+        // of a stack taken (the rest stays on the ground), one on a powered
+        // hopper (it falls into the bowl, out of reach even once the power
+        // goes), one falling from above, and one on the border of two
+        // hoppers (the first in the ticking list takes it, the other does
+        // not see the dead entity).
+        setBlock(2, 131, 11, 154, 0);
+        setBlock(5, 131, 11, 154, 0);
+        hopperPut(5, 131, 11, 0, 4, 60, 0);
+        for (int i = 1; i < 5; i++) hopperPut(5, 131, 11, i, 3, 64, 0);
+        setBlock(9, 131, 12, 152, 0);
+        setBlock(9, 131, 11, 154, 0);
+        setBlock(12, 131, 11, 154, 0);
+        spawnItem(2 * 16 + 8, 132 * 16 + 4, 11 * 16 + 8, 4, 3, 0);
+        spawnItem(5 * 16 + 8, 132 * 16 + 4, 11 * 16 + 8, 4, 10, 0);
+        spawnItem(9 * 16 + 8, 132 * 16 + 4, 11 * 16 + 8, 4, 2, 0);
+        spawnItem(12 * 16 + 8, 134 * 16, 11 * 16 + 8, 3, 1, 0);
+        setBlock(2, 131, 13, 154, 0);
+        setBlock(3, 131, 13, 154, 0);
+        spawnItem(3 * 16, 132 * 16 + 4, 13 * 16 + 8, 12, 2, 0);
+        setBlock(6, 131, 13, 154, 0);
+        hopperPut(6, 131, 13, 0, 332, 10, 0);
+        for (int i = 1; i < 5; i++) hopperPut(6, 131, 13, i, 3, 64, 0);
+        spawnItem(6 * 16 + 8, 132 * 16 + 4, 13 * 16 + 8, 332, 10, 0);
+        for (int t = 0; t < 12; t++) {
+            ticks(1);
+            invHash(2, 131, 11);
+            invHash(5, 131, 11);
+            invHash(9, 131, 11);
+            invHash(12, 131, 11);
+            invHash(2, 131, 13);
+            invHash(3, 131, 13);
+            invHash(6, 131, 13);
+            checkItems();
+        }
+        setBlock(9, 131, 12, 0, 0);
+        ticks(10);
+        invHash(9, 131, 11);
+        checkItems();
+        // Comparators: a hopper's fullness, a hopper emptying into a chest,
+        // one read through a stone block; breaking hoppers with their
+        // contents (the block's own Random) and an empty one.
+        setBlock(3, 131, 3, 154, 0);
+        use(404, 0, 3, 130, 4, 1, 8, 16, 8, 0.0F);
+        hopperPut(3, 131, 3, 0, 4, 64, 0);
+        hopperPut(3, 131, 3, 1, 4, 17, 0);
+        hopperPut(3, 131, 3, 2, 267, 1, 30);
+        ticks(4);
+        comparatorOut(3, 131, 4);
+        setBlock(6, 131, 3, 154, 5);
+        setBlock(7, 131, 3, 54, 0);
+        use(404, 0, 6, 130, 4, 1, 8, 16, 8, 0.0F);
+        hopperPut(6, 131, 3, 0, 267, 1, 0);
+        hopperPut(6, 131, 3, 1, 4, 1, 0);
+        for (int t = 0; t < 20; t++) {
+            ticks(1);
+            comparatorOut(6, 131, 4);
+        }
+        setBlock(10, 131, 3, 154, 0);
+        fill(10, 131, 4, 10, 131, 4, 1, 0);
+        use(404, 0, 10, 130, 5, 1, 8, 16, 8, 0.0F);
+        hopperPut(10, 131, 3, 0, 4, 64, 0);
+        ticks(4);
+        comparatorOut(10, 131, 5);
+        seedHopperBlock(99);
+        harvest(3, 131, 3);
+        ticks(4);
+        comparatorOut(3, 131, 4);
+        seedHopperBlock(98);
+        harvest(10, 131, 3);
+        ticks(4);
+        comparatorOut(10, 131, 5);
+        seedHopperBlock(97);
+        harvest(2, 131, 11);
+        harvest(12, 131, 11);
+        snapshot();
+        fill(1, 120, 1, 14, 135, 14, 0, 0);
+        ticks(2);
+        snapshot();
+
         // NBT round trips for TileEntityComparator, TileEntityDaylightDetector, TileEntityNote.
         TileEntityComparator nbtComp = new TileEntityComparator();
         nbtComp.xCoord = 3; nbtComp.yCoord = 64; nbtComp.zCoord = -2;
@@ -3944,6 +4209,45 @@ public class McWorldLightGolden {
             dispenserNbtHex[2] = nbtHex(in);
             dispenserNbtHex[3] = nbtHex(t3);
         }
+        // TileEntityHopper NBT: a named hopper with items and a cooldown, a
+        // new hopper (cooldown -1), and a tag with an empty CustomName and no
+        // TransferCooldown read and written again (an empty name is not a
+        // custom one, so it is not written back).
+        String[] hopperNbtHex = new String[4];
+        boolean hopperEmptyNameCustom;
+        {
+            net.minecraft.tileentity.TileEntityHopper h = new net.minecraft.tileentity.TileEntityHopper();
+            h.xCoord = 4; h.yCoord = 80; h.zCoord = -7;
+            h.func_145886_a("Trap Box");
+            h.setInventorySlotContents(0, new ItemStack(Item.getItemById(4), 64, 0));
+            h.setInventorySlotContents(4, new ItemStack(Item.getItemById(262), 16, 0));
+            h.setTransferCooldown(5);
+            NBTTagCompound t0 = new NBTTagCompound();
+            h.writeToNBT(t0);
+            net.minecraft.tileentity.TileEntityHopper n = new net.minecraft.tileentity.TileEntityHopper();
+            n.xCoord = -1; n.yCoord = 5; n.zCoord = 300;
+            NBTTagCompound t1 = new NBTTagCompound();
+            n.writeToNBT(t1);
+            NBTTagCompound in = new NBTTagCompound();
+            in.setString("id", "Hopper");
+            in.setInteger("x", 1); in.setInteger("y", 2); in.setInteger("z", 3);
+            in.setString("CustomName", "");
+            net.minecraft.nbt.NBTTagList items = new net.minecraft.nbt.NBTTagList();
+            NBTTagCompound dirt = new NBTTagCompound();
+            dirt.setByte("Slot", (byte) 2);
+            new ItemStack(Item.getItemById(3), 3, 0).writeToNBT(dirt);
+            items.appendTag(dirt);
+            in.setTag("Items", items);
+            net.minecraft.tileentity.TileEntityHopper h2 = new net.minecraft.tileentity.TileEntityHopper();
+            h2.readFromNBT(in);
+            NBTTagCompound t3 = new NBTTagCompound();
+            h2.writeToNBT(t3);
+            hopperEmptyNameCustom = h2.isCustomInventoryName();
+            hopperNbtHex[0] = nbtHex(t0);
+            hopperNbtHex[1] = nbtHex(t1);
+            hopperNbtHex[2] = nbtHex(in);
+            hopperNbtHex[3] = nbtHex(t3);
+        }
         String[] potNbtHex = new String[2];
         for (int i = 0; i < 2; i++) {
             net.minecraft.tileentity.TileEntityFlowerPot nbtPot = i == 0
@@ -4023,6 +4327,11 @@ public class McWorldLightGolden {
         out.append("pub const DISPENSER_NBT_HEX: [&str; 4] = [\"").append(dispenserNbtHex[0]).append("\", \"").append(dispenserNbtHex[1])
             .append("\", \"").append(dispenserNbtHex[2]).append("\", \"").append(dispenserNbtHex[3]).append("\"];\n");
         out.append("pub const DISPENSER_EMPTY_NAME_CUSTOM: bool = ").append(dispenserEmptyNameCustom ? "true" : "false").append(";\n");
+        out.append("/// Vanilla-written `TileEntityHopper` NBT (uncompressed): a named hopper with a cooldown, a new hopper,\n");
+        out.append("/// a tag with an empty `CustomName` and no `TransferCooldown`, and that tag read and written again.\n");
+        out.append("pub const HOPPER_NBT_HEX: [&str; 4] = [\"").append(hopperNbtHex[0]).append("\", \"").append(hopperNbtHex[1])
+            .append("\", \"").append(hopperNbtHex[2]).append("\", \"").append(hopperNbtHex[3]).append("\"];\n");
+        out.append("pub const HOPPER_EMPTY_NAME_CUSTOM: bool = ").append(hopperEmptyNameCustom ? "true" : "false").append(";\n");
         out.append("/// Vanilla-written `TileEntityFlowerPot` NBT (uncompressed): a red flower 5, then an empty pot.\n");
         out.append("pub const FLOWER_POT_NBT_HEX: [&str; 2] = [\"").append(potNbtHex[0]).append("\", \"").append(potNbtHex[1]).append("\"];\n");
         out.append("/// Vanilla-written `TileEntitySign` NBT (uncompressed): a sign's own, then a tag read by\n");

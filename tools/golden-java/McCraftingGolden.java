@@ -661,6 +661,75 @@ public class McCraftingGolden {
         line("];");
         line("");
 
+        // Sequence 9: ContainerHopper (5 hopper slots + 36 player slots = 41 slots)
+        TestPlayer p10 = new TestPlayer(world, "HopperTest");
+        net.minecraft.tileentity.TileEntityHopper teHopper = new net.minecraft.tileentity.TileEntityHopper();
+        teHopper.setInventorySlotContents(0, st(Items.arrow, 16, 0));
+        teHopper.setInventorySlotContents(2, st(Blocks.cobblestone, 64, 0));
+        teHopper.setInventorySlotContents(4, st(Items.iron_sword, 1, 7));
+        p10.inventory.setInventorySlotContents(0, st(Blocks.cobblestone, 20, 0)); // window slot 32 (hotbar 0)
+        p10.inventory.setInventorySlotContents(1, st(Items.arrow, 60, 0));        // window slot 33 (hotbar 1)
+        p10.inventory.setInventorySlotContents(9, st(Blocks.dirt, 32, 0));        // window slot 5 (main 9)
+        p10.inventory.setInventorySlotContents(35, st(Items.snowball, 3, 0));     // window slot 31 (main 35)
+        net.minecraft.inventory.ContainerHopper chop = new net.minecraft.inventory.ContainerHopper(p10.inventory, teHopper);
+        line("pub const HOPPER_CLICKS: &[ClickStep] = &[");
+        // Shift-click arrows from the hopper (0) -> merge into hotbar 33, from the end (40, reverse)
+        emitClickStep(chop, p10, 0, 0, 1);
+        // Shift-click dirt from main (5) -> first free hopper slot (0)
+        emitClickStep(chop, p10, 5, 0, 1);
+        // Shift-click cobblestone from the hotbar (32) -> merges nowhere (2 full), then a free slot
+        emitClickStep(chop, p10, 32, 0, 1);
+        // Shift-click the sword from the hopper (4) -> reverse from 40
+        emitClickStep(chop, p10, 4, 0, 1);
+        // Pick up snowballs, right-click one into slot 4, try the rest on slot 3
+        emitClickStep(chop, p10, 31, 0, 0);
+        emitClickStep(chop, p10, 4, 1, 0);
+        emitClickStep(chop, p10, 3, 0, 0);
+        // Number-key swap: hopper slot 2 with hotbar 3 (empty)
+        emitClickStep(chop, p10, 2, 3, 2);
+        // Drag cobblestone (from hotbar 3, window 35) evenly over hopper slots 2 and 4 and main 6
+        emitClickStep(chop, p10, 35, 0, 0);
+        emitClickStep(chop, p10, -999, 0, 5);
+        emitClickStep(chop, p10, 2, 1, 5);
+        emitClickStep(chop, p10, 4, 1, 5);
+        emitClickStep(chop, p10, 6, 1, 5);
+        emitClickStep(chop, p10, -999, 2, 5);
+        // Double-click collect cobblestone onto empty slot 36 (gathers from the hopper too)
+        emitClickStep(chop, p10, 35, 0, 0);
+        emitClickStep(chop, p10, 36, 0, 6);
+        // Q-drop one from hopper slot 0 (mode 4), ctrl-Q the rest of slot 1
+        emitClickStep(chop, p10, 0, 0, 4);
+        emitClickStep(chop, p10, 1, 1, 4);
+        // Number-key swap of hopper slot 2 with a full hotbar slot (1)
+        emitClickStep(chop, p10, 2, 1, 2);
+        // Pick something up and keep it on the cursor for the close
+        emitClickStep(chop, p10, 33, 0, 0);
+        line("];");
+        line("");
+        p10.dropped.clear();
+        chop.onContainerClosed(p10);
+        line("pub const HOPPER_CLOSE_DROPS: &[RawStack] = &[");
+        for (ItemStack s : p10.dropped) {
+            line("    " + fmtStack(s) + ",");
+        }
+        line("];");
+        line("");
+        // Sequence 9b: swords in hopper slots 0..=3: a shift-click from the
+        // player lands in slot 4; then half of it and a sword picked up.
+        TestPlayer p11 = new TestPlayer(world, "HopperFullTest");
+        net.minecraft.tileentity.TileEntityHopper teHopperFull = new net.minecraft.tileentity.TileEntityHopper();
+        for (int i = 0; i < 4; i++) teHopperFull.setInventorySlotContents(i, st(Items.iron_sword, 1, i));
+        p11.inventory.setInventorySlotContents(0, st(Blocks.dirt, 32, 0)); // window slot 32
+        net.minecraft.inventory.ContainerHopper chop2 = new net.minecraft.inventory.ContainerHopper(p11.inventory, teHopperFull);
+        line("pub const HOPPER_FULL_CLICKS: &[ClickStep] = &[");
+        emitClickStep(chop2, p11, 32, 0, 1);
+        emitClickStep(chop2, p11, 4, 1, 0);
+        emitClickStep(chop2, p11, 20, 0, 0);
+        emitClickStep(chop2, p11, 3, 0, 0);
+        emitClickStep(chop2, p11, 32, 0, 1);
+        line("];");
+        line("");
+
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
             w.write(out.toString());
         }

@@ -218,6 +218,8 @@ pub struct World {
     open_furnace: Option<(i32, i32, i32)>,
     /// Dispenser / dropper GUI requested by `BlockDispenser.onBlockActivated`.
     open_dispenser: Option<(i32, i32, i32)>,
+    /// Hopper GUI requested by `BlockHopper.onBlockActivated`.
+    open_hopper: Option<(i32, i32, i32)>,
     /// World spawn point (`SpawnX/Y/Z`).
     pub spawn: (i32, i32, i32),
 }
@@ -269,6 +271,7 @@ struct Recorded {
     open_chest: Option<mc_world::tile::ChestCoords>,
     open_furnace: Option<(i32, i32, i32)>,
     open_dispenser: Option<(i32, i32, i32)>,
+    open_hopper: Option<(i32, i32, i32)>,
 }
 
 impl Recorded {
@@ -287,6 +290,7 @@ impl Recorded {
             open_chest: view.open_chest.take(),
             open_furnace: view.open_furnace.take(),
             open_dispenser: view.open_dispenser.take(),
+            open_hopper: view.open_hopper.take(),
         }
     }
 }
@@ -344,6 +348,7 @@ impl World {
             open_chest: None,
             open_furnace: None,
             open_dispenser: None,
+            open_hopper: None,
             spawn: (0, 4, 0),
         }
     }
@@ -377,6 +382,41 @@ impl World {
     /// `BlockDispenser.onBlockActivated`.
     pub fn take_open_dispenser(&mut self) -> Option<(i32, i32, i32)> {
         self.open_dispenser.take()
+    }
+
+    /// Consumes a hopper open request recorded by
+    /// `BlockHopper.onBlockActivated`.
+    pub fn take_open_hopper(&mut self) -> Option<(i32, i32, i32)> {
+        self.open_hopper.take()
+    }
+
+    /// The hopper tile entity at `(x, y, z)`.
+    #[must_use]
+    pub fn hopper_tile(&self, (x, y, z): (i32, i32, i32)) -> Option<&mc_world::tile::HopperTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        self.columns
+            .get(&(x >> 4, z >> 4))?
+            .chunk
+            .hoppers
+            .get(&key)
+    }
+
+    /// Mutable access to the hopper tile entity at `(x, y, z)`; its chunk is
+    /// marked modified.
+    pub fn hopper_tile_mut(
+        &mut self,
+        (x, y, z): (i32, i32, i32),
+    ) -> Option<&mut mc_world::tile::HopperTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        let col = self.columns.get_mut(&(x >> 4, z >> 4))?;
+        col.chunk.modified = true;
+        col.chunk.hoppers.get_mut(&key)
     }
 
     /// The dispenser or dropper tile entity at `(x, y, z)`.
@@ -906,6 +946,7 @@ impl World {
             open_chest,
             open_furnace,
             open_dispenser,
+            open_hopper,
         } = recorded;
         if open_workbench.is_some() {
             self.open_workbench = open_workbench;
@@ -918,6 +959,9 @@ impl World {
         }
         if open_dispenser.is_some() {
             self.open_dispenser = open_dispenser;
+        }
+        if open_hopper.is_some() {
+            self.open_hopper = open_hopper;
         }
         for e in block_events {
             self.block_events.add(e);
@@ -1392,6 +1436,21 @@ impl World {
                     .collect();
                 dl_keys.sort_unstable();
                 for (k, serial) in dl_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
+                let mut hopper_keys: Vec<_> = column
+                    .chunk
+                    .hoppers
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                hopper_keys.sort_unstable();
+                for (k, serial) in hopper_keys {
                     let (x, y, z) = (
                         cx * 16 + i32::from(k & 15),
                         i32::from(k >> 8),

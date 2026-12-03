@@ -148,6 +148,17 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
                 );
                 list.push(t.to_nbt(x, y, z));
             }
+            let mut hopper_keys: Vec<_> = chunk.hoppers.keys().copied().collect();
+            hopper_keys.sort_unstable();
+            for k in hopper_keys {
+                let t = &chunk.hoppers[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
             list
         },
         tile_ticks: chunk.extras.tile_ticks.clone(),
@@ -215,6 +226,10 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegist
             chunk
                 .dispensers
                 .insert(mc_world::tile::local_key(x, y, z), dispenser);
+        } else if let Some(((x, y, z), hopper)) = mc_world::tile::HopperTile::from_nbt(&t, items) {
+            chunk
+                .hoppers
+                .insert(mc_world::tile::local_key(x, y, z), hopper);
         } else {
             raw.push(t);
         }

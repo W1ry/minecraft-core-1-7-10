@@ -272,6 +272,30 @@ pub trait BlockWorld {
     fn open_dispenser(&mut self, x: i32, y: i32, z: i32) {
         let _ = (x, y, z);
     }
+    /// The `TileEntityHopper` at a position.
+    fn hopper_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::HopperTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// Mutable access to the `TileEntityHopper` at a position.
+    fn hopper_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::tile::HopperTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of a hopper tile entity (also replaces the one
+    /// there); it joins the ticking list.
+    fn set_hopper_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::HopperTile) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of a hopper tile entity.
+    fn remove_hopper_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::HopperTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `EntityPlayer.func_146093_a(TileEntityHopper)`: opens the hopper GUI.
+    fn open_hopper(&mut self, x: i32, y: i32, z: i32) {
+        let _ = (x, y, z);
+    }
     /// The furnace recipes and fuels (`TileEntityFurnace.isItemFuel`), if
     /// provided (vanilla's otherwise).
     fn furnace_recipes(&self) -> Option<&crate::crafting::FurnaceRecipes> {
@@ -8193,6 +8217,8 @@ enum HopperTarget {
     Furnace((i32, i32, i32)),
     /// A `TileEntityDispenser` or `TileEntityDropper`.
     Dispenser((i32, i32, i32)),
+    /// A `TileEntityHopper`.
+    Hopper((i32, i32, i32)),
 }
 
 /// `TileEntityHopper.func_145893_b(world, x, y, z)`: the tile entity
@@ -8218,8 +8244,12 @@ fn hopper_inventory_at(
         return Ok(None);
     };
     match def.info.class {
-        "BlockHopper" | "BlockBrewingStand" | "BlockBeacon" => {
-            Err("hopper, brewing stand or beacon inventory not ported")
+        "BlockBrewingStand" | "BlockBeacon" => Err("brewing stand or beacon inventory not ported"),
+        "BlockHopper" => {
+            if w.hopper_tile(x, y, z).is_none() {
+                return Err("hopper without its tile entity");
+            }
+            Ok(Some(HopperTarget::Hopper((x, y, z))))
         }
         "BlockChest" => {
             if w.chest_tile(x, y, z).is_none() {
@@ -8252,10 +8282,7 @@ fn hopper_inventory_at(
             }
             Ok(Some(HopperTarget::Dispenser((x, y, z))))
         }
-        _ if def.info.has_tile_entity => {
-            // Other tile entities are not inventories.
-            Ok(None)
-        }
+        // Other tile entities are not inventories.
         _ => Ok(None),
     }
 }
@@ -8267,6 +8294,7 @@ impl HopperTarget {
             Self::Chest(halves) => halves.len() * crate::tile::CHEST_SLOTS,
             Self::Furnace(_) => crate::tile::FURNACE_SLOTS,
             Self::Dispenser(_) => crate::tile::DISPENSER_SLOTS,
+            Self::Hopper(_) => crate::tile::HOPPER_SLOTS,
         }
     }
 
@@ -8279,6 +8307,7 @@ impl HopperTarget {
             }
             Self::Furnace((x, y, z)) => w.furnace_tile(*x, *y, *z)?.contents.get(slot)?.clone(),
             Self::Dispenser((x, y, z)) => w.dispenser_tile(*x, *y, *z)?.contents.get(slot)?.clone(),
+            Self::Hopper((x, y, z)) => w.hopper_tile(*x, *y, *z)?.contents.get(slot)?.clone(),
         }
     }
 
@@ -8308,6 +8337,14 @@ impl HopperTarget {
                     *s = stack;
                 }
             }
+            Self::Hopper((x, y, z)) => {
+                if let Some(s) = w
+                    .hopper_tile_mut(*x, *y, *z)
+                    .and_then(|t| t.contents.get_mut(slot))
+                {
+                    *s = stack;
+                }
+            }
         }
     }
 
@@ -8315,7 +8352,7 @@ impl HopperTarget {
     fn mark_dirty(&self, w: &mut dyn BlockWorld) {
         let positions: Vec<(i32, i32, i32)> = match self {
             Self::Chest(halves) => halves.clone(),
-            Self::Furnace(p) | Self::Dispenser(p) => vec![*p],
+            Self::Furnace(p) | Self::Dispenser(p) | Self::Hopper(p) => vec![*p],
         };
         for (x, y, z) in positions {
             let block = w.block(x, y, z);
@@ -8323,17 +8360,10 @@ impl HopperTarget {
         }
     }
 
-    /// `setInventorySlotContents(slot, stack)`: cut to the limit of 64; the
-    /// chest (half) and the dispenser mark themselves dirty, the furnace does
-    /// not.
-    fn set(&self, w: &mut dyn BlockWorld, slot: usize, stack: Option<crate::item::ItemStack>) {
-        let stack = stack.map(|mut s| {
-            if s.size > 64 {
-                s.size = 64;
-            }
-            s
-        });
-        self.put_raw(w, slot, stack);
+    /// `markDirty()` of the chest half or dispenser holding `slot` (their
+    /// `setInventorySlotContents` and `decrStackSize` call it; the
+    /// furnace's and the hopper's do not).
+    fn mark_slot_dirty(&self, w: &mut dyn BlockWorld, slot: usize) {
         match self {
             Self::Chest(halves) => {
                 if let Some(&(x, y, z)) = halves.get(slot / crate::tile::CHEST_SLOTS) {
@@ -8345,8 +8375,43 @@ impl HopperTarget {
                 let block = w.block(*x, *y, *z);
                 tile_mark_dirty(w, *x, *y, *z, block);
             }
-            Self::Furnace(_) => {}
+            Self::Furnace(_) | Self::Hopper(_) => {}
         }
+    }
+
+    /// `setInventorySlotContents(slot, stack)`: cut to the limit of 64; the
+    /// chest (half) and the dispenser mark themselves dirty, the furnace and
+    /// the hopper do not.
+    fn set(&self, w: &mut dyn BlockWorld, slot: usize, stack: Option<crate::item::ItemStack>) {
+        let stack = stack.map(|mut s| {
+            if s.size > 64 {
+                s.size = 64;
+            }
+            s
+        });
+        self.put_raw(w, slot, stack);
+        self.mark_slot_dirty(w, slot);
+    }
+
+    /// `decrStackSize(slot, count)`: the chest (half) and the dispenser
+    /// mark themselves dirty when the slot held something.
+    fn decr(&self, w: &mut dyn BlockWorld, slot: usize, count: i32) -> Option<crate::item::ItemStack> {
+        let mut stack = self.get(w, slot)?;
+        let taken = if stack.size <= count {
+            self.put_raw(w, slot, None);
+            stack
+        } else {
+            let taken = stack.split(count);
+            self.put_raw(w, slot, (stack.size != 0).then_some(stack));
+            taken
+        };
+        self.mark_slot_dirty(w, slot);
+        Some(taken)
+    }
+
+    /// Whether this is an `ISidedInventory` (the furnace).
+    fn is_sided(&self) -> bool {
+        matches!(self, Self::Furnace(_))
     }
 
     /// `isItemValidForSlot` and, for the furnace (an `ISidedInventory`),
@@ -8363,29 +8428,58 @@ impl HopperTarget {
                 }
                 _ => true,
             },
-            Self::Chest(_) | Self::Dispenser(_) => true,
+            Self::Chest(_) | Self::Dispenser(_) | Self::Hopper(_) => true,
         }
     }
 
-    /// The slots `TileEntityHopper.func_145889_a` tries for `side`: the
-    /// furnace's `getSlotsForFace` (bottom `2, 1`, top `0`, sides `1`), every
-    /// slot of the others.
-    fn slots_for(&self, side: i32) -> Vec<usize> {
+    /// `func_145890_b`: `ISidedInventory.canExtractItem` (the furnace's:
+    /// not the fuel slot from below, unless it holds a bucket), true for
+    /// the others.
+    fn can_extract(&self, slot: usize, stack: &crate::item::ItemStack, side: i32) -> bool {
         match self {
-            Self::Furnace(_) => match side {
+            Self::Furnace(_) => side != 0 || slot != 1 || stack.item == 325,
+            _ => true,
+        }
+    }
+
+    /// The slots `TileEntityHopper` goes through for `side`: the furnace's
+    /// `getSlotsForFace` (bottom `2, 1`, top `0`, sides `1`) when `side >
+    /// -1`, every slot otherwise.
+    fn slots_for(&self, side: i32) -> Vec<usize> {
+        if self.is_sided() && side > -1 {
+            return match side {
                 0 => vec![2, 1],
                 1 => vec![0],
                 _ => vec![1],
-            },
-            _ => (0..self.size()).collect(),
+            };
         }
+        (0..self.size()).collect()
+    }
+
+    /// `func_152102_a`: every slot it would fill (for `side`) holds a full
+    /// stack (`getMaxStackSize`).
+    fn is_full(&self, w: &dyn BlockWorld, side: i32) -> bool {
+        let items = w.items().unwrap_or(fallback_items());
+        self.slots_for(side).into_iter().all(|slot| {
+            self.get(w, slot)
+                .is_some_and(|s| s.size == s.max_stack_size(items))
+        })
+    }
+
+    /// `func_152103_b`: every slot it would give from (for `side`) is
+    /// empty.
+    fn is_empty(&self, w: &dyn BlockWorld, side: i32) -> bool {
+        self.slots_for(side)
+            .into_iter()
+            .all(|slot| self.get(w, slot).is_none())
     }
 }
 
 /// `TileEntityHopper.func_145889_a(inventory, stack, side)`: puts `stack`
 /// into the first slots that take it (`func_145899_c`: an empty slot takes
 /// the whole stack, a stack of the same item, damage and tag tops up to the
-/// item's limit); returns what is left (`None` when nothing is).
+/// item's limit; a hopper that took something waits 8 ticks); returns what
+/// is left (`None` when nothing is).
 fn hopper_insert(
     w: &mut dyn BlockWorld,
     target: &HopperTarget,
@@ -8428,10 +8522,219 @@ fn hopper_insert(
             }
         }
         if changed {
+            if let HopperTarget::Hopper((x, y, z)) = *target {
+                if let Some(t) = w.hopper_tile_mut(x, y, z) {
+                    t.transfer_cooldown = 8;
+                }
+                target.mark_dirty(w);
+            }
             target.mark_dirty(w);
         }
     }
     stack.filter(|s| s.size != 0)
+}
+
+/// What a hopper's update would look at that is not ported: an unported
+/// inventory in front or above, or a facing of 6 or 7 (vanilla throws on
+/// `Facing.offsetsXForSide[6]`). `None` when it can run.
+fn refuse_hopper_update(w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+    let tile = w.hopper_tile(x, y, z)?;
+    // updateEntity only transfers when the cooldown runs out, and only
+    // while not powered.
+    if tile.transfer_cooldown - 1 > 0 {
+        return None;
+    }
+    let meta = w.metadata(x, y, z);
+    if meta & 8 != 0 {
+        return None;
+    }
+    let items = w.items().unwrap_or(fallback_items());
+    if tile.contents.iter().any(Option::is_some) {
+        let Some(&(fx, fy, fz)) = crate::tile::FACING_OFFSETS.get(usize::from(meta & 7)) else {
+            return Some("hopper facing 6 or 7");
+        };
+        if let Err(e) = hopper_inventory_at(w, x + fx, y + fy, z + fz) {
+            return Some(e);
+        }
+    }
+    let full = tile
+        .contents
+        .iter()
+        .all(|s| s.as_ref().is_some_and(|s| s.size == s.max_stack_size(items)));
+    if !full && let Err(e) = hopper_inventory_at(w, x, y + 1, z) {
+        return Some(e);
+    }
+    None
+}
+
+/// `TileEntityHopper.updateEntity`: the cooldown counts down; when it runs
+/// out, `func_145887_i` moves an item. Waits (nothing changes) while its
+/// update would touch something that is not ported.
+pub fn hopper_update_entity<M: crate::light::ChunkMap + ?Sized>(
+    w: &mut crate::light::Lighting<'_, M>,
+    entities: &mut crate::entity::list::EntityList,
+    items: &crate::item::ItemRegistry,
+    (x, y, z): (i32, i32, i32),
+) {
+    if refuse_hopper_update(w, x, y, z).is_some() {
+        return;
+    }
+    let Some(tile) = BlockWorld::hopper_tile_mut(w, x, y, z) else {
+        return;
+    };
+    tile.transfer_cooldown -= 1;
+    if tile.is_on_transfer_cooldown() {
+        return;
+    }
+    tile.transfer_cooldown = 0;
+    hopper_transfer(w, entities, items, x, y, z);
+}
+
+/// `TileEntityHopper.func_145887_i`: while not powered, pushes one item
+/// into the inventory it faces (unless it is empty) and pulls one from
+/// above (unless it is full); after either, it waits 8 ticks.
+fn hopper_transfer<M: crate::light::ChunkMap + ?Sized>(
+    w: &mut crate::light::Lighting<'_, M>,
+    entities: &mut crate::entity::list::EntityList,
+    items: &crate::item::ItemRegistry,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    let Some(tile) = BlockWorld::hopper_tile(w, x, y, z) else {
+        return false;
+    };
+    let meta = BlockWorld::metadata(w, x, y, z);
+    // BlockHopper.getActiveStateFromMetadata.
+    if tile.is_on_transfer_cooldown() || meta & 8 == 8 {
+        return false;
+    }
+    let empty = tile.contents.iter().all(Option::is_none);
+    let full = tile
+        .contents
+        .iter()
+        .all(|s| s.as_ref().is_some_and(|s| s.size == s.max_stack_size(items)));
+    let mut moved = false;
+    if !empty {
+        moved = hopper_push(w, x, y, z, meta);
+    }
+    if !full {
+        moved = hopper_pull(w, entities, items, x, y, z) || moved;
+    }
+    if moved {
+        if let Some(t) = BlockWorld::hopper_tile_mut(w, x, y, z) {
+            t.transfer_cooldown = 8;
+        }
+        let block = BlockWorld::block(w, x, y, z);
+        tile_mark_dirty(w, x, y, z, block);
+    }
+    moved
+}
+
+/// `func_145883_k`: the first stack that can give one item to the
+/// inventory in front (from the opposite side) does.
+fn hopper_push(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, meta: u8) -> bool {
+    let facing = usize::from(meta & 7);
+    let Some(&(fx, fy, fz)) = crate::tile::FACING_OFFSETS.get(facing) else {
+        return false;
+    };
+    let Ok(Some(target)) = hopper_inventory_at(w, x + fx, y + fy, z + fz) else {
+        return false;
+    };
+    let side = OPPOSITE_SIDE[facing];
+    if target.is_full(w, side) {
+        return false;
+    }
+    let own = HopperTarget::Hopper((x, y, z));
+    for slot in 0..crate::tile::HOPPER_SLOTS {
+        let Some(copy) = own.get(w, slot) else {
+            continue;
+        };
+        let Some(one) = own.decr(w, slot, 1) else {
+            continue;
+        };
+        if hopper_insert(w, &target, one, side).is_none() {
+            target.mark_dirty(w);
+            return true;
+        }
+        own.set(w, slot, Some(copy));
+    }
+    false
+}
+
+/// `func_145891_a`: one item from the inventory above (from its bottom
+/// side), or else the first item entity lying in the block above.
+fn hopper_pull<M: crate::light::ChunkMap + ?Sized>(
+    w: &mut crate::light::Lighting<'_, M>,
+    entities: &mut crate::entity::list::EntityList,
+    items: &crate::item::ItemRegistry,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    let own = HopperTarget::Hopper((x, y, z));
+    match hopper_inventory_at(w, x, y + 1, z) {
+        Ok(Some(source)) => {
+            if source.is_empty(w, 0) {
+                return false;
+            }
+            for slot in source.slots_for(0) {
+                // func_145892_a.
+                let Some(stack) = source.get(w, slot) else {
+                    continue;
+                };
+                if !source.can_extract(slot, &stack, 0) {
+                    continue;
+                }
+                let Some(one) = source.decr(w, slot, 1) else {
+                    continue;
+                };
+                if hopper_insert(w, &own, one, -1).is_none() {
+                    source.mark_dirty(w);
+                    return true;
+                }
+                source.set(w, slot, Some(stack));
+            }
+            false
+        }
+        Ok(None) => {
+            // func_145897_a: the first living item entity in the block above.
+            let bb = mc_core::math::AxisAlignedBB::new(
+                f64::from(x),
+                f64::from(y + 1),
+                f64::from(z),
+                f64::from(x + 1),
+                f64::from(y + 2),
+                f64::from(z + 1),
+            );
+            let Some(id) = entities
+                .items_within(&bb)
+                .into_iter()
+                .find(|&id| entities.get_item(id).is_some_and(|e| !e.base.dead))
+            else {
+                return false;
+            };
+            // func_145898_a.
+            let Some(copy) = entities.get_item(id).map(crate::entity::item::EntityItem::stack) else {
+                return false;
+            };
+            let left = hopper_insert(w, &own, copy, -1);
+            let Some(e) = entities.get_item_mut(id) else {
+                return false;
+            };
+            match left {
+                Some(left) => {
+                    e.set_stack(Some(left), items);
+                    false
+                }
+                None => {
+                    e.base.set_dead();
+                    true
+                }
+            }
+        }
+        Err(_) => false,
+    }
 }
 
 fn fallback_furnace_recipes() -> &'static crate::crafting::FurnaceRecipes {
@@ -8602,25 +8905,39 @@ impl Dispenser {
         slots: impl IntoIterator<Item = Option<crate::item::ItemStack>>,
     ) {
         let mut rand = self.random();
-        for slot in slots {
-            let Some(mut stack) = slot else { continue };
-            let ox = rand.next_float() * 0.8 + 0.1;
-            let oy = rand.next_float() * 0.8 + 0.1;
-            let oz = rand.next_float() * 0.8 + 0.1;
-            while stack.size > 0 {
-                let split = (rand.next_int_bounded(21) + 10).min(stack.size);
-                let piece = stack.split(split);
-                let mx = f64::from((rand.next_gaussian() as f32) * 0.05);
-                let my = f64::from((rand.next_gaussian() as f32) * 0.05 + 0.2);
-                let mz = f64::from((rand.next_gaussian() as f32) * 0.05);
-                w.drop_item_with_motion(
-                    f64::from(x as f32 + ox),
-                    f64::from(y as f32 + oy),
-                    f64::from(z as f32 + oz),
-                    (mx, my, mz),
-                    piece,
-                );
-            }
+        drop_contents_with_own_random(&mut rand, w, x, y, z, slots);
+    }
+}
+
+/// How `BlockDispenser.breakBlock` and `BlockHopper.breakBlock` scatter
+/// their contents with the block's own `Random`: each stack from a random
+/// spot in the block, in pieces of 10 to 30, with a little random motion.
+fn drop_contents_with_own_random(
+    rand: &mut mc_core::JavaRandom,
+    w: &mut dyn BlockWorld,
+    x: i32,
+    y: i32,
+    z: i32,
+    slots: impl IntoIterator<Item = Option<crate::item::ItemStack>>,
+) {
+    for slot in slots {
+        let Some(mut stack) = slot else { continue };
+        let ox = rand.next_float() * 0.8 + 0.1;
+        let oy = rand.next_float() * 0.8 + 0.1;
+        let oz = rand.next_float() * 0.8 + 0.1;
+        while stack.size > 0 {
+            let split = (rand.next_int_bounded(21) + 10).min(stack.size);
+            let piece = stack.split(split);
+            let mx = f64::from((rand.next_gaussian() as f32) * 0.05);
+            let my = f64::from((rand.next_gaussian() as f32) * 0.05 + 0.2);
+            let mz = f64::from((rand.next_gaussian() as f32) * 0.05);
+            w.drop_item_with_motion(
+                f64::from(x as f32 + ox),
+                f64::from(y as f32 + oy),
+                f64::from(z as f32 + oz),
+                (mx, my, mz),
+                piece,
+            );
         }
     }
 }
@@ -8736,6 +9053,146 @@ impl BlockBehavior for Dispenser {
         _side: i32,
     ) -> i32 {
         let Some(tile) = w.dispenser_tile(x, y, z) else {
+            return 0;
+        };
+        let items = w.items().unwrap_or(fallback_items());
+        calc_redstone_from_inventory(&tile.contents, 64, items)
+    }
+}
+
+/// `BlockHopper`, with the block's own `Random` (`field_149922_a`) for
+/// scattering the contents when it breaks. Bit 8 of the metadata turns it
+/// off (while powered), bits `0..=2` are its facing.
+#[derive(Debug)]
+struct Hopper {
+    id: u16,
+    rand: std::sync::Mutex<mc_core::JavaRandom>,
+}
+
+impl Hopper {
+    /// `BlockHopper.field_149922_a` (`new Random()` of the block
+    /// instance), for seeding.
+    fn random(&self) -> std::sync::MutexGuard<'_, mc_core::JavaRandom> {
+        self.rand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The tile entity, created when missing (`World.getTileEntity` makes a
+    /// block's tile entity on demand).
+    fn ensure_tile(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        if w.hopper_tile(x, y, z).is_none() {
+            w.set_hopper_tile(x, y, z, crate::tile::HopperTile::new());
+        }
+    }
+
+    /// `func_149919_e` (`updateBlockData`): off (bit 8) while powered,
+    /// told with flag 4 only.
+    fn update_block_data(w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        let meta = i32::from(w.metadata(x, y, z));
+        // getDirectionFromMetadata / getActiveStateFromMetadata.
+        let facing = meta & 7;
+        let active = !indirectly_powered(w, x, y, z);
+        let was_active = meta & 8 != 8;
+        if active != was_active {
+            w.set_metadata_with_notify(x, y, z, facing | if active { 0 } else { 8 }, 4);
+        }
+    }
+}
+
+impl BlockBehavior for Hopper {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "onBlockActivated"
+                | "onBlockPlaced"
+                | "onBlockPlacedBy"
+                | "addCollisionBoxesToList"
+                | "setBlockBoundsBasedOnState"
+                | "onBlockEventReceived"
+                | "createNewTileEntity"
+                | "getComparatorInputOverride"
+        )
+    }
+
+    fn on_block_placed(&self, side: i32, _hit: (f32, f32, f32), _metadata: i32) -> i32 {
+        // Facing.oppositeSide[side], never up.
+        let facing = usize::try_from(side)
+            .ok()
+            .and_then(|s| OPPOSITE_SIDE.get(s).copied())
+            .unwrap_or(0);
+        if facing == 1 { 0 } else { facing }
+    }
+
+    fn on_block_placed_by_stack(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _placer: Placer,
+        display_name: Option<&str>,
+    ) {
+        if let Some(name) = display_name {
+            Self::ensure_tile(w, x, y, z);
+            if let Some(tile) = w.hopper_tile_mut(x, y, z) {
+                tile.custom_name = Some(name.to_owned());
+            }
+        }
+    }
+
+    fn refuse_add(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+    }
+
+    fn refuse_reaction(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> Option<&'static str> {
+        unported_power_near(w, x, y, z, 2)
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // BlockContainer / Chunk: the tile entity comes with the block.
+        Self::ensure_tile(w, x, y, z);
+        Self::update_block_data(w, x, y, z);
+    }
+
+    fn on_neighbor_block_change(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _: u16) {
+        Self::update_block_data(w, x, y, z);
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        Self::ensure_tile(w, x, y, z);
+        w.open_hopper(x, y, z);
+        true
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _meta: u8) {
+        // super.breakBlock (BlockContainer) removes the tile entity.
+        let Some(tile) = w.remove_hopper_tile(x, y, z) else {
+            return;
+        };
+        let mut rand = self.random();
+        drop_contents_with_own_random(&mut rand, w, x, y, z, tile.contents);
+        drop(rand);
+        // updateNeighborsAboutBlockChange(x, y, z, blockBroken).
+        notify_comparators(w, x, y, z, self.id);
+    }
+
+    fn own_random(&self) -> Option<std::sync::MutexGuard<'_, mc_core::JavaRandom>> {
+        Some(self.random())
+    }
+
+    fn comparator_input_override(
+        &self,
+        w: &dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _side: i32,
+    ) -> i32 {
+        let Some(tile) = w.hopper_tile(x, y, z) else {
             return 0;
         };
         let items = w.items().unwrap_or(fallback_items());
@@ -9930,6 +10387,10 @@ pub(crate) fn vanilla_behavior(
             ),
         }),
         "BlockFurnace" => Arc::new(Furnace),
+        "BlockHopper" => Arc::new(Hopper {
+            id,
+            rand: std::sync::Mutex::new(mc_core::JavaRandom::new_unseeded()),
+        }),
         "BlockDispenser" | "BlockDropper" => Arc::new(Dispenser {
             id,
             dropper: class == "BlockDropper",

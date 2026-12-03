@@ -1879,26 +1879,82 @@ impl CraftingWindowOps for ChestContainer<'_, '_> {
     }
 }
 
+/// The slots of a tile entity inventory that a plain container window
+/// (`ContainerDispenser`, `ContainerHopper`) shows.
+pub trait TileSlots {
+    /// Every slot, in order.
+    fn slots(&self) -> &[Option<ItemStack>];
+    /// `setInventorySlotContents(index, stack)`.
+    fn set_slot(&mut self, index: usize, stack: Option<ItemStack>);
+    /// `decrStackSize(index, count)`.
+    fn decr_stack_size(&mut self, index: usize, count: i32) -> Option<ItemStack>;
+}
+
+impl TileSlots for crate::tile::DispenserTile {
+    fn slots(&self) -> &[Option<ItemStack>] {
+        &self.contents
+    }
+    fn set_slot(&mut self, index: usize, stack: Option<ItemStack>) {
+        crate::tile::DispenserTile::set_slot(self, index, stack);
+    }
+    fn decr_stack_size(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        crate::tile::DispenserTile::decr_stack_size(self, index, count)
+    }
+}
+
+impl TileSlots for crate::tile::HopperTile {
+    fn slots(&self) -> &[Option<ItemStack>] {
+        &self.contents
+    }
+    fn set_slot(&mut self, index: usize, stack: Option<ItemStack>) {
+        crate::tile::HopperTile::set_slot(self, index, stack);
+    }
+    fn decr_stack_size(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        crate::tile::HopperTile::decr_stack_size(self, index, count)
+    }
+}
+
 /// Window slots of a `ContainerDispenser`.
 pub const DISPENSER_WINDOW_SLOTS: usize = 45;
+
+/// Window slots of a `ContainerHopper`.
+pub const HOPPER_WINDOW_SLOTS: usize = 41;
+
+/// The slot layout of a window over `tile_slots` tile entity slots: those
+/// first, then main `9..=35` and hotbar `0..=8`.
+#[must_use]
+pub fn tile_window_slot(tile_slots: usize, slot: usize) -> Option<PlayerSlot> {
+    if slot < tile_slots {
+        Some(PlayerSlot::Chest(slot))
+    } else if slot < tile_slots + 27 {
+        Some(PlayerSlot::Inventory(slot - tile_slots + 9))
+    } else if slot < tile_slots + 36 {
+        Some(PlayerSlot::Inventory(slot - tile_slots - 27))
+    } else {
+        None
+    }
+}
 
 /// `ContainerDispenser` slot layout: `0..=8` the dispenser, `9..=35` main
 /// `9..=35`, `36..=44` hotbar `0..=8`.
 #[must_use]
 pub fn dispenser_window_slot(slot: usize) -> Option<PlayerSlot> {
-    Some(match slot {
-        0..=8 => PlayerSlot::Chest(slot),
-        9..=35 => PlayerSlot::Inventory(slot),
-        36..=44 => PlayerSlot::Inventory(slot - 36),
-        _ => return None,
-    })
+    tile_window_slot(crate::tile::DISPENSER_SLOTS, slot)
 }
 
-/// `ContainerDispenser`: the 9 slots of a dispenser or dropper and the 36
-/// player inventory slots.
+/// `ContainerHopper` slot layout: `0..=4` the hopper, `5..=31` main
+/// `9..=35`, `32..=40` hotbar `0..=8`.
+#[must_use]
+pub fn hopper_window_slot(slot: usize) -> Option<PlayerSlot> {
+    tile_window_slot(crate::tile::HOPPER_SLOTS, slot)
+}
+
+/// A plain container window over the `N` slots of a tile entity and the
+/// 36 player inventory slots: `ContainerDispenser` (`N = 9`) and
+/// `ContainerHopper` (`N = 5`), which only differ in their size.
 #[derive(Debug, Clone, PartialEq)]
-pub struct DispenserWindow {
-    /// The dispenser's position.
+pub struct TileWindow<const N: usize> {
+    /// The tile entity's position.
     pub pos: (i32, i32, i32),
     /// The tile entity the window was opened on (`isUseableByPlayer`
     /// wants that same one still there).
@@ -1911,22 +1967,35 @@ pub struct DispenserWindow {
     pub can_craft: bool,
 }
 
-impl DispenserWindow {
-    /// `new ContainerDispenser(inventory, tile)` for the tile at `pos`.
+/// `ContainerDispenser`: the 9 slots of a dispenser or dropper and the 36
+/// player inventory slots.
+pub type DispenserWindow = TileWindow<{ crate::tile::DISPENSER_SLOTS }>;
+
+/// `ContainerHopper`: the 5 slots of a hopper and the 36 player inventory
+/// slots.
+pub type HopperWindow = TileWindow<{ crate::tile::HOPPER_SLOTS }>;
+
+impl<const N: usize> TileWindow<N> {
+    /// The window's slot count.
+    const WINDOW_SLOTS: usize = N + 36;
+
+    /// `new ContainerDispenser(inventory, tile)` / `new
+    /// ContainerHopper(inventory, tile)` for the tile at `pos`.
     #[must_use]
     pub fn new(pos: (i32, i32, i32), serial: u64) -> Self {
         Self {
             pos,
             serial,
-            sent: vec![None; DISPENSER_WINDOW_SLOTS],
+            sent: vec![None; Self::WINDOW_SLOTS],
             drag: DragState::default(),
             can_craft: true,
         }
     }
 
-    /// `ContainerDispenser.canInteractWith` (`TileEntityDispenser.isUseableByPlayer`):
-    /// the same tile entity is still there and the player is within 8 blocks
-    /// of its middle (`distSq <= 64.0`).
+    /// `canInteractWith` (`TileEntityDispenser.isUseableByPlayer`,
+    /// `TileEntityHopper.isUseableByPlayer`): the same tile entity is still
+    /// there and the player is within 8 blocks of its middle (`distSq <=
+    /// 64.0`).
     #[must_use]
     pub fn can_interact_with(&self, tile_serial: Option<u64>, player_pos: (f64, f64, f64)) -> bool {
         if tile_serial != Some(self.serial) {
@@ -1938,13 +2007,9 @@ impl DispenserWindow {
         dx * dx + dy * dy + dz * dz <= 64.0
     }
 
-    fn current(
-        slot: usize,
-        inv: &PlayerInventory,
-        tile: &crate::tile::DispenserTile,
-    ) -> Option<ItemStack> {
-        match dispenser_window_slot(slot)? {
-            PlayerSlot::Chest(i) => tile.contents[i].clone(),
+    fn current(slot: usize, inv: &PlayerInventory, tile: &impl TileSlots) -> Option<ItemStack> {
+        match tile_window_slot(N, slot)? {
+            PlayerSlot::Chest(i) => tile.slots().get(i).cloned().flatten(),
             PlayerSlot::Inventory(i) => inv.get(i).cloned(),
             PlayerSlot::CraftResult | PlayerSlot::CraftMatrix(_) => None,
         }
@@ -1952,12 +2017,8 @@ impl DispenserWindow {
 
     /// `getInventory()`: every slot, in window order.
     #[must_use]
-    pub fn contents(
-        &self,
-        inv: &PlayerInventory,
-        tile: &crate::tile::DispenserTile,
-    ) -> Vec<Option<ItemStack>> {
-        (0..DISPENSER_WINDOW_SLOTS)
+    pub fn contents(&self, inv: &PlayerInventory, tile: &impl TileSlots) -> Vec<Option<ItemStack>> {
+        (0..Self::WINDOW_SLOTS)
             .map(|slot| Self::current(slot, inv, tile))
             .collect()
     }
@@ -1966,7 +2027,7 @@ impl DispenserWindow {
     pub fn detect_changes(
         &mut self,
         inv: &PlayerInventory,
-        tile: &crate::tile::DispenserTile,
+        tile: &impl TileSlots,
     ) -> Vec<(i16, Option<ItemStack>)> {
         let mut changed = Vec::new();
         for slot in 0..self.sent.len() {
@@ -1980,7 +2041,7 @@ impl DispenserWindow {
     }
 
     /// Updates `sent` without emitting `S2F` packets.
-    pub fn sync_sent(&mut self, inv: &PlayerInventory, tile: &crate::tile::DispenserTile) {
+    pub fn sync_sent(&mut self, inv: &PlayerInventory, tile: &impl TileSlots) {
         for slot in 0..self.sent.len() {
             self.sent[slot] = Self::current(slot, inv, tile);
         }
@@ -1988,10 +2049,10 @@ impl DispenserWindow {
 
     /// `Container.slotClick(slotId, clickedButton, mode, player)`.
     #[allow(clippy::too_many_arguments)]
-    pub fn slot_click(
+    pub fn slot_click<T: TileSlots>(
         &mut self,
         inv: &mut PlayerInventory,
-        tile: &mut crate::tile::DispenserTile,
+        tile: &mut T,
         slot_id: i32,
         clicked_button: i32,
         mode: i32,
@@ -2000,7 +2061,7 @@ impl DispenserWindow {
     ) -> SlotClickResult {
         let recipes = CraftingManager::default();
         let ctx = CraftingContext::default();
-        let mut container = DispenserContainer { window: self, tile };
+        let mut container = TileContainer { window: self, tile };
         container.slot_click(
             inv,
             slot_id,
@@ -2019,17 +2080,17 @@ impl DispenserWindow {
     }
 }
 
-struct DispenserContainer<'a, 'b> {
-    window: &'a mut DispenserWindow,
-    tile: &'b mut crate::tile::DispenserTile,
+struct TileContainer<'a, 'b, const N: usize, T: TileSlots> {
+    window: &'a mut TileWindow<N>,
+    tile: &'b mut T,
 }
 
-impl CraftingWindowOps for DispenserContainer<'_, '_> {
+impl<const N: usize, T: TileSlots> CraftingWindowOps for TileContainer<'_, '_, N, T> {
     fn slot_count(&self) -> usize {
-        DISPENSER_WINDOW_SLOTS
+        TileWindow::<N>::WINDOW_SLOTS
     }
     fn map_slot(&self, slot: usize) -> Option<PlayerSlot> {
-        dispenser_window_slot(slot)
+        tile_window_slot(N, slot)
     }
     fn is_item_valid(&self, _slot: usize, _stack: &ItemStack, _items: &ItemRegistry) -> bool {
         true
@@ -2038,13 +2099,13 @@ impl CraftingWindowOps for DispenserContainer<'_, '_> {
         STACK_LIMIT
     }
     fn is_inventory_slot(&self, slot: usize) -> bool {
-        (9..DISPENSER_WINDOW_SLOTS).contains(&slot)
+        (N..TileWindow::<N>::WINDOW_SLOTS).contains(&slot)
     }
     fn has_craft_result(&self) -> bool {
         false
     }
     fn chest_get(&self, index: usize) -> Option<&ItemStack> {
-        self.tile.contents.get(index).and_then(Option::as_ref)
+        self.tile.slots().get(index).and_then(Option::as_ref)
     }
     fn chest_set(&mut self, index: usize, stack: Option<ItemStack>) {
         self.tile.set_slot(index, stack);
@@ -2070,6 +2131,12 @@ impl CraftingWindowOps for DispenserContainer<'_, '_> {
     fn drag_mut(&mut self) -> &mut DragState {
         &mut self.window.drag
     }
+    /// `ContainerDispenser.transferStackInSlot` /
+    /// `ContainerHopper.transferStackInSlot`: from the tile into the player
+    /// inventory (from the end), or the other way. (`ContainerHopper` leaves
+    /// out the unchanged-size check and `onPickupFromSlot`: after a merge
+    /// that moved something the size has changed, and a plain `Slot`'s
+    /// `onPickupFromSlot` only marks it dirty, so both behave the same.)
     fn transfer_stack_in_slot(
         &mut self,
         inv: &mut PlayerInventory,
@@ -2080,13 +2147,14 @@ impl CraftingWindowOps for DispenserContainer<'_, '_> {
         ctx: &CraftingContext<'_>,
         dropped: &mut Vec<(ItemStack, bool)>,
     ) -> Option<ItemStack> {
+        let total = TileWindow::<N>::WINDOW_SLOTS;
         let mut stack = self.stack(inv, index)?.clone();
         let orig = stack.clone();
-        if index < 9 {
-            if !self.merge_item_stack(inv, &mut stack, 9, 45, true, items, recipes, ctx) {
+        if index < N {
+            if !self.merge_item_stack(inv, &mut stack, N, total, true, items, recipes, ctx) {
                 return None;
             }
-        } else if !self.merge_item_stack(inv, &mut stack, 0, 9, false, items, recipes, ctx) {
+        } else if !self.merge_item_stack(inv, &mut stack, 0, N, false, items, recipes, ctx) {
             return None;
         }
         if stack.size == 0 {

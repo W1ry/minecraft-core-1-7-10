@@ -558,3 +558,100 @@ fn furnace_burn_times_match_vanilla_table() {
         );
     }
 }
+
+#[test]
+fn hopper_slot_clicks_and_close_match_vanilla() {
+    use mc_world::inventory::HopperWindow;
+    use mc_world::tile::HopperTile;
+
+    let items = ItemRegistry::vanilla();
+    let id = |n: &str| items.id_of(n).unwrap();
+    let mut tile = HopperTile::new();
+    tile.contents[0] = Some(ItemStack::new(id("minecraft:arrow"), 16, 0));
+    tile.contents[2] = Some(ItemStack::new(id("minecraft:cobblestone"), 64, 0));
+    tile.contents[4] = Some(ItemStack::new(id("minecraft:iron_sword"), 1, 7));
+    let mut inv = PlayerInventory::default();
+    inv.set(0, Some(ItemStack::new(id("minecraft:cobblestone"), 20, 0)));
+    inv.set(1, Some(ItemStack::new(id("minecraft:arrow"), 60, 0)));
+    inv.set(9, Some(ItemStack::new(id("minecraft:dirt"), 32, 0)));
+    inv.set(35, Some(ItemStack::new(id("minecraft:snowball"), 3, 0)));
+    let mut window = HopperWindow::new((0, 64, 0), tile.serial);
+    for (i, step) in v::HOPPER_CLICKS.iter().enumerate() {
+        let res = window.slot_click(
+            &mut inv,
+            &mut tile,
+            step.slot,
+            step.button,
+            step.mode,
+            false,
+            &items,
+        );
+        assert_eq!(
+            res.clicked_item,
+            decode_stack(step.ret),
+            "hopper step {i} ret"
+        );
+        let got = window.contents(&inv, &tile);
+        let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
+        assert_eq!(got, exp, "hopper step {i} slots");
+        assert_eq!(
+            inv.cursor,
+            decode_stack(step.cursor),
+            "hopper step {i} cursor"
+        );
+        let dropped: Vec<_> = res.dropped.into_iter().map(|(s, _)| s).collect();
+        let exp_drops: Vec<_> = step
+            .dropped
+            .iter()
+            .copied()
+            .filter_map(decode_stack)
+            .collect();
+        assert_eq!(dropped, exp_drops, "hopper step {i} drops");
+    }
+    let dropped = window.on_container_closed(&mut inv);
+    let expected_drops: Vec<_> = v::HOPPER_CLOSE_DROPS
+        .iter()
+        .copied()
+        .filter_map(decode_stack)
+        .collect();
+    assert_eq!(dropped, expected_drops, "hopper close drops");
+    assert!(inv.cursor.is_none());
+
+    assert!(window.can_interact_with(Some(tile.serial), (8.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(Some(tile.serial), (8.5001, 64.5, 0.5)));
+    assert!(!window.can_interact_with(None, (0.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(Some(tile.serial + 1), (0.5, 64.5, 0.5)));
+
+    // Swords in slots 0..=3: the shift-click lands in slot 4.
+    let mut tile = HopperTile::new();
+    for (i, slot) in tile.contents.iter_mut().take(4).enumerate() {
+        *slot = Some(ItemStack::new(id("minecraft:iron_sword"), 1, i as i32));
+    }
+    let mut inv = PlayerInventory::default();
+    inv.set(0, Some(ItemStack::new(id("minecraft:dirt"), 32, 0)));
+    let mut window = HopperWindow::new((0, 64, 0), tile.serial);
+    for (i, step) in v::HOPPER_FULL_CLICKS.iter().enumerate() {
+        let res = window.slot_click(
+            &mut inv,
+            &mut tile,
+            step.slot,
+            step.button,
+            step.mode,
+            false,
+            &items,
+        );
+        assert_eq!(
+            res.clicked_item,
+            decode_stack(step.ret),
+            "full hopper step {i} ret"
+        );
+        let got = window.contents(&inv, &tile);
+        let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
+        assert_eq!(got, exp, "full hopper step {i} slots");
+        assert_eq!(
+            inv.cursor,
+            decode_stack(step.cursor),
+            "full hopper step {i} cursor"
+        );
+    }
+}

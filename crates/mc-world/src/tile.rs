@@ -537,6 +537,143 @@ impl DispenserTile {
     }
 }
 
+/// Number of inventory slots in a `TileEntityHopper`.
+pub const HOPPER_SLOTS: usize = 5;
+
+/// `TileEntityHopper`: 5 slots, an optional custom name and the transfer
+/// cooldown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HopperTile {
+    /// Identity in the chunk.
+    pub serial: u64,
+    /// `field_145900_a` (5 slots).
+    pub contents: [Option<ItemStack>; HOPPER_SLOTS],
+    /// `field_145902_i`: the custom name (custom only when not empty).
+    pub custom_name: Option<String>,
+    /// `transferCooldown` (`-1` for a new hopper).
+    pub transfer_cooldown: i32,
+}
+
+impl Default for HopperTile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HopperTile {
+    /// `new TileEntityHopper()`: empty, cooldown `-1`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            contents: std::array::from_fn(|_| None),
+            custom_name: None,
+            transfer_cooldown: -1,
+        }
+    }
+
+    /// `isCustomInventoryName()`: a name that is not empty.
+    #[must_use]
+    pub fn is_custom_name(&self) -> bool {
+        self.custom_name.as_ref().is_some_and(|n| !n.is_empty())
+    }
+
+    /// `getInventoryName()`.
+    #[must_use]
+    pub fn inventory_name(&self) -> &str {
+        match &self.custom_name {
+            Some(name) if !name.is_empty() => name,
+            _ => "container.hopper",
+        }
+    }
+
+    /// `isOnTransferCooldown()`.
+    #[must_use]
+    pub fn is_on_transfer_cooldown(&self) -> bool {
+        self.transfer_cooldown > 0
+    }
+
+    /// `setInventorySlotContents(index, stack)`: the stack is cut to the
+    /// inventory's limit of 64 (no `markDirty`).
+    pub fn set_slot(&mut self, index: usize, stack: Option<ItemStack>) {
+        let Some(slot) = self.contents.get_mut(index) else {
+            return;
+        };
+        *slot = stack;
+        if let Some(s) = slot
+            && s.size > 64
+        {
+            s.size = 64;
+        }
+    }
+
+    /// `decrStackSize(index, count)` (no `markDirty`).
+    pub fn decr_stack_size(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        let slot = self.contents.get_mut(index)?;
+        let stack = slot.as_mut()?;
+        if stack.size <= count {
+            return slot.take();
+        }
+        let taken = stack.split(count);
+        if stack.size == 0 {
+            *slot = None;
+        }
+        Some(taken)
+    }
+
+    /// `writeToNBT`: `id` (`"Hopper"`), `x`, `y`, `z`, `Items`,
+    /// `TransferCooldown` and, when custom, `CustomName`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "Hopper");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        let mut list = NbtList::new();
+        for (i, stack) in self.contents.iter().enumerate() {
+            if let Some(s) = stack {
+                let mut item = NbtCompound::default();
+                item.set_byte("Slot", i as i8);
+                s.write_nbt(&mut item);
+                list.push(Tag::Compound(item));
+            }
+        }
+        c.set_list("Items", list);
+        c.set_int("TransferCooldown", self.transfer_cooldown);
+        if self.is_custom_name()
+            && let Some(name) = &self.custom_name
+        {
+            c.set_string("CustomName", name.clone());
+        }
+        c
+    }
+
+    /// `readFromNBT` of a `Hopper` tile entity: its position and itself (a
+    /// missing `TransferCooldown` reads as 0).
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound, items: &ItemRegistry) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "Hopper" {
+            return None;
+        }
+        let mut t = Self::new();
+        if let Some(Tag::String(name)) = c.get("CustomName") {
+            t.custom_name = Some(name.clone());
+        }
+        t.transfer_cooldown = c.get_int("TransferCooldown");
+        for tag in c.get_list("Items", tag_id::COMPOUND).iter() {
+            if let Tag::Compound(item) = tag {
+                // A negative slot byte is skipped (`var5 >= 0`).
+                let slot = item.get_byte("Slot");
+                if (0..HOPPER_SLOTS as i8).contains(&slot) {
+                    t.contents[slot as usize] = ItemStack::read_nbt(item, items);
+                }
+            }
+        }
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), t))
+    }
+}
+
 /// Coordinates of a single or double chest (`(upper, lower)`).
 pub type ChestCoords = ((i32, i32, i32), Option<(i32, i32, i32)>);
 
@@ -1224,6 +1361,11 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                 .is_some_and(|t| t.serial == serial)
             {
                 self.update_daylight_detector_tile(pos);
+            } else if self
+                .hopper_tile_at(pos.0, pos.1, pos.2)
+                .is_some_and(|t| t.serial == serial)
+            {
+                crate::block::behavior::hopper_update_entity(self, entities, items, pos);
             }
             let still = self
                 .piston_tile_at(pos.0, pos.1, pos.2)
@@ -1236,6 +1378,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     .is_some_and(|t| t.serial == serial)
                 || self
                     .daylight_detector_tile_at(pos.0, pos.1, pos.2)
+                    .is_some_and(|t| t.serial == serial)
+                || self
+                    .hopper_tile_at(pos.0, pos.1, pos.2)
                     .is_some_and(|t| t.serial == serial);
             if still {
                 i += 1;
@@ -1779,6 +1924,49 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
         c.modified = true;
         c.dispensers.remove(&local_key(x, y, z))
+    }
+
+    /// The hopper tile entity at a position.
+    #[must_use]
+    pub fn hopper_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&HopperTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .hoppers
+            .get(&local_key(x, y, z))
+    }
+
+    /// Mutable access to the hopper tile entity at a position; the chunk is
+    /// marked modified (`markTileEntityChunkModified`).
+    pub fn hopper_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut HopperTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        let t = c.hoppers.get_mut(&local_key(x, y, z))?;
+        c.modified = true;
+        Some(t)
+    }
+
+    pub(crate) fn store_hopper_tile(&mut self, x: i32, y: i32, z: i32, t: HopperTile) {
+        if !(0..256).contains(&y) {
+            return;
+        }
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.hoppers.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_hopper_tile(&mut self, x: i32, y: i32, z: i32) -> Option<HopperTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.hoppers.remove(&local_key(x, y, z))
     }
 
     pub(crate) fn store_flower_pot_tile(&mut self, x: i32, y: i32, z: i32, t: FlowerPotTile) {

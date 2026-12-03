@@ -2926,6 +2926,211 @@ async fn a_dragon_egg_teleports_when_right_clicked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Right-clicks `at` with nothing in the hand and returns the window
+/// opened (`S2D`) and its slots (`S30`), closing it again.
+async fn open_and_read(
+    c: &mut Client,
+    at: (i32, i32, i32),
+    direction: u8,
+) -> (
+    mc_protocol::packets::play::clientbound::OpenWindow,
+    Vec<Option<mc_protocol::types::ItemStackWire>>,
+) {
+    c.play(serverbound::PlayerBlockPlacement {
+        x: at.0,
+        y: at.1 as u8,
+        z: at.2,
+        direction,
+        stack: None,
+        facing_x: 0.5,
+        facing_y: 0.5,
+        facing_z: 0.5,
+    })
+    .await;
+    let open = next_matching(c, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    let slots = next_matching(c, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == open.window_id => Some(w.stacks.clone()),
+        _ => None,
+    })
+    .await;
+    c.play(serverbound::CloseWindow {
+        window_id: open.window_id as i8,
+    })
+    .await;
+    (open, slots)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hopper_under_a_chest_fills_another_chest() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-hopper-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let alex_spawn = spawn_of(&mut alex).await;
+    walk_east(&mut alex, &alex_spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let hopper = (ground.0, 4, ground.2);
+    let target = (ground.0 + 1, 4, ground.2);
+    let source = (ground.0, 5, ground.2);
+    wait_for_chunk(&mut alex, (hopper.0 >> 4, hopper.2 >> 4)).await;
+    let stack = |item_id: i16, count: i8| ItemStackWire {
+        item_id,
+        count,
+        damage: 0,
+        tag: None,
+    };
+    // The target chest, east of the hopper's spot.
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stack(54, 1)),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: target.0,
+            y: 3,
+            z: target.2,
+            direction: 1,
+            stack: Some(stack(54, 1)),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, target).await.block_id, 54);
+    // Sneaking, the hopper goes on the chest's west side (facing east, 5)
+    // without opening the chest, then the source chest on top of it.
+    steve
+        .play(serverbound::EntityAction {
+            entity_id: 0,
+            action: 1,
+            jump_boost: 0,
+        })
+        .await;
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stack(154, 1)),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: target.0,
+            y: target.1 as u8,
+            z: target.2,
+            direction: 4,
+            stack: Some(stack(154, 1)),
+            facing_x: 0.0,
+            facing_y: 0.5,
+            facing_z: 0.5,
+        })
+        .await;
+    let placed = block_change_at(&mut steve, hopper).await;
+    assert_eq!((placed.block_id, placed.metadata), (154, 5), "facing east");
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stack(54, 1)),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: hopper.0,
+            y: hopper.1 as u8,
+            z: hopper.2,
+            direction: 1,
+            stack: Some(stack(54, 1)),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    assert_eq!(block_change_at(&mut steve, source).await.block_id, 54);
+    steve
+        .play(serverbound::EntityAction {
+            entity_id: 0,
+            action: 2,
+            jump_boost: 0,
+        })
+        .await;
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: None,
+        })
+        .await;
+    // The hopper's own window: S2D type 9, its name, 5 slots.
+    let (open, slots) = open_and_read(&mut steve, hopper, 2).await;
+    assert_eq!(open.inventory_type, 9);
+    assert_eq!(open.window_title, "container.hopper");
+    assert_eq!(open.slot_count, 5);
+    assert!(!open.use_provided_title);
+    assert_eq!(slots.len(), 41);
+    // Ten cobblestone into the source chest (hotbar 1 is window slot 55).
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 37,
+            stack: Some(stack(4, 10)),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: source.0,
+            y: source.1 as u8,
+            z: source.2,
+            direction: 1,
+            stack: None,
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    let window = next_matching(&mut steve, |p| match p {
+        PlayClientbound::OpenWindow(w) if w.inventory_type == 0 => Some(w.window_id),
+        _ => None,
+    })
+    .await;
+    shift_click(&mut steve, window, 55, 1, stack(4, 10)).await;
+    steve
+        .play(serverbound::CloseWindow {
+            window_id: window as i8,
+        })
+        .await;
+    // The other player finds all ten in the target chest (one every 8
+    // ticks through the hopper).
+    let mut found = None;
+    for _ in 0..80 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (open, slots) = open_and_read(&mut alex, target, 1).await;
+        assert_eq!(open.inventory_type, 0);
+        if slots[0].as_ref().is_some_and(|s| s.count == 10) {
+            found = slots[0].clone();
+            break;
+        }
+    }
+    let got = found.expect("the hopper moved every item");
+    assert_eq!((got.item_id, got.count), (4, 10));
+    let (_, slots) = open_and_read(&mut steve, source, 1).await;
+    assert!(slots[..27].iter().all(Option::is_none), "the source is empty");
+    drop((steve, alex));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;

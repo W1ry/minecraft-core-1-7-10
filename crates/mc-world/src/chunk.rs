@@ -78,6 +78,8 @@ pub struct Chunk {
     /// `TileEntityDispenser`s and `TileEntityDropper`s, by
     /// [`crate::tile::local_key`].
     pub dispensers: rustc_hash::FxHashMap<u16, crate::tile::DispenserTile>,
+    /// `TileEntityHopper`s, by [`crate::tile::local_key`].
+    pub hoppers: rustc_hash::FxHashMap<u16, crate::tile::HopperTile>,
 }
 
 impl Chunk {
@@ -115,6 +117,7 @@ impl Chunk {
             signs: rustc_hash::FxHashMap::default(),
             jukeboxes: rustc_hash::FxHashMap::default(),
             dispensers: rustc_hash::FxHashMap::default(),
+            hoppers: rustc_hash::FxHashMap::default(),
         }
     }
 

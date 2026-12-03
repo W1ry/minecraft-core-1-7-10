@@ -969,6 +969,7 @@ fn lighting_matches_vanilla() {
                             c.jukeboxes.remove(&key);
                             c.signs.remove(&key);
                             c.dispensers.remove(&key);
+                            c.hoppers.remove(&key);
                         }
                     }
                 }
@@ -1429,7 +1430,7 @@ fn lighting_matches_vanilla() {
                     .unwrap()
                     .terrain_populated = true;
             }
-            "seed_dispenser_block" => {
+            "seed_dispenser_block" | "seed_hopper_block" => {
                 let b = blocks.behavior(a[0] as u16).cloned().expect("a dispenser");
                 b.own_random()
                     .expect("the block's own random")
@@ -1449,6 +1450,21 @@ fn lighting_matches_vanilla() {
                 let block = light.block_id(a[0], a[1], a[2]);
                 mc_world::block::behavior::tile_mark_dirty(&mut light, a[0], a[1], a[2], block);
             }
+            "hopper_put" => {
+                let tile = light
+                    .hopper_tile_mut(a[0], a[1], a[2])
+                    .expect("hopper tile");
+                tile.set_slot(a[3] as usize, Some(ItemStack::new(a[4] as u16, a[5], a[6])));
+                let block = light.block_id(a[0], a[1], a[2]);
+                mc_world::block::behavior::tile_mark_dirty(&mut light, a[0], a[1], a[2], block);
+            }
+            "hopper_cooldown" => assert_eq!(
+                light
+                    .hopper_tile_at(a[0], a[1], a[2])
+                    .map(|t| t.transfer_cooldown),
+                Some(a[3]),
+                "step {step}: {name} {a:?}"
+            ),
             "inv_hash" => {
                 let got = inventory_hash(&light, a[0], a[1], a[2]);
                 assert_eq!(
@@ -1591,6 +1607,9 @@ fn inventory_hash(light: &Lighting<'_, Chunks>, x: i32, y: i32, z: i32) -> u64 {
     let (slots, name): (Vec<Option<ItemStack>>, Option<String>) =
         if let Some(t) = light.dispenser_tile_at(x, y, z) {
             (t.contents.to_vec(), t.custom_name.clone())
+        } else if let Some(t) = light.hopper_tile_at(x, y, z) {
+            let name = t.is_custom_name().then(|| t.inventory_name().to_owned());
+            (t.contents.to_vec(), name)
         } else if let Some(t) = light.chest_tile_at(x, y, z) {
             let name = t.is_custom_name().then(|| t.inventory_name().to_owned());
             (t.contents.to_vec(), name)
@@ -1866,4 +1885,36 @@ fn dispenser_nbt_round_trip_matches_vanilla() {
     let mut other = named.clone();
     other.set_string("id", "Chest");
     assert!(DispenserTile::from_nbt(&other, &items).is_none());
+}
+
+#[test]
+fn hopper_nbt_round_trip_matches_vanilla() {
+    use mc_world::tile::HopperTile;
+    let items = ItemRegistry::vanilla();
+    let [named, new, empty_name, rewritten] = vectors::HOPPER_NBT_HEX.map(nbt_from_hex);
+    let ((x, y, z), tile) = HopperTile::from_nbt(&named, &items).expect("hopper nbt");
+    assert_eq!((x, y, z), (4, 80, -7));
+    assert_eq!(tile.inventory_name(), "Trap Box");
+    assert_eq!(tile.transfer_cooldown, 5);
+    assert_eq!(tile.contents[0], Some(ItemStack::new(4, 64, 0)));
+    assert_eq!(tile.contents[4], Some(ItemStack::new(262, 16, 0)));
+    assert_eq!(tile.to_nbt(x, y, z), named);
+    // A new hopper: cooldown -1, no name.
+    assert_eq!(HopperTile::new().to_nbt(-1, 5, 300), new);
+    let ((x, y, z), tile) = HopperTile::from_nbt(&new, &items).expect("hopper nbt");
+    assert_eq!(tile.transfer_cooldown, -1);
+    assert_eq!(tile.inventory_name(), "container.hopper");
+    assert_eq!(tile.to_nbt(x, y, z), new);
+    // An empty CustomName is not a custom name and is not written back; a
+    // missing TransferCooldown reads as 0.
+    let ((x, y, z), tile) = HopperTile::from_nbt(&empty_name, &items).expect("hopper nbt");
+    assert_eq!(tile.is_custom_name(), vectors::HOPPER_EMPTY_NAME_CUSTOM);
+    assert_eq!(tile.inventory_name(), "container.hopper");
+    assert_eq!(tile.transfer_cooldown, 0);
+    assert_eq!(tile.contents[2], Some(ItemStack::new(3, 3, 0)));
+    assert_eq!(tile.to_nbt(x, y, z), rewritten);
+    // Not a hopper.
+    let mut other = named.clone();
+    other.set_string("id", "Trap");
+    assert!(HopperTile::from_nbt(&other, &items).is_none());
 }

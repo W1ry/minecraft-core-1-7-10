@@ -967,6 +967,9 @@ impl Server {
                             &self.items,
                         );
                     }
+                    if let Some(pos) = self.world.take_open_hopper() {
+                        self.players[index].display_gui_hopper(&mut self.world, pos, &self.items);
+                    }
                     if let Some(pos) = self.world.take_open_furnace() {
                         let dropped = self.players[index].display_gui_furnace(
                             &mut self.world,
