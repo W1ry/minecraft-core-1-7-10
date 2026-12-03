@@ -100,9 +100,7 @@ fn chunk_hash(c: &Chunk) -> u64 {
 /// `ItemStack.addEnchantment(enchantment, level)`.
 fn add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
     let tag = stack.tag.get_or_insert_with(mc_core::nbt::NbtCompound::new);
-    let mut list = tag
-        .get_list("ench", mc_core::nbt::tag_id::COMPOUND)
-        .clone();
+    let mut list = tag.get_list("ench", mc_core::nbt::tag_id::COMPOUND).clone();
     let mut e = mc_core::nbt::NbtCompound::new();
     e.set_short("id", id as i16);
     e.set_short("lvl", i16::from(level as i8));
@@ -413,7 +411,8 @@ fn lighting_matches_vanilla() {
                     if !miner_in_water {
                         miner_fire += 1;
                         if miner_fire == 0 {
-                            let ticks = mc_world::living::fire_time_for_entity(&miner_armor, 8 * 20);
+                            let ticks =
+                                mc_world::living::fire_time_for_entity(&miner_armor, 8 * 20);
                             if miner_fire < ticks {
                                 miner_fire = ticks;
                             }
@@ -534,8 +533,8 @@ fn lighting_matches_vanilla() {
                     let id = l.block_id(bx, by, bz);
                     if l.blocks.def(id).is_some_and(|d| d.material.name == "water") {
                         let meta = i32::from(l.block_metadata(bx, by, bz));
-                        let h = mc_world::entity::physics::liquid_height_percent(meta)
-                            - 0.111_111_11;
+                        let h =
+                            mc_world::entity::physics::liquid_height_percent(meta) - 0.111_111_11;
                         let surface = (by + 1) as f32 - h;
                         eye_y < f64::from(surface)
                     } else {
@@ -710,7 +709,8 @@ fn lighting_matches_vanilla() {
                         }
                     }
                     if fa > 0 {
-                        let ticks = mc_world::living::fire_time_for_entity(&miner_armor, fa * 4 * 20);
+                        let ticks =
+                            mc_world::living::fire_time_for_entity(&miner_armor, fa * 4 * 20);
                         if miner_fire < ticks {
                             miner_fire = ticks;
                         }
@@ -756,7 +756,11 @@ fn lighting_matches_vanilla() {
             continue;
         }
         if name == "pvp_motion" {
-            assert_eq!(pending_pvp_motion.take(), Some(a), "step {step}: pvp_motion");
+            assert_eq!(
+                pending_pvp_motion.take(),
+                Some(a),
+                "step {step}: pvp_motion"
+            );
             continue;
         }
         if name == "pvp_death" {
@@ -835,7 +839,12 @@ fn lighting_matches_vanilla() {
             } else {
                 for _ in 0..a[0] {
                     if miner_health.food_tick(difficulty, true) {
-                        miner_health.attack(mc_world::living::DamageSource::Starve, 1.0, false, None);
+                        miner_health.attack(
+                            mc_world::living::DamageSource::Starve,
+                            1.0,
+                            false,
+                            None,
+                        );
                     }
                 }
                 0
@@ -959,6 +968,7 @@ fn lighting_matches_vanilla() {
                             c.flower_pots.remove(&key);
                             c.jukeboxes.remove(&key);
                             c.signs.remove(&key);
+                            c.dispensers.remove(&key);
                         }
                     }
                 }
@@ -1086,7 +1096,11 @@ fn lighting_matches_vanilla() {
                 inventory.main[0] = None;
                 last_held.clone_from(&held);
                 let after = held.map_or((-1, 0), |s| (i32::from(s.item), s.size));
-                assert_eq!((used, after), (a[7] == 1, (a[8], a[9])), "step {step}: {name} {a:?}");
+                assert_eq!(
+                    (used, after),
+                    (a[7] == 1, (a[8], a[9])),
+                    "step {step}: {name} {a:?}"
+                );
             }
             "held_tag" => {
                 let got = match &last_held {
@@ -1415,6 +1429,66 @@ fn lighting_matches_vanilla() {
                     .unwrap()
                     .terrain_populated = true;
             }
+            "seed_dispenser_block" => {
+                let b = blocks.behavior(a[0] as u16).cloned().expect("a dispenser");
+                b.own_random()
+                    .expect("the block's own random")
+                    .set_seed(i64::from(a[1]));
+            }
+            "seed_dispenser" => {
+                let tile = light
+                    .dispenser_tile_mut(a[0], a[1], a[2])
+                    .expect("dispenser tile");
+                tile.rand.set_seed(i64::from(a[3]));
+            }
+            "dispenser_put" => {
+                let tile = light
+                    .dispenser_tile_mut(a[0], a[1], a[2])
+                    .expect("dispenser tile");
+                tile.set_slot(a[3] as usize, Some(ItemStack::new(a[4] as u16, a[5], a[6])));
+                let block = light.block_id(a[0], a[1], a[2]);
+                mc_world::block::behavior::tile_mark_dirty(&mut light, a[0], a[1], a[2], block);
+            }
+            "inv_hash" => {
+                let got = inventory_hash(&light, a[0], a[1], a[2]);
+                assert_eq!(
+                    got,
+                    (u64::from(a[4] as u32) << 32) | u64::from(a[3] as u32),
+                    "step {step}: {name} {a:?}"
+                );
+            }
+            "use_named" => {
+                let item = items.get(a[0]).unwrap();
+                let mut stack = ItemStack::new(a[0] as u16, 64, a[1]);
+                let mut display = mc_core::nbt::NbtCompound::new();
+                display.set_string("Name", "Trap Box");
+                stack
+                    .tag
+                    .get_or_insert_with(mc_core::nbt::NbtCompound::new)
+                    .set_compound("display", display);
+                player_look = Placer {
+                    yaw: f32::from_bits(a[9] as u32),
+                    pitch: 0.0,
+                    pos: player_look.pos,
+                };
+                let user = User {
+                    placer: player_look,
+                    bounding_box: AxisAlignedBB::new(1000.2, 100.0, 1000.2, 1000.8, 101.8, 1000.8),
+                };
+                let hit = (a[6] as f32 / 16.0, a[7] as f32 / 16.0, a[8] as f32 / 16.0);
+                let out =
+                    light.use_item(item, &mut stack, (a[2], a[3], a[4]), a[5], hit, user, &[]);
+                let used = match out {
+                    PlaceOutcome::Refused => false,
+                    PlaceOutcome::Used(_) => true,
+                    PlaceOutcome::Unsupported(u) => panic!("step {step}: {a:?} unsupported: {u:?}"),
+                };
+                assert_eq!(
+                    (used, stack.size),
+                    (a[10] == 1, a[11]),
+                    "step {step}: {name} {a:?}"
+                );
+            }
             "chest_put" => {
                 let tile = light.chest_tile_mut(a[0], a[1], a[2]).expect("chest tile");
                 tile.contents[a[3] as usize] = Some(ItemStack::new(a[4] as u16, a[5], a[6]));
@@ -1422,7 +1496,9 @@ fn lighting_matches_vanilla() {
                 mc_world::block::behavior::notify_comparators(&mut light, a[0], a[1], a[2], block);
             }
             "comparator_out" => assert_eq!(
-                light.comparator_tile_at(a[0], a[1], a[2]).map(|t| t.output_signal),
+                light
+                    .comparator_tile_at(a[0], a[1], a[2])
+                    .map(|t| t.output_signal),
                 Some(a[3]),
                 "step {step}: {name} {a:?}"
             ),
@@ -1433,7 +1509,9 @@ fn lighting_matches_vanilla() {
                 light.close_chest_tile(a[0], a[1], a[2]);
             }
             "furnace_put" => {
-                let tile = light.furnace_tile_mut(a[0], a[1], a[2]).expect("furnace tile");
+                let tile = light
+                    .furnace_tile_mut(a[0], a[1], a[2])
+                    .expect("furnace tile");
                 tile.contents[a[3] as usize] = Some(ItemStack::new(a[4] as u16, a[5], a[6]));
             }
             "snapshot" => {
@@ -1469,7 +1547,10 @@ fn lighting_matches_vanilla() {
     assert_eq!(snapshots, vectors::SNAPSHOTS.len());
     let got_motions: Vec<_> = drops
         .iter()
-        .filter_map(|d| d.motion.map(|(x, y, z)| (x.to_bits(), y.to_bits(), z.to_bits())))
+        .filter_map(|d| {
+            d.motion
+                .map(|(x, y, z)| (x.to_bits(), y.to_bits(), z.to_bits()))
+        })
         .collect();
     assert_eq!(got_motions, expected_drop_motions, "chest drop motions");
     let got: Vec<_> = drops
@@ -1496,6 +1577,50 @@ fn lighting_matches_vanilla() {
         .collect();
     assert_eq!(got, expected_sounds, "sounds");
     assert_eq!(actions, expected_actions, "block events sent (S24)");
+}
+
+/// Mirrors `invHash` in the generator: the size, every slot (id, count,
+/// damage; -1 for none) and the custom name (-2 for none) of the dispenser,
+/// chest or furnace tile entity at a position.
+fn inventory_hash(light: &Lighting<'_, Chunks>, x: i32, y: i32, z: i32) -> u64 {
+    fn int(h: u64, v: i32) -> u64 {
+        let mut f = Fnv(h);
+        f.int(v);
+        f.0
+    }
+    let (slots, name): (Vec<Option<ItemStack>>, Option<String>) =
+        if let Some(t) = light.dispenser_tile_at(x, y, z) {
+            (t.contents.to_vec(), t.custom_name.clone())
+        } else if let Some(t) = light.chest_tile_at(x, y, z) {
+            let name = t.is_custom_name().then(|| t.inventory_name().to_owned());
+            (t.contents.to_vec(), name)
+        } else if let Some(t) = light.furnace_tile_at(x, y, z) {
+            let name = t.is_custom_name().then(|| t.inventory_name().to_owned());
+            (t.contents.to_vec(), name)
+        } else {
+            panic!("no inventory at ({x}, {y}, {z})");
+        };
+    let mut h = int(0xcbf2_9ce4_8422_2325, slots.len() as i32);
+    for (i, s) in slots.iter().enumerate() {
+        h = int(h, i as i32);
+        match s {
+            None => h = int(h, -1),
+            Some(s) => {
+                h = int(h, i32::from(s.item));
+                h = int(h, s.size);
+                h = int(h, s.damage());
+            }
+        }
+    }
+    match name {
+        Some(n) => {
+            for c in n.encode_utf16() {
+                h = int(h, i32::from(c));
+            }
+        }
+        None => h = int(h, -2),
+    }
+    h
 }
 
 /// Adds the recorded `scheduleBlockUpdate` calls to the tick list (the
@@ -1612,7 +1737,10 @@ fn daylight_detector_nbt_round_trip_matches_vanilla() {
 #[test]
 fn flower_pot_nbt_round_trip_matches_vanilla() {
     let items = mc_world::item::ItemRegistry::vanilla();
-    for (hex, want) in vectors::FLOWER_POT_NBT_HEX.iter().zip([(Some(38), 5), (None, 0)]) {
+    for (hex, want) in vectors::FLOWER_POT_NBT_HEX
+        .iter()
+        .zip([(Some(38), 5), (None, 0)])
+    {
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
@@ -1685,9 +1813,13 @@ fn jukebox_nbt_round_trip_matches_vanilla() {
         mc_core::nbt::read(bytes.as_slice()).unwrap()
     };
     let [full, legacy, rewritten] = vectors::JUKEBOX_NBT_HEX.map(tag);
-    let ((x, y, z), tile) = mc_world::tile::JukeboxTile::from_nbt(&full, &items).expect("jukebox nbt");
+    let ((x, y, z), tile) =
+        mc_world::tile::JukeboxTile::from_nbt(&full, &items).expect("jukebox nbt");
     assert_eq!((x, y, z), (12, 70, -3));
-    assert_eq!(tile.record.as_ref().map(|r| (r.item, r.size)), Some((2262, 1)));
+    assert_eq!(
+        tile.record.as_ref().map(|r| (r.item, r.size)),
+        Some((2262, 1))
+    );
     assert_eq!(tile.to_nbt(x, y, z), full);
     // A tag with only `Record` reads as that record, written in full.
     let (_, old) = mc_world::tile::JukeboxTile::from_nbt(&legacy, &items).expect("legacy nbt");
@@ -1706,4 +1838,32 @@ fn note_nbt_round_trip_matches_vanilla() {
     assert_eq!((x, y, z), (-4, 65, 8));
     assert_eq!(tile.note, 17);
     assert_eq!(tile.to_nbt(x, y, z), vanilla_tag);
+}
+
+#[test]
+fn dispenser_nbt_round_trip_matches_vanilla() {
+    use mc_world::tile::DispenserTile;
+    let items = ItemRegistry::vanilla();
+    let [named, dropper, empty_name, rewritten] = vectors::DISPENSER_NBT_HEX.map(nbt_from_hex);
+    let ((x, y, z), tile) = DispenserTile::from_nbt(&named, &items).expect("dispenser nbt");
+    assert_eq!((x, y, z), (4, 80, -7));
+    assert!(!tile.dropper);
+    assert_eq!(tile.inventory_name(), "Trap Box");
+    assert_eq!(tile.contents[0], Some(ItemStack::new(4, 64, 0)));
+    assert_eq!(tile.contents[4], Some(ItemStack::new(262, 16, 0)));
+    assert_eq!(tile.contents[8], Some(ItemStack::new(373, 1, 16385)));
+    assert_eq!(tile.to_nbt(x, y, z), named);
+    let ((x, y, z), tile) = DispenserTile::from_nbt(&dropper, &items).expect("dropper nbt");
+    assert!(tile.dropper);
+    assert!(!tile.is_custom_name());
+    assert_eq!(tile.inventory_name(), "container.dropper");
+    assert_eq!(tile.to_nbt(x, y, z), dropper);
+    // An empty CustomName is still a custom name, and is written back.
+    let ((x, y, z), tile) = DispenserTile::from_nbt(&empty_name, &items).expect("dropper nbt");
+    assert_eq!(tile.is_custom_name(), vectors::DISPENSER_EMPTY_NAME_CUSTOM);
+    assert_eq!(tile.to_nbt(x, y, z), rewritten);
+    // Not a dispenser.
+    let mut other = named.clone();
+    other.set_string("id", "Chest");
+    assert!(DispenserTile::from_nbt(&other, &items).is_none());
 }

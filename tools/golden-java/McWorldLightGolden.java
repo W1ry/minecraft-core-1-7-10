@@ -960,6 +960,71 @@ public class McWorldLightGolden {
         te.setInventorySlotContents(slot, new ItemStack(Item.getItemById(item), count, dmg));
     }
 
+    /** Seeds BlockDispenser.field_149942_b of block id (23 or 158). */
+    static void seedDispenserBlock(int id, int s) throws Exception {
+        op("seed_dispenser_block", id, s);
+        Field f = net.minecraft.block.BlockDispenser.class.getDeclaredField("field_149942_b");
+        f.setAccessible(true);
+        ((Random) f.get(Block.getBlockById(id))).setSeed(s);
+    }
+
+    /** Seeds the dispenser tile entity's own field_146021_j. */
+    static void seedDispenser(int x, int y, int z, int s) throws Exception {
+        op("seed_dispenser", x, y, z, s);
+        Field f = net.minecraft.tileentity.TileEntityDispenser.class.getDeclaredField("field_146021_j");
+        f.setAccessible(true);
+        ((Random) f.get(world.getTileEntity(x, y, z))).setSeed(s);
+    }
+
+    static void dispenserPut(int x, int y, int z, int slot, int item, int count, int dmg) {
+        op("dispenser_put", x, y, z, slot, item, count, dmg);
+        ((net.minecraft.tileentity.TileEntityDispenser) world.getTileEntity(x, y, z))
+            .setInventorySlotContents(slot, new ItemStack(Item.getItemById(item), count, dmg));
+    }
+
+    static long fnvInt(long h, int v) {
+        for (int s = 24; s >= 0; s -= 8) {
+            h ^= (v >> s) & 0xff;
+            h *= 0x100000001b3L;
+        }
+        return h;
+    }
+
+    /** A hash of the tile entity inventory at (x, y, z): its size, every
+     *  slot (id, count, damage) and its custom name. */
+    static void invHash(int x, int y, int z) {
+        net.minecraft.inventory.IInventory inv = (net.minecraft.inventory.IInventory) world.getTileEntity(x, y, z);
+        long h = 0xcbf29ce484222325L;
+        h = fnvInt(h, inv.getSizeInventory());
+        for (int i = 0; i < inv.getSizeInventory(); i++) {
+            ItemStack s = inv.getStackInSlot(i);
+            h = fnvInt(h, i);
+            if (s == null) {
+                h = fnvInt(h, -1);
+            } else {
+                h = fnvInt(h, Item.getIdFromItem(s.getItem()));
+                h = fnvInt(h, s.stackSize);
+                h = fnvInt(h, s.getMetadata());
+            }
+        }
+        if (inv.isCustomInventoryName()) {
+            String n = inv.getInventoryName();
+            for (int i = 0; i < n.length(); i++) h = fnvInt(h, n.charAt(i));
+        } else {
+            h = fnvInt(h, -2);
+        }
+        op("inv_hash", x, y, z, (int) h, (int) (h >>> 32));
+    }
+
+    /** use() with a stack named "Trap Box". */
+    static void useNamed(int item, int damage, int x, int y, int z, int side, int hx, int hy, int hz, float yaw) {
+        ItemStack stack = new ItemStack(Item.getItemById(item), 64, damage);
+        stack.setStackDisplayName("Trap Box");
+        player.rotationYaw = yaw;
+        boolean r = stack.tryPlaceItemIntoWorld(player, world, x, y, z, side, hx / 16.0F, hy / 16.0F, hz / 16.0F);
+        op("use_named", item, damage, x, y, z, side, hx, hy, hz, bits(yaw), r ? 1 : 0, stack.stackSize);
+    }
+
     static void ticks(int n) {
         op("ticks", n);
         for (int i = 0; i < n; i++) {
@@ -3402,6 +3467,286 @@ public class McWorldLightGolden {
         ticks(2);
         snapshot();
 
+        // Dispensers and droppers. Placement: onBlockPlacedBy facing the
+        // four yaws and up/down when the player stands close, a named
+        // dropper; onBlockAdded (func_149938_m) facing away from full blocks.
+        fill(1, 100, 1, 14, 107, 14, 0, 0);
+        fill(1, 100, 1, 14, 100, 14, 1, 0);
+        // The tile entities fill took out leave the ticking list first
+        // (World.updateEntities would take a new one at their spot out of
+        // its chunk).
+        ticks(1);
+        stand(1000 * 16 + 8, 100 * 16, 1000 * 16 + 8);
+        use(23, 0, 2, 100, 2, 1, 8, 16, 8, 0.0F);
+        use(23, 0, 4, 100, 2, 1, 8, 16, 8, 90.0F);
+        use(23, 0, 6, 100, 2, 1, 8, 16, 8, 180.0F);
+        use(23, 0, 8, 100, 2, 1, 8, 16, 8, 270.0F);
+        stand(10 * 16 + 8, 103 * 16, 3 * 16 + 8);
+        use(23, 0, 10, 100, 2, 1, 8, 16, 8, 0.0F);
+        stand(12 * 16 + 8, 98 * 16, 3 * 16 + 8);
+        use(23, 0, 12, 100, 2, 1, 8, 16, 8, 0.0F);
+        stand(1000 * 16 + 8, 100 * 16, 1000 * 16 + 8);
+        useNamed(158, 0, 14, 100, 2, 1, 8, 16, 8, 45.0F);
+        invHash(14, 101, 2);
+        setBlock(2, 101, 5, 23, 0);
+        fill(5, 101, 6, 5, 101, 6, 1, 0);
+        setBlock(5, 101, 5, 23, 0);
+        fill(7, 101, 5, 7, 101, 5, 1, 0);
+        setBlock(8, 101, 5, 23, 0);
+        fill(12, 101, 5, 12, 101, 5, 1, 0);
+        fill(11, 101, 4, 11, 101, 4, 1, 0);
+        setBlock(11, 101, 5, 158, 0);
+        fill(14, 101, 4, 14, 101, 4, 1, 0);
+        fill(14, 101, 6, 14, 101, 6, 1, 0);
+        setBlock(14, 101, 5, 23, 0);
+        // A slab (rock, but not a full block) does not count.
+        fill(7, 101, 12, 7, 101, 12, 44, 0);
+        setBlock(8, 101, 12, 23, 0);
+        // Up from just over two blocks below the eyes (1.82 above the feet).
+        stand(4 * 16 + 8, 101 * 16 + 5, 13 * 16);
+        use(23, 0, 4, 100, 12, 1, 8, 16, 8, 0.0F);
+        stand(1000 * 16 + 8, 100 * 16, 1000 * 16 + 8);
+        snapshot();
+        // Plain items dispensed in all six facings (a random slot by the
+        // tile's own Random), powered by a redstone block behind.
+        int[] dispXs = {2, 4, 6, 8, 10, 12};
+        for (int i = 0; i < 6; i++) {
+            dispenserPut(dispXs[i], 101, 2, 0, 4, 2, 0);
+            dispenserPut(dispXs[i], 101, 2, 4, 3, 1, 0);
+            dispenserPut(dispXs[i], 101, 2, 8, 5, 3, 2);
+            seedDispenser(dispXs[i], 101, 2, 500 + i);
+        }
+        seed(4242);
+        for (int x : dispXs) setBlock(x, 101, 3, 152, 0);
+        // tickRate 4: they fire on the fourth tick.
+        ticks(4);
+        for (int x : dispXs) invHash(x, 101, 2);
+        snapshot();
+        // Only a rising edge triggers: power taken away and given back
+        // again dispenses again; a neighbour change while powered does not.
+        setBlock(2, 101, 3, 0, 0);
+        setBlock(4, 101, 1, 1, 0);
+        ticks(5);
+        setBlock(2, 101, 3, 152, 0);
+        ticks(5);
+        invHash(2, 101, 2);
+        invHash(4, 101, 2);
+        snapshot();
+        // A lever (flipped off and on again), a redstone torch, power one
+        // block up (noticed on a later neighbour change), an empty dispenser
+        // (1001), and a comparator behind one; then breaking it with its
+        // contents.
+        use(23, 0, 2, 100, 9, 1, 8, 16, 8, 0.0F);
+        use(23, 0, 5, 100, 9, 1, 8, 16, 8, 0.0F);
+        use(23, 0, 8, 100, 9, 1, 8, 16, 8, 0.0F);
+        use(23, 0, 11, 100, 9, 1, 8, 16, 8, 0.0F);
+        dispenserPut(2, 101, 9, 3, 4, 5, 0);
+        dispenserPut(5, 101, 9, 7, 3, 2, 0);
+        dispenserPut(8, 101, 9, 1, 12, 4, 1);
+        seedDispenser(2, 101, 9, 510);
+        seedDispenser(5, 101, 9, 511);
+        seedDispenser(8, 101, 9, 512);
+        seed(4343);
+        use(69, 0, 2, 100, 10, 1, 8, 16, 8, 0.0F);
+        activate(2, 101, 10);
+        ticks(5);
+        setBlock(1, 101, 9, 1, 0);
+        ticks(5);
+        activate(2, 101, 10);
+        ticks(2);
+        activate(2, 101, 10);
+        ticks(5);
+        use(76, 0, 5, 100, 10, 1, 8, 16, 8, 0.0F);
+        ticks(5);
+        setBlock(9, 102, 9, 152, 0);
+        ticks(5);
+        setBlock(7, 101, 9, 1, 0);
+        ticks(5);
+        setBlock(11, 101, 10, 152, 0);
+        ticks(5);
+        invHash(2, 101, 9);
+        invHash(5, 101, 9);
+        invHash(8, 101, 9);
+        invHash(11, 101, 9);
+        use(23, 0, 13, 100, 12, 1, 8, 16, 8, 0.0F);
+        use(404, 0, 13, 100, 13, 1, 8, 16, 8, 0.0F);
+        dispenserPut(13, 101, 12, 0, 4, 64, 0);
+        dispenserPut(13, 101, 12, 1, 4, 17, 0);
+        dispenserPut(13, 101, 12, 5, 267, 1, 30);
+        ticks(4);
+        comparatorOut(13, 101, 13);
+        seedDispenserBlock(23, 99);
+        harvest(13, 101, 12);
+        ticks(4);
+        comparatorOut(13, 101, 13);
+        // A full dispenser behind a comparator (15) dispensing one item
+        // tells it (14).
+        use(23, 0, 2, 100, 13, 1, 8, 16, 8, 0.0F);
+        use(404, 0, 2, 100, 14, 1, 8, 16, 8, 0.0F);
+        for (int i = 0; i < 9; i++) dispenserPut(2, 101, 13, i, 4, 64, 0);
+        seedDispenser(2, 101, 13, 513);
+        ticks(4);
+        comparatorOut(2, 101, 14);
+        seed(4346);
+        setBlock(1, 101, 13, 152, 0);
+        ticks(5);
+        ticks(4);
+        comparatorOut(2, 101, 14);
+        // A comparator reading a dispenser through a stone block hears of
+        // it breaking only through updateNeighborsAboutBlockChange.
+        use(23, 0, 10, 100, 12, 1, 8, 16, 8, 0.0F);
+        fill(10, 101, 13, 10, 101, 13, 1, 0);
+        use(404, 0, 10, 100, 14, 1, 8, 16, 8, 0.0F);
+        dispenserPut(10, 101, 12, 0, 4, 64, 0);
+        ticks(4);
+        comparatorOut(10, 101, 14);
+        seedDispenserBlock(23, 98);
+        harvest(10, 101, 12);
+        ticks(4);
+        comparatorOut(10, 101, 14);
+        snapshot();
+        // Droppers: into a chest (a comparator behind it), into a double
+        // chest whose upper half is full, past a chest blocked from above
+        // (dropped into the world instead), into a furnace from the top
+        // (input), a side (fuel only) and the bottom (fuel only), into a
+        // full dropper (the item stays) and a dropper with room (merging,
+        // then the next free slot), an empty dropper (1001), an arrow
+        // dropped (droppers have no special behaviours), and breaking two
+        // droppers with their contents.
+        fill(1, 101, 1, 14, 107, 14, 0, 0);
+        ticks(1);
+        stand(1000 * 16 + 8, 100 * 16, 1000 * 16 + 8);
+        use(158, 0, 2, 100, 2, 1, 8, 16, 8, 90.0F);
+        setBlock(3, 101, 2, 54, 0);
+        use(404, 0, 3, 100, 3, 1, 8, 16, 8, 0.0F);
+        // Nearly full: the merges (no new stack) still tell the comparator.
+        for (int i = 1; i < 27; i++) chestPut(3, 101, 2, i, 4, 64, 0);
+        chestPut(3, 101, 2, 0, 4, 62, 0);
+        dispenserPut(2, 101, 2, 0, 4, 3, 0);
+        seedDispenser(2, 101, 2, 600);
+        setBlock(2, 101, 1, 152, 0);
+        ticks(5);
+        setBlock(2, 101, 1, 0, 0);
+        setBlock(2, 101, 1, 152, 0);
+        ticks(5);
+        invHash(2, 101, 2);
+        invHash(3, 101, 2);
+        ticks(3);
+        comparatorOut(3, 101, 3);
+        use(158, 0, 5, 100, 2, 1, 8, 16, 8, 90.0F);
+        setBlock(6, 101, 2, 54, 0);
+        setBlock(7, 101, 2, 54, 0);
+        // The upper half first (its last slot), then the lower half.
+        for (int i = 0; i < 26; i++) chestPut(6, 101, 2, i, 4, 64, 0);
+        dispenserPut(5, 101, 2, 2, 3, 2, 0);
+        seedDispenser(5, 101, 2, 601);
+        setBlock(5, 101, 1, 152, 0);
+        ticks(5);
+        invHash(6, 101, 2);
+        chestPut(6, 101, 2, 26, 4, 64, 0);
+        setBlock(5, 101, 1, 0, 0);
+        setBlock(5, 101, 1, 152, 0);
+        ticks(5);
+        invHash(5, 101, 2);
+        invHash(6, 101, 2);
+        invHash(7, 101, 2);
+        use(158, 0, 9, 100, 2, 1, 8, 16, 8, 90.0F);
+        setBlock(10, 101, 2, 54, 0);
+        setBlock(10, 102, 2, 1, 0);
+        dispenserPut(9, 101, 2, 0, 3, 1, 0);
+        seedDispenser(9, 101, 2, 602);
+        seed(4344);
+        setBlock(9, 101, 1, 152, 0);
+        ticks(5);
+        invHash(9, 101, 2);
+        invHash(10, 101, 2);
+        setBlock(2, 101, 6, 61, 0);
+        stand(2 * 16 + 8, 99 * 16, 6 * 16 + 8);
+        use(158, 0, 2, 101, 6, 1, 8, 16, 8, 0.0F);
+        stand(1000 * 16 + 8, 100 * 16, 1000 * 16 + 8);
+        dispenserPut(2, 102, 6, 0, 15, 1, 0);
+        dispenserPut(2, 102, 6, 1, 263, 1, 0);
+        seedDispenser(2, 102, 6, 603);
+        use(158, 0, 5, 100, 6, 1, 8, 16, 8, 90.0F);
+        setBlock(6, 101, 6, 61, 0);
+        dispenserPut(5, 101, 6, 0, 4, 2, 0);
+        dispenserPut(5, 101, 6, 1, 263, 2, 0);
+        seedDispenser(5, 101, 6, 604);
+        stand(10 * 16 + 8, 103 * 16, 6 * 16 + 8);
+        use(158, 0, 10, 100, 6, 1, 8, 16, 8, 0.0F);
+        stand(1000 * 16 + 8, 100 * 16, 1000 * 16 + 8);
+        setBlock(10, 102, 6, 61, 0);
+        dispenserPut(10, 101, 6, 0, 5, 2, 0);
+        dispenserPut(10, 101, 6, 1, 3, 1, 0);
+        seedDispenser(10, 101, 6, 605);
+        for (int pulse = 0; pulse < 3; pulse++) {
+            setBlock(3, 102, 6, 152, 0);
+            setBlock(5, 101, 7, 152, 0);
+            setBlock(11, 101, 6, 152, 0);
+            ticks(5);
+            setBlock(3, 102, 6, 0, 0);
+            setBlock(5, 101, 7, 0, 0);
+            setBlock(11, 101, 6, 0, 0);
+            ticks(1);
+        }
+        invHash(2, 102, 6);
+        invHash(2, 101, 6);
+        invHash(5, 101, 6);
+        invHash(6, 101, 6);
+        invHash(10, 101, 6);
+        invHash(10, 102, 6);
+        use(158, 0, 2, 100, 10, 1, 8, 16, 8, 90.0F);
+        setBlock(3, 101, 10, 158, 0);
+        for (int i = 0; i < 9; i++) dispenserPut(3, 101, 10, i, 4, 64, 0);
+        dispenserPut(2, 101, 10, 0, 4, 5, 0);
+        seedDispenser(2, 101, 10, 606);
+        setBlock(2, 101, 11, 152, 0);
+        ticks(5);
+        invHash(2, 101, 10);
+        invHash(3, 101, 10);
+        use(158, 0, 6, 100, 10, 1, 8, 16, 8, 90.0F);
+        setBlock(7, 101, 10, 158, 0);
+        dispenserPut(7, 101, 10, 0, 4, 63, 0);
+        dispenserPut(7, 101, 10, 1, 3, 1, 0);
+        dispenserPut(6, 101, 10, 0, 4, 3, 0);
+        seedDispenser(6, 101, 10, 607);
+        setBlock(6, 101, 11, 152, 0);
+        ticks(5);
+        setBlock(6, 101, 11, 0, 0);
+        setBlock(6, 101, 11, 152, 0);
+        ticks(5);
+        invHash(6, 101, 10);
+        invHash(7, 101, 10);
+        setBlock(10, 101, 10, 158, 0);
+        setBlock(10, 101, 11, 152, 0);
+        ticks(5);
+        use(158, 0, 12, 100, 13, 1, 8, 16, 8, 0.0F);
+        dispenserPut(12, 101, 13, 4, 262, 16, 0);
+        seedDispenser(12, 101, 13, 608);
+        seed(4345);
+        setBlock(13, 101, 13, 152, 0);
+        ticks(5);
+        invHash(12, 101, 13);
+        // Planks of another kind (damage) do not merge.
+        use(158, 0, 6, 100, 13, 1, 8, 16, 8, 90.0F);
+        setBlock(7, 101, 13, 158, 0);
+        dispenserPut(7, 101, 13, 0, 5, 10, 1);
+        dispenserPut(6, 101, 13, 0, 5, 2, 0);
+        seedDispenser(6, 101, 13, 609);
+        setBlock(6, 101, 14, 152, 0);
+        ticks(5);
+        invHash(6, 101, 13);
+        invHash(7, 101, 13);
+        seedDispenserBlock(158, 77);
+        harvest(2, 101, 10);
+        seedDispenserBlock(158, 78);
+        harvest(3, 101, 10);
+        ticks(5);
+        snapshot();
+        fill(1, 100, 1, 14, 107, 14, 0, 0);
+        ticks(2);
+        snapshot();
+
         // Cauldrons: placed by ItemReed; water buckets fill them (an empty
         // bucket back in survival), glass bottles (single and stacks,
         // survival and creative) take a level as a water bottle into the
@@ -3565,6 +3910,40 @@ public class McWorldLightGolden {
                 jukeboxNbtHex[i] = jhex.toString();
             }
         }
+        // TileEntityDispenser / TileEntityDropper NBT: a named dispenser, a
+        // dropper, and a dropper tag with an empty CustomName read and
+        // written again (an empty name is still a custom one).
+        String[] dispenserNbtHex = new String[4];
+        boolean dispenserEmptyNameCustom;
+        {
+            net.minecraft.tileentity.TileEntityDispenser d = new net.minecraft.tileentity.TileEntityDispenser();
+            d.xCoord = 4; d.yCoord = 80; d.zCoord = -7;
+            d.func_146018_a("Trap Box");
+            d.setInventorySlotContents(0, new ItemStack(Item.getItemById(4), 64, 0));
+            d.setInventorySlotContents(4, new ItemStack(Item.getItemById(262), 16, 0));
+            d.setInventorySlotContents(8, new ItemStack(Item.getItemById(373), 1, 16385));
+            NBTTagCompound t0 = new NBTTagCompound();
+            d.writeToNBT(t0);
+            net.minecraft.tileentity.TileEntityDropper r = new net.minecraft.tileentity.TileEntityDropper();
+            r.xCoord = -1; r.yCoord = 5; r.zCoord = 300;
+            r.setInventorySlotContents(3, new ItemStack(Item.getItemById(5), 7, 2));
+            NBTTagCompound t1 = new NBTTagCompound();
+            r.writeToNBT(t1);
+            NBTTagCompound in = new NBTTagCompound();
+            in.setString("id", "Dropper");
+            in.setInteger("x", 1); in.setInteger("y", 2); in.setInteger("z", 3);
+            in.setString("CustomName", "");
+            in.setTag("Items", new net.minecraft.nbt.NBTTagList());
+            net.minecraft.tileentity.TileEntityDropper r2 = new net.minecraft.tileentity.TileEntityDropper();
+            r2.readFromNBT(in);
+            NBTTagCompound t3 = new NBTTagCompound();
+            r2.writeToNBT(t3);
+            dispenserEmptyNameCustom = r2.isCustomInventoryName();
+            dispenserNbtHex[0] = nbtHex(t0);
+            dispenserNbtHex[1] = nbtHex(t1);
+            dispenserNbtHex[2] = nbtHex(in);
+            dispenserNbtHex[3] = nbtHex(t3);
+        }
         String[] potNbtHex = new String[2];
         for (int i = 0; i < 2; i++) {
             net.minecraft.tileentity.TileEntityFlowerPot nbtPot = i == 0
@@ -3639,6 +4018,11 @@ public class McWorldLightGolden {
         out.append("pub const NOTE_NBT_HEX: &str = \"").append(noteNbtHex).append("\";\n");
         out.append("/// Vanilla-written `TileEntityJukebox` NBT (uncompressed): with record 2262, a legacy Record-only tag (2263), and that tag read and written again.\n");
         out.append("pub const JUKEBOX_NBT_HEX: [&str; 3] = [\"").append(jukeboxNbtHex[0]).append("\", \"").append(jukeboxNbtHex[1]).append("\", \"").append(jukeboxNbtHex[2]).append("\"];\n");
+        out.append("/// Vanilla-written `TileEntityDispenser` / `TileEntityDropper` NBT (uncompressed): a named dispenser, a dropper,\n");
+        out.append("/// a dropper tag with an empty `CustomName`, and that tag read and written again.\n");
+        out.append("pub const DISPENSER_NBT_HEX: [&str; 4] = [\"").append(dispenserNbtHex[0]).append("\", \"").append(dispenserNbtHex[1])
+            .append("\", \"").append(dispenserNbtHex[2]).append("\", \"").append(dispenserNbtHex[3]).append("\"];\n");
+        out.append("pub const DISPENSER_EMPTY_NAME_CUSTOM: bool = ").append(dispenserEmptyNameCustom ? "true" : "false").append(";\n");
         out.append("/// Vanilla-written `TileEntityFlowerPot` NBT (uncompressed): a red flower 5, then an empty pot.\n");
         out.append("pub const FLOWER_POT_NBT_HEX: [&str; 2] = [\"").append(potNbtHex[0]).append("\", \"").append(potNbtHex[1]).append("\"];\n");
         out.append("/// Vanilla-written `TileEntitySign` NBT (uncompressed): a sign's own, then a tag read by\n");

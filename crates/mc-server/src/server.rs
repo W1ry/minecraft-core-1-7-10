@@ -23,15 +23,15 @@ use crate::lists::ServerLists;
 
 pub(crate) mod health;
 pub(crate) mod interaction;
-use interaction::player_box;
 use crate::persistence::SaveWorker;
 use crate::player::Player;
 use crate::properties::ServerProperties;
 use crate::tracker::EntityTracker;
 use crate::world::World;
+use interaction::player_box;
 use mc_storage::{ProfileCache, WorldInfo};
-use mc_world::{CraftingManager, ItemRegistry};
 use mc_world::entity::list::EntityEvent;
+use mc_world::{CraftingManager, ItemRegistry};
 
 /// Tick period.
 pub const TICK_MILLIS: u64 = 50;
@@ -351,11 +351,13 @@ impl Server {
             if let Some(open) = &p.open_container
                 && let crate::inventory::OpenKind::Chest(ch) = &open.kind
             {
-                self.world.open_chests.push(mc_world::tile::OpenChestViewer {
-                    box_bb: player_box(p.pos),
-                    upper: ch.upper,
-                    lower: ch.lower,
-                });
+                self.world
+                    .open_chests
+                    .push(mc_world::tile::OpenChestViewer {
+                        box_bb: player_box(p.pos),
+                        upper: ch.upper,
+                        lower: ch.lower,
+                    });
             }
         }
         // tickUpdates(false): scheduled block updates.
@@ -408,6 +410,10 @@ impl Server {
                 Some(crate::inventory::OpenKind::Furnace(fu)) => {
                     let exists = self.world.furnace_exists(fu.pos);
                     fu.can_interact_with(exists, player.pos)
+                }
+                Some(crate::inventory::OpenKind::Dispenser(d)) => {
+                    let serial = self.world.dispenser_tile(d.pos).map(|t| t.serial);
+                    d.can_interact_with(serial, player.pos)
                 }
                 None => true,
             };
@@ -660,14 +666,14 @@ impl Server {
             let (px, py, pz) = self.players[index].pos;
             let walk_pos =
                 if self.players[index].on_ground && !self.players[index].entity.sneaking() {
-                Some((
-                    mc_core::math::floor_double(px),
-                    mc_core::math::floor_double(py - 0.2),
-                    mc_core::math::floor_double(pz),
-                ))
-            } else {
-                None
-            };
+                    Some((
+                        mc_core::math::floor_double(px),
+                        mc_core::math::floor_double(py - 0.2),
+                        mc_core::math::floor_double(pz),
+                    ))
+                } else {
+                    None
+                };
             let hit = self.world.edit(|w| {
                 if let Some((wx, wy, wz)) = walk_pos {
                     w.entity_walk(wx, wy, wz);

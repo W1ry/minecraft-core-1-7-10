@@ -390,6 +390,153 @@ impl FurnaceTile {
     }
 }
 
+/// Number of inventory slots in a `TileEntityDispenser` / `TileEntityDropper`.
+pub const DISPENSER_SLOTS: usize = 9;
+
+/// `TileEntityDispenser` (and its subclass `TileEntityDropper`): 9 slots,
+/// an optional custom name, and the tile's own `Random` that picks the
+/// slot to dispense from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DispenserTile {
+    /// Identity in the chunk.
+    pub serial: u64,
+    /// `TileEntityDropper` (saved as `"Dropper"`) rather than a plain
+    /// `TileEntityDispenser` (`"Trap"`).
+    pub dropper: bool,
+    /// `field_146022_i` (9 slots).
+    pub contents: [Option<ItemStack>; DISPENSER_SLOTS],
+    /// `field_146020_a`: the custom name (custom whenever it is set, even
+    /// when empty).
+    pub custom_name: Option<String>,
+    /// `field_146021_j`: the tile's own `new Random()`.
+    pub rand: mc_core::JavaRandom,
+}
+
+impl DispenserTile {
+    /// `new TileEntityDispenser()` / `new TileEntityDropper()`: empty, with
+    /// a freshly seeded `Random`.
+    #[must_use]
+    pub fn new(dropper: bool) -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            dropper,
+            contents: std::array::from_fn(|_| None),
+            custom_name: None,
+            rand: mc_core::JavaRandom::new_unseeded(),
+        }
+    }
+
+    /// `isCustomInventoryName()`: a name was set (`!= null`).
+    #[must_use]
+    pub fn is_custom_name(&self) -> bool {
+        self.custom_name.is_some()
+    }
+
+    /// `getInventoryName()`.
+    #[must_use]
+    pub fn inventory_name(&self) -> &str {
+        match &self.custom_name {
+            Some(name) => name,
+            None if self.dropper => "container.dropper",
+            None => "container.dispenser",
+        }
+    }
+
+    /// `func_146017_i()`: a random non-empty slot (each candidate replaces
+    /// the pick with chance `1 / n`), or `None` when all are empty.
+    pub fn pick_slot(&mut self) -> Option<usize> {
+        let mut picked = None;
+        let mut n = 1;
+        for (i, slot) in self.contents.iter().enumerate() {
+            if slot.is_some() {
+                let r = self.rand.next_int_bounded(n);
+                n += 1;
+                if r == 0 {
+                    picked = Some(i);
+                }
+            }
+        }
+        picked
+    }
+
+    /// `setInventorySlotContents(index, stack)`: the stack is cut to the
+    /// inventory's limit of 64.
+    pub fn set_slot(&mut self, index: usize, stack: Option<ItemStack>) {
+        let Some(slot) = self.contents.get_mut(index) else {
+            return;
+        };
+        *slot = stack;
+        if let Some(s) = slot
+            && s.size > 64
+        {
+            s.size = 64;
+        }
+    }
+
+    /// `decrStackSize(index, count)`.
+    pub fn decr_stack_size(&mut self, index: usize, count: i32) -> Option<ItemStack> {
+        let slot = self.contents.get_mut(index)?;
+        let stack = slot.as_mut()?;
+        if stack.size <= count {
+            return slot.take();
+        }
+        let taken = stack.split(count);
+        if stack.size == 0 {
+            *slot = None;
+        }
+        Some(taken)
+    }
+
+    /// `writeToNBT`: `id` (`"Trap"` or `"Dropper"`), `x`, `y`, `z`, `Items`
+    /// and, when set, `CustomName`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", if self.dropper { "Dropper" } else { "Trap" });
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        let mut list = NbtList::new();
+        for (i, stack) in self.contents.iter().enumerate() {
+            if let Some(s) = stack {
+                let mut item = NbtCompound::default();
+                item.set_byte("Slot", i as i8);
+                s.write_nbt(&mut item);
+                list.push(Tag::Compound(item));
+            }
+        }
+        c.set_list("Items", list);
+        if let Some(name) = &self.custom_name {
+            c.set_string("CustomName", name.clone());
+        }
+        c
+    }
+
+    /// `readFromNBT` of a `Trap` or `Dropper` tile entity: its position and
+    /// itself (with a new `Random`).
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound, items: &ItemRegistry) -> Option<((i32, i32, i32), Self)> {
+        let dropper = match c.get_string("id").as_str() {
+            "Trap" => false,
+            "Dropper" => true,
+            _ => return None,
+        };
+        let mut t = Self::new(dropper);
+        for tag in c.get_list("Items", tag_id::COMPOUND).iter() {
+            if let Tag::Compound(item) = tag {
+                let slot = usize::from(item.get_byte("Slot") as u8);
+                if slot < DISPENSER_SLOTS {
+                    t.contents[slot] = ItemStack::read_nbt(item, items);
+                }
+            }
+        }
+        if let Some(Tag::String(name)) = c.get("CustomName") {
+            t.custom_name = Some(name.clone());
+        }
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), t))
+    }
+}
+
 /// Coordinates of a single or double chest (`(upper, lower)`).
 pub type ChestCoords = ((i32, i32, i32), Option<(i32, i32, i32)>);
 
@@ -493,7 +640,10 @@ impl DaylightDetectorTile {
         if c.get_string("id") != "DLDetector" {
             return None;
         }
-        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), Self::new()))
+        Some((
+            (c.get_int("x"), c.get_int("y"), c.get_int("z")),
+            Self::new(),
+        ))
     }
 }
 
@@ -895,7 +1045,10 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         if !(0..256).contains(&y) {
             return None;
         }
-        self.chunks.chunk(x >> 4, z >> 4)?.chests.get(&local_key(x, y, z))
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .chests
+            .get(&local_key(x, y, z))
     }
 
     /// Mutable access to the chest tile entity at a position.
@@ -1013,7 +1166,11 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
     /// block event 1, and notifies neighbours at `(x, y, z)` and `(x, y - 1, z)`.
     pub fn close_chest_tile(&mut self, x: i32, y: i32, z: i32) {
         let block = self.block_id(x, y, z);
-        if self.blocks.def(block).is_none_or(|d| d.info.class != "BlockChest") {
+        if self
+            .blocks
+            .def(block)
+            .is_none_or(|d| d.info.class != "BlockChest")
+        {
             return;
         }
         let Some(t) = self.chest_tile_mut(x, y, z) else {
@@ -1116,7 +1273,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
                     if let Some(fuel) = t.contents[1].as_mut() {
                         fuel.size -= 1;
                         if fuel.size == 0 {
-                            let container = items.get(i32::from(fuel.item)).and_then(|d| d.container_item);
+                            let container = items
+                                .get(i32::from(fuel.item))
+                                .and_then(|d| d.container_item);
                             t.contents[1] = container.map(|id| ItemStack::new(id, 1, 0));
                         }
                     }
@@ -1179,7 +1338,9 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         use crate::block::behavior::BlockWorld;
         let block = self.block_id(x, y, z);
         let is_same = |nx: i32, nz: i32| {
-            self.blocks.def(self.block_id(nx, y, nz)).is_some_and(|d| d.info.class == "BlockChest")
+            self.blocks
+                .def(self.block_id(nx, y, nz))
+                .is_some_and(|d| d.info.class == "BlockChest")
                 && self.block_id(nx, y, nz) == block
         };
         let adj_x_neg = is_same(x - 1, z);
@@ -1570,6 +1731,54 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
         let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
         c.modified = true;
         c.jukeboxes.remove(&local_key(x, y, z))
+    }
+
+    /// The dispenser or dropper tile entity at a position.
+    #[must_use]
+    pub fn dispenser_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&DispenserTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .dispensers
+            .get(&local_key(x, y, z))
+    }
+
+    /// Mutable access to the dispenser or dropper tile entity at a
+    /// position; the chunk is marked modified (`markTileEntityChunkModified`).
+    pub fn dispenser_tile_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut DispenserTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        let t = c.dispensers.get_mut(&local_key(x, y, z))?;
+        c.modified = true;
+        Some(t)
+    }
+
+    pub(crate) fn store_dispenser_tile(&mut self, x: i32, y: i32, z: i32, t: DispenserTile) {
+        if !(0..256).contains(&y) {
+            return;
+        }
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.dispensers.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_dispenser_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<DispenserTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.dispensers.remove(&local_key(x, y, z))
     }
 
     pub(crate) fn store_flower_pot_tile(&mut self, x: i32, y: i32, z: i32, t: FlowerPotTile) {

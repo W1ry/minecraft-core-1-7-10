@@ -216,6 +216,8 @@ pub struct World {
     open_chest: Option<mc_world::tile::ChestCoords>,
     /// Furnace GUI requested by `BlockFurnace.onBlockActivated`.
     open_furnace: Option<(i32, i32, i32)>,
+    /// Dispenser / dropper GUI requested by `BlockDispenser.onBlockActivated`.
+    open_dispenser: Option<(i32, i32, i32)>,
     /// World spawn point (`SpawnX/Y/Z`).
     pub spawn: (i32, i32, i32),
 }
@@ -266,6 +268,7 @@ struct Recorded {
     open_workbench: Option<(i32, i32, i32)>,
     open_chest: Option<mc_world::tile::ChestCoords>,
     open_furnace: Option<(i32, i32, i32)>,
+    open_dispenser: Option<(i32, i32, i32)>,
 }
 
 impl Recorded {
@@ -283,6 +286,7 @@ impl Recorded {
             open_workbench: view.open_workbench.take(),
             open_chest: view.open_chest.take(),
             open_furnace: view.open_furnace.take(),
+            open_dispenser: view.open_dispenser.take(),
         }
     }
 }
@@ -339,6 +343,7 @@ impl World {
             open_workbench: None,
             open_chest: None,
             open_furnace: None,
+            open_dispenser: None,
             spawn: (0, 4, 0),
         }
     }
@@ -366,6 +371,44 @@ impl World {
     /// Consumes a furnace open request recorded by `BlockFurnace.onBlockActivated`.
     pub fn take_open_furnace(&mut self) -> Option<(i32, i32, i32)> {
         self.open_furnace.take()
+    }
+
+    /// Consumes a dispenser / dropper open request recorded by
+    /// `BlockDispenser.onBlockActivated`.
+    pub fn take_open_dispenser(&mut self) -> Option<(i32, i32, i32)> {
+        self.open_dispenser.take()
+    }
+
+    /// The dispenser or dropper tile entity at `(x, y, z)`.
+    #[must_use]
+    pub fn dispenser_tile(
+        &self,
+        (x, y, z): (i32, i32, i32),
+    ) -> Option<&mc_world::tile::DispenserTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        self.columns
+            .get(&(x >> 4, z >> 4))?
+            .chunk
+            .dispensers
+            .get(&key)
+    }
+
+    /// Mutable access to the dispenser or dropper tile entity at `(x, y,
+    /// z)`; its chunk is marked modified.
+    pub fn dispenser_tile_mut(
+        &mut self,
+        (x, y, z): (i32, i32, i32),
+    ) -> Option<&mut mc_world::tile::DispenserTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        let col = self.columns.get_mut(&(x >> 4, z >> 4))?;
+        col.chunk.modified = true;
+        col.chunk.dispensers.get_mut(&key)
     }
 
     /// Whether a furnace tile entity exists at `(x, y, z)`.
@@ -499,11 +542,7 @@ impl World {
     }
 
     /// Marks the chunk(s) containing a chest modified (after `slotClick`).
-    pub fn mark_chest_modified(
-        &mut self,
-        upper: (i32, i32, i32),
-        lower: Option<(i32, i32, i32)>,
-    ) {
+    pub fn mark_chest_modified(&mut self, upper: (i32, i32, i32), lower: Option<(i32, i32, i32)>) {
         if let Some(col) = self.columns.get_mut(&(upper.0 >> 4, upper.2 >> 4)) {
             col.chunk.modified = true;
         }
@@ -533,11 +572,7 @@ impl World {
         let (title, custom, slot_count) = {
             let get = |(x, y, z): (i32, i32, i32)| {
                 let key = mc_world::tile::local_key(x, y, z);
-                self.columns
-                    .get(&(x >> 4, z >> 4))?
-                    .chunk
-                    .chests
-                    .get(&key)
+                self.columns.get(&(x >> 4, z >> 4))?.chunk.chests.get(&key)
             };
             let u = get(upper)?;
             match lower {
@@ -564,11 +599,7 @@ impl World {
     }
 
     /// `TileEntityChest.closeChest()` on `upper` and optional `lower`.
-    pub fn close_chest_tiles(
-        &mut self,
-        upper: (i32, i32, i32),
-        lower: Option<(i32, i32, i32)>,
-    ) {
+    pub fn close_chest_tiles(&mut self, upper: (i32, i32, i32), lower: Option<(i32, i32, i32)>) {
         self.edit(|view| {
             view.close_chest_tile(upper.0, upper.1, upper.2);
             if let Some(l) = lower {
@@ -635,6 +666,7 @@ impl World {
             view.skylight_subtracted = skylight;
             view.world_time = world_time;
             view.items = Some(&self.items);
+            view.furnace_recipes = Some(&self.furnace_recipes);
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
             view.total_time = total_time;
@@ -797,6 +829,7 @@ impl World {
             view.skylight_subtracted = skylight;
             view.world_time = world_time;
             view.items = Some(&self.items);
+            view.furnace_recipes = Some(&self.furnace_recipes);
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
             view.total_time = total_time;
@@ -842,6 +875,7 @@ impl World {
             view.skylight_subtracted = skylight;
             view.world_time = world_time;
             view.items = Some(&self.items);
+            view.furnace_recipes = Some(&self.furnace_recipes);
             view.fire_tick = fire_tick;
             view.difficulty = difficulty;
             view.total_time = total_time;
@@ -871,6 +905,7 @@ impl World {
             open_workbench,
             open_chest,
             open_furnace,
+            open_dispenser,
         } = recorded;
         if open_workbench.is_some() {
             self.open_workbench = open_workbench;
@@ -880,6 +915,9 @@ impl World {
         }
         if open_furnace.is_some() {
             self.open_furnace = open_furnace;
+        }
+        if open_dispenser.is_some() {
+            self.open_dispenser = open_dispenser;
         }
         for e in block_events {
             self.block_events.add(e);

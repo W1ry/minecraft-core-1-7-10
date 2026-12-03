@@ -137,6 +137,17 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
                 );
                 list.push(t.to_nbt(x, y, z));
             }
+            let mut dispenser_keys: Vec<_> = chunk.dispensers.keys().copied().collect();
+            dispenser_keys.sort_unstable();
+            for k in dispenser_keys {
+                let t = &chunk.dispensers[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
             list
         },
         tile_ticks: chunk.extras.tile_ticks.clone(),
@@ -181,28 +192,29 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegist
             chunk
                 .comparators
                 .insert(mc_world::tile::local_key(x, y, z), comp);
-        } else if let Some(((x, y, z), dl)) = mc_world::tile::DaylightDetectorTile::from_nbt(&t)
-        {
+        } else if let Some(((x, y, z), dl)) = mc_world::tile::DaylightDetectorTile::from_nbt(&t) {
             chunk
                 .daylight_detectors
                 .insert(mc_world::tile::local_key(x, y, z), dl);
         } else if let Some(((x, y, z), note)) = mc_world::tile::NoteTile::from_nbt(&t) {
-            chunk
-                .notes
-                .insert(mc_world::tile::local_key(x, y, z), note);
-        } else if let Some(((x, y, z), jukebox)) = mc_world::tile::JukeboxTile::from_nbt(&t, items) {
+            chunk.notes.insert(mc_world::tile::local_key(x, y, z), note);
+        } else if let Some(((x, y, z), jukebox)) = mc_world::tile::JukeboxTile::from_nbt(&t, items)
+        {
             chunk
                 .jukeboxes
                 .insert(mc_world::tile::local_key(x, y, z), jukebox);
-        } else if let Some(((x, y, z), pot)) = mc_world::tile::FlowerPotTile::from_nbt(&t, items)
-        {
+        } else if let Some(((x, y, z), pot)) = mc_world::tile::FlowerPotTile::from_nbt(&t, items) {
             chunk
                 .flower_pots
                 .insert(mc_world::tile::local_key(x, y, z), pot);
         } else if let Some(((x, y, z), sign)) = mc_world::tile::SignTile::from_nbt(&t) {
+            chunk.signs.insert(mc_world::tile::local_key(x, y, z), sign);
+        } else if let Some(((x, y, z), dispenser)) =
+            mc_world::tile::DispenserTile::from_nbt(&t, items)
+        {
             chunk
-                .signs
-                .insert(mc_world::tile::local_key(x, y, z), sign);
+                .dispensers
+                .insert(mc_world::tile::local_key(x, y, z), dispenser);
         } else {
             raw.push(t);
         }

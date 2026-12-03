@@ -254,7 +254,12 @@ impl Server {
             in_water: mc_world::dig::eyes_in_water(&view, p.pos),
             on_ground: p.on_ground,
         };
-        Some(mc_world::dig::relative_hardness(&self.items, view.blocks, &miner, id))
+        Some(mc_world::dig::relative_hardness(
+            &self.items,
+            view.blocks,
+            &miner,
+            id,
+        ))
     }
 
     /// Carries out what the player's dig state asks for.
@@ -529,7 +534,9 @@ impl Server {
             if def.is_some_and(|d| d.info.overrides("onBlockClicked"))
                 && !behavior.as_ref().is_some_and(|b| b.ports("onBlockClicked"))
             {
-                debug!("not digging the block at ({x}, {y}, {z}): onBlockClicked of {block} is not ported");
+                debug!(
+                    "not digging the block at ({x}, {y}, {z}): onBlockClicked of {block} is not ported"
+                );
                 self.send_block(index, x, y, z);
                 return;
             }
@@ -570,10 +577,13 @@ impl Server {
         if def.material.adventure_exempt {
             return true;
         }
-        self.players[index].inventory.current_stack().is_some_and(|s| {
-            mc_world::dig::can_item_harvest(&self.items, blocks, s, block)
-                || mc_world::dig::str_vs_block(&self.items, blocks, s, block) > 1.0
-        })
+        self.players[index]
+            .inventory
+            .current_stack()
+            .is_some_and(|s| {
+                mc_world::dig::can_item_harvest(&self.items, blocks, s, block)
+                    || mc_world::dig::str_vs_block(&self.items, blocks, s, block) > 1.0
+            })
     }
 
     /// `World.extinguishFire(null, x, y, z, side)`.
@@ -878,7 +888,9 @@ impl Server {
         stack.size -= 1;
         let player = &mut self.players[index];
         if let Ok(slot) = usize::try_from(player.inventory.current_item) {
-            player.inventory.set(slot, (stack.size != 0).then_some(stack));
+            player
+                .inventory
+                .set(slot, (stack.size != 0).then_some(stack));
         }
         player.send_inventory_window(&self.items);
     }
@@ -935,13 +947,7 @@ impl Server {
                         return;
                     }
                     if let Some((wx, wy, wz)) = self.world.take_open_workbench() {
-                        self.players[index].display_gui_workbench(
-                            wx,
-                            wy,
-                            wz,
-                            clicked,
-                            &self.items,
-                        );
+                        self.players[index].display_gui_workbench(wx, wy, wz, clicked, &self.items);
                     }
                     if let Some((upper, lower)) = self.world.take_open_chest() {
                         let dropped = self.players[index].display_gui_chest(
@@ -953,6 +959,13 @@ impl Server {
                         for stack in dropped {
                             self.drop_item(index, Some(stack), false);
                         }
+                    }
+                    if let Some(pos) = self.world.take_open_dispenser() {
+                        self.players[index].display_gui_dispenser(
+                            &mut self.world,
+                            pos,
+                            &self.items,
+                        );
                     }
                     if let Some(pos) = self.world.take_open_furnace() {
                         let dropped = self.players[index].display_gui_furnace(
@@ -1055,7 +1068,10 @@ impl Server {
     pub(super) fn handle_update_sign(&mut self, index: usize, p: &UpdateSign) {
         let (x, y, z) = (p.x, i32::from(p.y), p.z);
         let entity_id = self.players[index].entity_id;
-        let lines = p.lines.clone().map(|l| mc_world::tile::filter_sign_line(&l));
+        let lines = p
+            .lines
+            .clone()
+            .map(|l| mc_world::tile::filter_sign_line(&l));
         let refused = self.world.edit(|w| {
             // World.blockExists.
             if !w.check_chunks_exist(x, y, z, x, y, z) {
@@ -1064,7 +1080,9 @@ impl Server {
             // getTileEntity creates the missing tile entity of a sign block.
             let id = w.block_id(x, y, z);
             if w.sign_tile_at(x, y, z).is_none()
-                && w.blocks.def(id).is_some_and(|d| d.info.class == "BlockSign")
+                && w.blocks
+                    .def(id)
+                    .is_some_and(|d| d.info.class == "BlockSign")
             {
                 w.store_sign_tile(x, y, z, mc_world::tile::SignTile::new());
             }

@@ -145,6 +145,11 @@ pub struct Lighting<'a, M: ChunkMap + ?Sized> {
     pub open_chest: Option<crate::tile::ChestCoords>,
     /// Furnace GUI requested by `BlockFurnace.onBlockActivated`.
     pub open_furnace: Option<(i32, i32, i32)>,
+    /// Dispenser / dropper GUI requested by `BlockDispenser.onBlockActivated`.
+    pub open_dispenser: Option<(i32, i32, i32)>,
+    /// Furnace recipes and fuels, if available (`isItemFuel` of a dropper
+    /// filling a furnace; vanilla's otherwise).
+    pub furnace_recipes: Option<&'a crate::crafting::FurnaceRecipes>,
     /// `BlockFurnace.field_149934_M`: skips dropping contents while switching
     /// between `furnace` and `lit_furnace`.
     pub keep_furnace_inventory: bool,
@@ -211,6 +216,8 @@ impl<'a, M: ChunkMap + ?Sized> Lighting<'a, M> {
             open_workbench: None,
             open_chest: None,
             open_furnace: None,
+            open_dispenser: None,
+            furnace_recipes: None,
             keep_furnace_inventory: false,
             entity_boxes: Vec::new(),
             players: Vec::new(),

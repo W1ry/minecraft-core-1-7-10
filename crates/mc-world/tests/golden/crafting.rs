@@ -117,16 +117,35 @@ fn survival_slot_clicks_match_vanilla() {
     let id = |name: &str| items.id_of(name).unwrap();
     inv.set(0, Some(ItemStack::new(id("minecraft:log"), 4, 0)));
     inv.set(1, Some(ItemStack::new(id("minecraft:bone"), 2, 0)));
-    inv.set(2, Some(ItemStack::new(id("minecraft:leather_helmet"), 1, 0)));
+    inv.set(
+        2,
+        Some(ItemStack::new(id("minecraft:leather_helmet"), 1, 0)),
+    );
     inv.set(3, Some(ItemStack::new(id("minecraft:dye"), 1, 1)));
-    inv.set(4, Some(ItemStack::new(id("minecraft:wooden_pickaxe"), 1, 40)));
-    inv.set(5, Some(ItemStack::new(id("minecraft:wooden_pickaxe"), 1, 50)));
+    inv.set(
+        4,
+        Some(ItemStack::new(id("minecraft:wooden_pickaxe"), 1, 40)),
+    );
+    inv.set(
+        5,
+        Some(ItemStack::new(id("minecraft:wooden_pickaxe"), 1, 50)),
+    );
     inv.set(9, Some(ItemStack::new(id("minecraft:stone"), 10, 0)));
     inv.set(10, Some(ItemStack::new(id("minecraft:stone"), 64, 0)));
     inv.set(11, Some(ItemStack::new(id("minecraft:stone"), 5, 0)));
-    inv.set(12, Some(ItemStack::new(id("minecraft:iron_chestplate"), 1, 0)));
+    inv.set(
+        12,
+        Some(ItemStack::new(id("minecraft:iron_chestplate"), 1, 0)),
+    );
 
-    replay_clicks(v::SURVIVAL_CLICKS, &mut inv, &mut window, false, &items, &recipes);
+    replay_clicks(
+        v::SURVIVAL_CLICKS,
+        &mut inv,
+        &mut window,
+        false,
+        &items,
+        &recipes,
+    );
 
     // ContainerPlayer.onContainerClosed: super drops the cursor, then the
     // grid is emptied.
@@ -174,7 +193,14 @@ fn creative_and_bucket_slot_clicks_match_vanilla() {
     let mut inv = PlayerInventory::default();
     let mut window = PlayerWindow::default();
     inv.set(0, Some(ItemStack::new(water_bucket, 1, 0)));
-    inv.set(9, Some(ItemStack::new(items.id_of("minecraft:stone").unwrap(), 3, 0)));
+    inv.set(
+        9,
+        Some(ItemStack::new(
+            items.id_of("minecraft:stone").unwrap(),
+            3,
+            0,
+        )),
+    );
 
     replay_clicks(
         v::CREATIVE_AND_BUCKET_CLICKS,
@@ -198,7 +224,14 @@ fn more_slot_clicks_match_vanilla() {
     inv.set(9, Some(ItemStack::new(id("minecraft:stone"), 7, 0)));
     inv.set(10, Some(ItemStack::new(id("minecraft:stone"), 64, 0)));
     inv.set(20, Some(ItemStack::new(id("minecraft:pumpkin"), 5, 0)));
-    replay_clicks(v::MORE_CLICKS, &mut inv, &mut window, false, &items, &recipes);
+    replay_clicks(
+        v::MORE_CLICKS,
+        &mut inv,
+        &mut window,
+        false,
+        &items,
+        &recipes,
+    );
 }
 
 #[test]
@@ -268,7 +301,11 @@ fn single_chest_slot_clicks_and_close_match_vanilla() {
             false,
             &items,
         );
-        assert_eq!(res.clicked_item, decode_stack(step.ret), "single chest step {i} ret");
+        assert_eq!(
+            res.clicked_item,
+            decode_stack(step.ret),
+            "single chest step {i} ret"
+        );
         let got = window.contents(&inv, ChestInv::Single(&chest));
         let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
         assert_eq!(got, exp, "single chest step {i} slots");
@@ -316,7 +353,11 @@ fn double_chest_slot_clicks_match_vanilla() {
             false,
             &items,
         );
-        assert_eq!(res.clicked_item, decode_stack(step.ret), "double chest step {i} ret");
+        assert_eq!(
+            res.clicked_item,
+            decode_stack(step.ret),
+            "double chest step {i} ret"
+        );
         let got = window.contents(&inv, ChestInv::Double(&upper, &lower));
         let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
         assert_eq!(got, exp, "double chest step {i} slots");
@@ -371,7 +412,11 @@ fn furnace_slot_clicks_and_close_match_vanilla() {
             &mut rand,
         );
         total_xp += res.xp_orbs.iter().sum::<i32>();
-        assert_eq!(res.clicked_item, decode_stack(step.ret), "furnace step {i} ret");
+        assert_eq!(
+            res.clicked_item,
+            decode_stack(step.ret),
+            "furnace step {i} ret"
+        );
         let got = window.contents(&inv, &furnace);
         let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
         assert_eq!(got, exp, "furnace step {i} slots");
@@ -396,6 +441,103 @@ fn furnace_slot_clicks_and_close_match_vanilla() {
     assert!(window.can_interact_with(true, (8.5, 64.5, 0.5)));
     assert!(!window.can_interact_with(true, (8.5001, 64.5, 0.5)));
     assert!(!window.can_interact_with(false, (0.5, 64.5, 0.5)));
+}
+
+#[test]
+fn dispenser_slot_clicks_and_close_match_vanilla() {
+    use mc_world::inventory::DispenserWindow;
+    use mc_world::tile::DispenserTile;
+
+    let items = ItemRegistry::vanilla();
+    let id = |n: &str| items.id_of(n).unwrap();
+    let mut tile = DispenserTile::new(false);
+    tile.contents[0] = Some(ItemStack::new(id("minecraft:arrow"), 16, 0));
+    tile.contents[4] = Some(ItemStack::new(id("minecraft:cobblestone"), 64, 0));
+    tile.contents[8] = Some(ItemStack::new(id("minecraft:iron_sword"), 1, 7));
+    let mut inv = PlayerInventory::default();
+    inv.set(0, Some(ItemStack::new(id("minecraft:cobblestone"), 20, 0)));
+    inv.set(1, Some(ItemStack::new(id("minecraft:arrow"), 60, 0)));
+    inv.set(9, Some(ItemStack::new(id("minecraft:dirt"), 32, 0)));
+    inv.set(35, Some(ItemStack::new(id("minecraft:snowball"), 3, 0)));
+    let mut window = DispenserWindow::new((0, 64, 0), tile.serial);
+    for (i, step) in v::DISPENSER_CLICKS.iter().enumerate() {
+        let res = window.slot_click(
+            &mut inv,
+            &mut tile,
+            step.slot,
+            step.button,
+            step.mode,
+            false,
+            &items,
+        );
+        assert_eq!(
+            res.clicked_item,
+            decode_stack(step.ret),
+            "dispenser step {i} ret"
+        );
+        let got = window.contents(&inv, &tile);
+        let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
+        assert_eq!(got, exp, "dispenser step {i} slots");
+        assert_eq!(
+            inv.cursor,
+            decode_stack(step.cursor),
+            "dispenser step {i} cursor"
+        );
+        let dropped: Vec<_> = res.dropped.into_iter().map(|(s, _)| s).collect();
+        let exp_drops: Vec<_> = step
+            .dropped
+            .iter()
+            .copied()
+            .filter_map(decode_stack)
+            .collect();
+        assert_eq!(dropped, exp_drops, "dispenser step {i} drops");
+    }
+    let dropped = window.on_container_closed(&mut inv);
+    let expected_drops: Vec<_> = v::DISPENSER_CLOSE_DROPS
+        .iter()
+        .copied()
+        .filter_map(decode_stack)
+        .collect();
+    assert_eq!(dropped, expected_drops, "dispenser close drops");
+    assert!(inv.cursor.is_none());
+
+    assert!(window.can_interact_with(Some(tile.serial), (8.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(Some(tile.serial), (8.5001, 64.5, 0.5)));
+    assert!(!window.can_interact_with(None, (0.5, 64.5, 0.5)));
+    assert!(!window.can_interact_with(Some(tile.serial + 1), (0.5, 64.5, 0.5)));
+
+    // Swords in slots 0..=7: the shift-click lands in slot 8.
+    let mut tile = DispenserTile::new(false);
+    for (i, slot) in tile.contents.iter_mut().take(8).enumerate() {
+        *slot = Some(ItemStack::new(id("minecraft:iron_sword"), 1, i as i32));
+    }
+    let mut inv = PlayerInventory::default();
+    inv.set(0, Some(ItemStack::new(id("minecraft:dirt"), 32, 0)));
+    let mut window = DispenserWindow::new((0, 64, 0), tile.serial);
+    for (i, step) in v::DISPENSER_FULL_CLICKS.iter().enumerate() {
+        let res = window.slot_click(
+            &mut inv,
+            &mut tile,
+            step.slot,
+            step.button,
+            step.mode,
+            false,
+            &items,
+        );
+        assert_eq!(
+            res.clicked_item,
+            decode_stack(step.ret),
+            "full dispenser step {i} ret"
+        );
+        let got = window.contents(&inv, &tile);
+        let exp: Vec<_> = step.slots.iter().copied().map(decode_stack).collect();
+        assert_eq!(got, exp, "full dispenser step {i} slots");
+        assert_eq!(
+            inv.cursor,
+            decode_stack(step.cursor),
+            "full dispenser step {i} cursor"
+        );
+    }
 }
 
 #[test]
