@@ -19,6 +19,8 @@ use mc_world::{
 use super::enchant_vectors::{
     ALL_ITEM_IDS, CAN_APPLY, CAN_APPLY_TOGETHER, ENCHANT_BOUNDS, ENCHANT_CASES,
     SCENE_BOOK_ENCHANTED, SCENE_BOOKS_LEFT, SCENE_CHEST_ENCHANTED, SCENE_DROPPED_BOOK,
+    SCENE_BOOK2, SCENE_BOOK_SEED, SCENE_LVLS_BOOK2, SCENE_LVLS_RE, SCENE_OK_BOOK2, SCENE_OK_RE,
+    SCENE_PICK_RE, SCENE_PICK_SLOT, SCENE_XP_RE,
     SCENE_LVLS_AFTER_PICK, SCENE_LVLS_BOOK, SCENE_LVLS_CHEST, SCENE_LVLS_PICK, SCENE_OK_BOOK,
     SCENE_OK_CHEST, SCENE_OK_PICK, SCENE_PICK_AFTER_REF, SCENE_PICK_ENCHANTED, SCENE_REFUSED,
     SCENE_XP_AFTER_CHEST, SCENE_XP_AFTER_PICK, SCENE_XP_AFTER_REF, SHELF_LAYOUTS, TILE_NAMED_NBT,
@@ -253,7 +255,26 @@ fn container_enchantment_scene_matches_vanilla() {
     assert_eq!(out4.accepted, SCENE_OK_BOOK);
     assert_eq!(win.table_slot, decode_stack(SCENE_BOOK_ENCHANTED));
 
-    // Step 8: close container -> drops enchanted book
+    // Step 7b: a second book with a rand drawing exactly two enchantments:
+    // one of them is left out.
+    win.slot_click(&mut inv, &chunks, 0, 0, 1, false, &items, &recipes, &ctx);
+    win.slot_click(&mut inv, &chunks, 3, 0, 1, false, &items, &recipes, &ctx);
+    assert_eq!(win.enchant_levels, SCENE_LVLS_BOOK2);
+    win.rand = JavaRandom::new(SCENE_BOOK_SEED);
+    let out5 = win.enchant_item(2, 0, true, &chunks, &items, &enchs);
+    assert_eq!(out5.accepted, SCENE_OK_BOOK2);
+    assert_eq!(win.table_slot, decode_stack(SCENE_BOOK2));
+
+    // Step 7c: the enchanted pickaxe back on the table: levels 0, refused.
+    win.slot_click(&mut inv, &chunks, 0, 0, 1, false, &items, &recipes, &ctx);
+    win.slot_click(&mut inv, &chunks, SCENE_PICK_SLOT, 0, 1, false, &items, &recipes, &ctx);
+    assert_eq!(win.enchant_levels, SCENE_LVLS_RE);
+    let out6 = win.enchant_item(2, 30, false, &chunks, &items, &enchs);
+    assert_eq!(out6.accepted, SCENE_OK_RE);
+    assert_eq!(30 + out6.xp_level_delta, SCENE_XP_RE);
+    assert_eq!(win.table_slot, decode_stack(SCENE_PICK_RE));
+
+    // Step 8: close container -> drops what is on the table
     let dropped = win.on_container_closed(&mut inv);
     assert_eq!(dropped.len(), 1);
     assert_eq!(Some(dropped[0].clone()), decode_stack(SCENE_DROPPED_BOOK));

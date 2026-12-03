@@ -214,7 +214,7 @@ public class McEnchantGolden {
         testItems.add(Item.getIdFromItem(Items.shears));
         testItems.add(Item.getIdFromItem(Items.apple));
 
-        long[] seeds = { 1L, 42L, 123456789L };
+        long[] seeds = { 1L, 42L, 123456789L, 109703L };
 
         line("/// (item_id, seed, bookshelves, [slot0, slot1, slot2], [list0, list1, list2])");
         line("pub const ENCHANT_CASES: &[(u16, i64, i32, [i32; 3], [&[(u8, i32)]; 3])] = &[");
@@ -367,6 +367,36 @@ public class McEnchantGolden {
             boolean ok3 = c.enchantItem(p, 2);
             ItemStack bookEnchanted = c.tableInventory.getStackInSlot(0).copy();
 
+            // A second book with a container rand whose list has exactly two
+            // enchantments: one of the two is left out.
+            c.slotClick(0, 0, 1, p);
+            c.slotClick(3, 0, 1, p);
+            int[] lvlsBook2 = c.enchantLevels.clone();
+            long bookSeed = 1;
+            while (true) {
+                java.util.List l = EnchantmentHelper.buildEnchantmentList(new Random(bookSeed), new ItemStack(Items.book), lvlsBook2[2]);
+                if (l != null && l.size() == 2) break;
+                bookSeed++;
+            }
+            setContainerRand(c, bookSeed);
+            boolean ok4 = c.enchantItem(p, 2);
+            ItemStack book2 = c.tableInventory.getStackInSlot(0).copy();
+            // The enchanted pickaxe back on the table is not enchantable:
+            // levels 0, and a survival player with 30 levels is refused.
+            c.slotClick(0, 0, 1, p);
+            int pickSlot = -1;
+            for (int i = 1; i < 37; i++) {
+                net.minecraft.inventory.Slot sl = (net.minecraft.inventory.Slot) c.inventorySlots.get(i);
+                if (sl.getHasStack() && sl.getStack().getItem() == Items.diamond_pickaxe) pickSlot = i;
+            }
+            c.slotClick(pickSlot, 0, 1, p);
+            int[] lvlsRe = c.enchantLevels.clone();
+            p.capabilities.isCreativeMode = false;
+            p.experienceLevel = 30;
+            boolean ok5 = c.enchantItem(p, 2);
+            int xpRe = p.experienceLevel;
+            ItemStack pickRe = c.tableInventory.getStackInSlot(0).copy();
+
             c.onContainerClosed(p);
             ItemStack droppedBook = p.dropped.get(0);
 
@@ -387,6 +417,15 @@ public class McEnchantGolden {
             line("pub const SCENE_OK_BOOK: bool = " + ok3 + ";");
             line("pub const SCENE_BOOK_ENCHANTED: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(bookEnchanted) + ";");
             line("pub const SCENE_DROPPED_BOOK: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(droppedBook) + ";");
+            line("pub const SCENE_LVLS_BOOK2: [i32; 3] = [" + lvlsBook2[0] + ", " + lvlsBook2[1] + ", " + lvlsBook2[2] + "];");
+            line("pub const SCENE_BOOK_SEED: i64 = " + bookSeed + ";");
+            line("pub const SCENE_OK_BOOK2: bool = " + ok4 + ";");
+            line("pub const SCENE_BOOK2: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(book2) + ";");
+            line("pub const SCENE_PICK_SLOT: i32 = " + pickSlot + ";");
+            line("pub const SCENE_LVLS_RE: [i32; 3] = [" + lvlsRe[0] + ", " + lvlsRe[1] + ", " + lvlsRe[2] + "];");
+            line("pub const SCENE_OK_RE: bool = " + ok5 + ";");
+            line("pub const SCENE_XP_RE: i32 = " + xpRe + ";");
+            line("pub const SCENE_PICK_RE: Option<(u16, i32, i32, Option<&str>)> = " + fmtStack(pickRe) + ";");
         }
 
         try (Writer w = new OutputStreamWriter(new FileOutputStream(args[0]), StandardCharsets.UTF_8)) {
