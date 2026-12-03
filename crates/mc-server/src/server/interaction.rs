@@ -492,9 +492,11 @@ impl Server {
             return;
         }
         self.extinguish_fire(index, x, y, z, face);
-        // The block's own onBlockClicked, then the dig.
+        // The block's own onBlockClicked, then the dig with the hardness of
+        // the block that was clicked (it may be gone now: a dragon egg).
         let block = self.world.view().block_id(x, y, z);
-        if self.dig_hardness(index, x, y, z).is_some() {
+        let hardness = self.dig_hardness(index, x, y, z);
+        if hardness.is_some() {
             let def = self.world.blocks().def(block);
             let behavior = self.world.blocks().behavior(block).cloned();
             if def.is_some_and(|d| d.info.overrides("onBlockClicked"))
@@ -505,10 +507,17 @@ impl Server {
                 return;
             }
             if let Some(b) = behavior {
+                // Refusals see World.rand as it is.
+                let mut rand = self.world.rand().clone();
+                let refused = b.refuse_click(&self.world.view().with_rand(&mut rand), x, y, z);
+                if let Some(what) = refused {
+                    debug!("not clicking the block at ({x}, {y}, {z}): {what}");
+                    self.send_block(index, x, y, z);
+                    return;
+                }
                 self.world.edit(|w| b.on_block_clicked(w, x, y, z));
             }
         }
-        let hardness = self.dig_hardness(index, x, y, z);
         let action = self.players[index].dig.click((x, y, z), hardness);
         self.run_dig_actions(index, vec![action]);
     }
@@ -859,7 +868,11 @@ impl Server {
                 .is_some_and(|d| d.info.overrides("onBlockActivated"));
             match blocks.behavior(clicked).cloned() {
                 Some(b) if b.ports("onBlockActivated") => {
-                    if let Some(what) = b.refuse_activate(&self.world.view(), x, y, z) {
+                    // Refusals see World.rand as it is.
+                    let mut rand = self.world.rand().clone();
+                    let refused =
+                        b.refuse_activate(&self.world.view().with_rand(&mut rand), x, y, z);
+                    if let Some(what) = refused {
                         debug!("not activating the block at ({x}, {y}, {z}): {what}");
                         return;
                     }
