@@ -469,6 +469,33 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     fn keep_furnace_inventory(&self) -> bool {
         self.keep_furnace_inventory
     }
+    fn ender_chest_tile(&self, x: i32, y: i32, z: i32) -> Option<crate::tile::EnderChestTile> {
+        self.ender_chest_tile_at(x, y, z).copied()
+    }
+    fn ender_chest_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::EnderChestTile> {
+        Lighting::ender_chest_tile_mut(self, x, y, z)
+    }
+    fn set_ender_chest_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::EnderChestTile) {
+        if self.chunks.chunk(x >> 4, z >> 4).is_none() || !(0..256).contains(&y) {
+            return;
+        }
+        let serial = tile.serial;
+        self.store_ender_chest_tile(x, y, z, tile);
+        self.tiles_added.push(((x, y, z), serial));
+    }
+    fn remove_ender_chest_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::EnderChestTile> {
+        Lighting::remove_ender_chest_tile(self, x, y, z)
+    }
     fn comparator_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::ComparatorTile> {
         self.comparator_tile_at(x, y, z)
     }
@@ -620,6 +647,9 @@ impl<M: ChunkMap + ?Sized> BlockWorld for Lighting<'_, M> {
     }
     fn open_furnace(&mut self, x: i32, y: i32, z: i32) {
         self.open_furnace = Some((x, y, z));
+    }
+    fn open_ender_chest(&mut self, x: i32, y: i32, z: i32, serial: u64) {
+        self.open_ender_chest = Some(((x, y, z), serial));
     }
     fn entities_touching(&self, bb: &AxisAlignedBB, living: bool) -> usize {
         self.entity_boxes

@@ -190,6 +190,45 @@ public class McWorldInventoryGolden {
         line("/// The same keys after `readFromNBT` + `writeToNBT`.");
         line("pub const OUTPUT_NBT: &str = \"" + hex(rawNbt(output)) + "\";");
 
+        // InventoryEnderChest.loadInventoryFromNBT / saveInventoryToNBT (the
+        // player's EnderItems): earlier contents cleared, Slot & 255, slots
+        // past 26 skipped, an unknown item emptying its slot, a stack over
+        // 64 cut down, negative counts and damage, a tagged stack.
+        net.minecraft.inventory.InventoryEnderChest ender = player.getInventoryEnderChest();
+        ender.setInventorySlotContents(0, new ItemStack(Item.getItemById(4), 5, 0));
+        ender.setInventorySlotContents(20, new ItemStack(Item.getItemById(1), 1, 0));
+        NBTTagList el = new NBTTagList();
+        NBTTagCompound pick = stack(3, 278, 1, 12);
+        NBTTagCompound ptag = new NBTTagCompound();
+        NBTTagCompound pdisplay = new NBTTagCompound();
+        pdisplay.setString("Name", "Digger");
+        ptag.setTag("display", pdisplay);
+        pick.setTag("tag", ptag);
+        el.appendTag(pick);
+        el.appendTag(stack(0, 1, 64, 0));
+        el.appendTag(stack(26, 264, 3, 0));
+        el.appendTag(stack(27, 1, 1, 0));
+        el.appendTag(stack(-128, 1, 1, 0));
+        el.appendTag(stack(-1, 1, 1, 0));
+        el.appendTag(stack(5, 4, 100, 0));
+        el.appendTag(stack(6, 4, -5, 0));
+        el.appendTag(stack(7, 35, 3, -4));
+        el.appendTag(stack(8, 1, 1, 0));
+        el.appendTag(stack(8, 5000, 1, 0));
+        el.appendTag(stack(9, 26, 1, 0));
+        el.appendTag(stack(10, 1, 2, 0));
+        el.appendTag(stack(10, 17, 7, 1));
+        NBTTagCompound enderIn = new NBTTagCompound();
+        enderIn.setTag("EnderItems", el);
+        ender.loadInventoryFromNBT(enderIn.getTagList("EnderItems", 10));
+        NBTTagCompound enderOut = new NBTTagCompound();
+        enderOut.setTag("EnderItems", ender.saveInventoryToNBT());
+        line("/// Player compound with `EnderItems` (raw root NBT), read into an");
+        line("/// `InventoryEnderChest` holding 5 cobblestone in slot 0 and stone in 20.");
+        line("pub const ENDER_INPUT_NBT: &str = \"" + hex(rawNbt(enderIn)) + "\";");
+        line("/// `EnderItems` after `loadInventoryFromNBT` + `saveInventoryToNBT`.");
+        line("pub const ENDER_OUTPUT_NBT: &str = \"" + hex(rawNbt(enderOut)) + "\";");
+
         // Window layout: inventory index per ContainerPlayer slot (-1 = crafting).
         Field slotIndex = Slot.class.getDeclaredField("slotIndex");
         slotIndex.setAccessible(true);

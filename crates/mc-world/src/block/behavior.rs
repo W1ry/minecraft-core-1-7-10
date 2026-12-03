@@ -125,6 +125,35 @@ pub trait BlockWorld {
     fn keep_furnace_inventory(&self) -> bool {
         false
     }
+    /// The `TileEntityEnderChest` at a position.
+    fn ender_chest_tile(&self, x: i32, y: i32, z: i32) -> Option<crate::tile::EnderChestTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// Mutable access to the `TileEntityEnderChest` at a position.
+    fn ender_chest_tile_mut(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&mut crate::tile::EnderChestTile> {
+        let _ = (x, y, z);
+        None
+    }
+    /// `setTileEntity` of an ender chest tile entity (it starts ticking).
+    fn set_ender_chest_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::EnderChestTile) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of an ender chest tile entity.
+    fn remove_ender_chest_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<crate::tile::EnderChestTile> {
+        let _ = (x, y, z);
+        None
+    }
     /// The `TileEntityComparator` at a position.
     fn comparator_tile(&self, x: i32, y: i32, z: i32) -> Option<&crate::tile::ComparatorTile> {
         let _ = (x, y, z);
@@ -300,6 +329,12 @@ pub trait BlockWorld {
     /// `EntityPlayer.func_146101_a(TileEntityFurnace)`: opens the furnace GUI.
     fn open_furnace(&mut self, x: i32, y: i32, z: i32) {
         let _ = (x, y, z);
+    }
+    /// `InventoryEnderChest.setChestTileEntity(tile)` then
+    /// `EntityPlayer.displayGUIChest(InventoryEnderChest)`: the tile at a
+    /// position with identity `serial`.
+    fn open_ender_chest(&mut self, x: i32, y: i32, z: i32, serial: u64) {
+        let _ = (x, y, z, serial);
     }
     /// How many entities' boxes intersect `bb` (`getEntitiesWithinAABB`;
     /// `living`: only `EntityLivingBase`).
@@ -7971,6 +8006,98 @@ impl BlockBehavior for Chest {
     }
 }
 
+/// `BlockEnderChest`: a chest whose items are the opening player's own
+/// (`InventoryEnderChest`); breaking it gives eight obsidian.
+#[derive(Debug)]
+struct EnderChest;
+
+impl BlockBehavior for EnderChest {
+    fn ports(&self, method: &str) -> bool {
+        matches!(
+            method,
+            "onBlockAdded"
+                | "breakBlock"
+                | "quantityDropped"
+                | "getItemDropped"
+                | "onBlockActivated"
+                | "onBlockPlacedBy"
+                | "onBlockEventReceived"
+                | "createNewTileEntity"
+                | "canSilkHarvest"
+        )
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // Chunk.func_150807_a: a new TileEntityEnderChest
+        // (BlockContainer.onBlockAdded adds nothing).
+        w.set_ender_chest_tile(x, y, z, crate::tile::EnderChestTile::new());
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _meta: u8) {
+        // BlockContainer.breakBlock: removeTileEntity (invalidate).
+        w.remove_ender_chest_tile(x, y, z);
+    }
+
+    fn quantity_dropped(&self, _w: &mut dyn BlockWorld, _metadata: u8, _fortune: i32) -> i32 {
+        8
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        let obsidian = w.blocks().id_from_name("obsidian")?;
+        item_from_block(w.blocks(), obsidian)
+    }
+
+    fn on_block_placed_by(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, placer: Placer) {
+        let dir = mc_core::math::floor_double(f64::from(placer.yaw * 4.0 / 360.0) + 0.5) & 3;
+        let facing = match dir {
+            0 => 2,
+            1 => 5,
+            2 => 3,
+            _ => 4,
+        };
+        w.set_metadata_with_notify(x, y, z, facing, 2);
+    }
+
+    fn on_block_activated(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let Some(tile) = w.ender_chest_tile(x, y, z) else {
+            return true;
+        };
+        if is_normal_cube(w, x, y + 1, z) {
+            return true;
+        }
+        w.open_ender_chest(x, y, z, tile.serial);
+        true
+    }
+
+    fn on_block_event(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        id: i32,
+        param: i32,
+    ) -> bool {
+        // BlockContainer.onBlockEventReceived: the tile's receiveClientEvent
+        // (false without a tile entity).
+        let Some(tile) = w.ender_chest_tile_mut(x, y, z) else {
+            return false;
+        };
+        if id != 1 {
+            // TileEntity.receiveClientEvent.
+            return false;
+        }
+        tile.num_using_players = param;
+        true
+    }
+}
+
 /// Drops every non-empty slot of an inventory with vanilla container-break
 /// random offset, `10..=30` stack splits, and Gaussian motion.
 fn drop_inventory_contents(
@@ -9930,6 +10057,7 @@ pub(crate) fn vanilla_behavior(
             ),
         }),
         "BlockFurnace" => Arc::new(Furnace),
+        "BlockEnderChest" => Arc::new(EnderChest),
         "BlockDispenser" | "BlockDropper" => Arc::new(Dispenser {
             id,
             dropper: class == "BlockDropper",

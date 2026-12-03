@@ -126,6 +126,17 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
                 );
                 list.push(t.to_nbt(x, y, z));
             }
+            let mut ender_keys: Vec<_> = chunk.ender_chests.keys().copied().collect();
+            ender_keys.sort_unstable();
+            for k in ender_keys {
+                let t = &chunk.ender_chests[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
             let mut note_keys: Vec<_> = chunk.notes.keys().copied().collect();
             note_keys.sort_unstable();
             for k in note_keys {
@@ -215,6 +226,10 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegist
             chunk
                 .dispensers
                 .insert(mc_world::tile::local_key(x, y, z), dispenser);
+        } else if let Some(((x, y, z), ender)) = mc_world::tile::EnderChestTile::from_nbt(&t) {
+            chunk
+                .ender_chests
+                .insert(mc_world::tile::local_key(x, y, z), ender);
         } else {
             raw.push(t);
         }

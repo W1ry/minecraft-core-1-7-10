@@ -193,6 +193,8 @@ fn lighting_matches_vanilla() {
     // stack) and the stack left after the last activate_holding.
     let mut inventory = mc_world::inventory::PlayerInventory::default();
     let mut last_held: Option<ItemStack> = None;
+    // InventoryEnderChest.associatedChest of the generator's player.
+    let mut ender_assoc: Option<((i32, i32, i32), u64)> = None;
     let mut player_look = Placer {
         yaw: 0.0,
         pitch: 0.0,
@@ -967,6 +969,7 @@ fn lighting_matches_vanilla() {
                             c.notes.remove(&key);
                             c.flower_pots.remove(&key);
                             c.jukeboxes.remove(&key);
+                            c.ender_chests.remove(&key);
                             c.signs.remove(&key);
                             c.dispensers.remove(&key);
                         }
@@ -1508,6 +1511,65 @@ fn lighting_matches_vanilla() {
             "chest_close" => {
                 light.close_chest_tile(a[0], a[1], a[2]);
             }
+            "ender_activate" => {
+                let id = light.block_id(a[0], a[1], a[2]);
+                let used = blocks.behavior(id).cloned().is_some_and(|b| {
+                    b.on_block_activated_by(&mut light, a[0], a[1], a[2], player_look)
+                });
+                let request = light.open_ender_chest.take();
+                // displayGUIChest gets the player's own 27-slot
+                // "container.enderchest" (not custom).
+                let own = request.is_some()
+                    && mc_world::inventory::EnderInventory::NAME == "container.enderchest"
+                    && mc_world::inventory::ENDER_CHEST_SLOTS == 27;
+                assert_eq!(
+                    (used, request.is_some(), own),
+                    (a[3] == 1, a[4] == 1, a[5] == 1),
+                    "step {step}: {name} {a:?}"
+                );
+                if let Some((pos, serial)) = request {
+                    // setChestTileEntity, then new ContainerChest: openChest.
+                    ender_assoc = Some((pos, serial));
+                    light.open_ender_chest_tile(pos, serial);
+                }
+            }
+            "ender_gui_close" => {
+                // onContainerClosed: closeChest.
+                if let Some((pos, serial)) = ender_assoc.take() {
+                    light.close_ender_chest_tile(pos, serial);
+                }
+            }
+            "ender_open" | "ender_close" => {
+                let serial = light
+                    .ender_chest_tile_at(a[0], a[1], a[2])
+                    .expect("ender chest tile")
+                    .serial;
+                if name == "ender_open" {
+                    light.open_ender_chest_tile((a[0], a[1], a[2]), serial);
+                } else {
+                    light.close_ender_chest_tile((a[0], a[1], a[2]), serial);
+                }
+            }
+            "ender_associate" => {
+                ender_assoc = (a[3] == 1).then(|| {
+                    let t = light.ender_chest_tile_at(a[0], a[1], a[2]).expect("ender chest tile");
+                    ((a[0], a[1], a[2]), t.serial)
+                });
+            }
+            "ender_usable" => {
+                let feet = (
+                    f64::from(a[0]) / 16.0,
+                    f64::from(a[1]) / 16.0,
+                    f64::from(a[2]) / 16.0,
+                );
+                let got = ender_assoc.is_none_or(|(pos, serial)| {
+                    let still = light
+                        .ender_chest_tile_at(pos.0, pos.1, pos.2)
+                        .is_some_and(|t| t.serial == serial);
+                    mc_world::tile::EnderChestTile::usable_by(still, pos, feet)
+                });
+                assert_eq!(got, a[3] == 1, "step {step}: {name} {a:?}");
+            }
             "furnace_put" => {
                 let tile = light
                     .furnace_tile_mut(a[0], a[1], a[2])
@@ -1677,6 +1739,20 @@ fn chest_nbt_round_trip_matches_vanilla() {
     assert_eq!(tile.contents[26], Some(ItemStack::new(267, 1, 15)));
     let round_tripped = tile.to_nbt(x, y, z);
     assert_eq!(round_tripped, vanilla_tag);
+}
+
+#[test]
+fn ender_chest_nbt_round_trip_matches_vanilla() {
+    let hex = vectors::ENDER_CHEST_NBT_HEX;
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let vanilla_tag = mc_core::nbt::read(bytes.as_slice()).unwrap();
+    let ((x, y, z), tile) =
+        mc_world::tile::EnderChestTile::from_nbt(&vanilla_tag).expect("ender chest nbt");
+    assert_eq!((x, y, z), (-7, 70, 9));
+    assert_eq!(tile.to_nbt(x, y, z), vanilla_tag);
 }
 
 #[test]

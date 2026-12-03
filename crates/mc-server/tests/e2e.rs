@@ -2926,6 +2926,168 @@ async fn a_dragon_egg_teleports_when_right_clicked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Right-clicks the block at a position with an empty hand and returns the
+/// `S2D` and `S30` that answer it.
+async fn open_window_at(
+    c: &mut Client,
+    (x, y, z): (i32, i32, i32),
+) -> (
+    mc_protocol::packets::play::clientbound::OpenWindow,
+    Vec<Option<mc_protocol::types::ItemStackWire>>,
+) {
+    c.play(serverbound::PlayerBlockPlacement {
+        x,
+        y: y as u8,
+        z,
+        direction: 1,
+        stack: None,
+        facing_x: 0.5,
+        facing_y: 1.0,
+        facing_z: 0.5,
+    })
+    .await;
+    let open = next_matching(c, |p| match p {
+        PlayClientbound::OpenWindow(w) => Some(w.clone()),
+        _ => None,
+    })
+    .await;
+    let items = next_matching(c, |p| match p {
+        PlayClientbound::WindowItems(w) if w.window_id == open.window_id => {
+            Some(w.stacks.clone())
+        }
+        _ => None,
+    })
+    .await;
+    (open, items)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ender_chests_share_the_players_items_and_keep_them_across_relog() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-ender-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let addr = addr_of(&server);
+    let mut steve = Client::login(addr, "Steve").await;
+    let mut alex = Client::login(addr, "Alex").await;
+    let spawn = spawn_of(&mut steve).await;
+    let _ = spawn_of(&mut alex).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let (gx, gz) = (feet.0.floor() as i32 + 2, feet.2.floor() as i32);
+    let (a, b) = ((gx, 4, gz), (gx, 4, gz + 2));
+
+    let ender_stack = ItemStackWire {
+        item_id: 130,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    let diamonds = ItemStackWire {
+        item_id: 264,
+        count: 64,
+        damage: 0,
+        tag: None,
+    };
+    for (slot, stack) in [(36, &ender_stack), (37, &diamonds)] {
+        steve
+            .play(serverbound::CreativeInventoryAction {
+                slot,
+                stack: Some(stack.clone()),
+            })
+            .await;
+    }
+    for (x, y, z) in [a, b] {
+        steve
+            .play(serverbound::PlayerBlockPlacement {
+                x,
+                y: (y - 1) as u8,
+                z,
+                direction: 1,
+                stack: Some(ender_stack.clone()),
+                facing_x: 0.5,
+                facing_y: 1.0,
+                facing_z: 0.5,
+            })
+            .await;
+        assert_eq!(block_change_at(&mut steve, (x, y, z)).await.block_id, 130);
+    }
+
+    // The first chest: S2D type 0, "container.enderchest", 27 slots, not custom.
+    let (open, items) = open_window_at(&mut steve, a).await;
+    assert_eq!(open.window_id, 1);
+    assert_eq!(open.inventory_type, 0);
+    assert_eq!(open.window_title, "container.enderchest");
+    assert_eq!(open.slot_count, 27);
+    assert!(!open.use_provided_title);
+    assert_eq!(items.len(), 63);
+    assert!(items[..27].iter().all(Option::is_none));
+    assert_eq!(items[55], Some(diamonds.clone()));
+    // Alex sees the lid open (S24 id 1 with one player).
+    let lid = |pos: (i32, i32, i32), param: u8| {
+        move |p: &PlayClientbound| match p {
+            PlayClientbound::BlockAction(e)
+                if (e.x, i32::from(e.y), e.z) == pos
+                    && e.block_id == 130
+                    && e.event_id == 1
+                    && e.param == param =>
+            {
+                Some(())
+            }
+            _ => None,
+        }
+    };
+    next_matching(&mut alex, lid(a, 1)).await;
+
+    // Shift-click the diamonds (hotbar 1, window slot 55) into the chest.
+    steve
+        .play(serverbound::ClickWindow {
+            window_id: 1,
+            slot: 55,
+            button: 0,
+            action_number: 1,
+            mode: 1,
+            clicked_item: Some(diamonds.clone()),
+        })
+        .await;
+    let ack = next_matching(&mut steve, |p| match p {
+        PlayClientbound::ConfirmTransaction(t) if t.window_id == 1 && t.action_number == 1 => {
+            Some(t.accepted)
+        }
+        _ => None,
+    })
+    .await;
+    assert!(ack);
+    steve.play(serverbound::CloseWindow { window_id: 1 }).await;
+    next_matching(&mut alex, lid(a, 0)).await;
+
+    // The other chest shows the same items.
+    let (open, items) = open_window_at(&mut steve, b).await;
+    assert_eq!((open.window_id, open.slot_count), (2, 27));
+    assert_eq!(items[0], Some(diamonds.clone()));
+    assert_eq!(items[55], None);
+    next_matching(&mut alex, lid(b, 1)).await;
+    steve.play(serverbound::CloseWindow { window_id: 2 }).await;
+    next_matching(&mut alex, lid(b, 0)).await;
+
+    // EnderItems is saved: after a relog the chest still holds them.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(steve);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut steve = Client::login(addr, "Steve").await;
+    let spawn = spawn_of(&mut steve).await;
+    let _ = walk_east(&mut steve, &spawn, 0).await;
+    let (_, items) = open_window_at(&mut steve, a).await;
+    assert_eq!(items[0], Some(diamonds));
+
+    drop((steve, alex));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;

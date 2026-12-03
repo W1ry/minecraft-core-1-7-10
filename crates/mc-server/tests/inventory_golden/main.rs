@@ -8,7 +8,7 @@ use bytes::{Bytes, BytesMut};
 use mc_core::nbt::{NbtCompound, NbtSizeTracker, read_root, write_root};
 use mc_protocol::PacketBody;
 use mc_protocol::packets::play::clientbound::{SetSlot, WindowItems};
-use mc_world::inventory::{PLAYER_WINDOW_SLOTS, PlayerSlot, player_window_slot};
+use mc_world::inventory::{EnderInventory, PLAYER_WINDOW_SLOTS, PlayerSlot, player_window_slot};
 use mc_world::{ItemRegistry, ItemStack, PlayerInventory, PlayerWindow};
 
 #[rustfmt::skip]
@@ -51,6 +51,24 @@ fn inventory_nbt_matches_vanilla() {
     let mut bytes = Vec::new();
     write_root(&mut bytes, &out).unwrap();
     assert_eq!(nbt(&hex(&bytes)), out, "round trip");
+}
+
+#[test]
+fn ender_items_nbt_matches_vanilla() {
+    let items = ItemRegistry::vanilla();
+    let mut ender = EnderInventory::default();
+    ender.set(0, Some(ItemStack::new(4, 5, 0)));
+    ender.set(20, Some(ItemStack::new(1, 1, 0)));
+    ender.read_player_nbt(&nbt(v::ENDER_INPUT_NBT), &items);
+    let mut out = NbtCompound::new();
+    ender.write_player_nbt(&mut out);
+    assert_eq!(out, nbt(v::ENDER_OUTPUT_NBT));
+    // EntityPlayer.readEntityFromNBT reads EnderItems only when it is a list.
+    let mut not_list = NbtCompound::new();
+    not_list.set_int("EnderItems", 3);
+    let before = ender.clone();
+    ender.read_player_nbt(&not_list, &items);
+    assert_eq!(ender, before);
 }
 
 #[test]

@@ -410,6 +410,8 @@ impl Server {
                 Some(crate::inventory::OpenKind::Furnace(fu)) => {
                     let exists = self.world.furnace_exists(fu.pos);
                     fu.can_interact_with(exists, player.pos)
+                }                Some(crate::inventory::OpenKind::EnderChest(_)) => {
+                    player.can_use_ender_inventory(&self.world)
                 }
                 Some(crate::inventory::OpenKind::Dispenser(d)) => {
                     let serial = self.world.dispenser_tile(d.pos).map(|t| t.serial);

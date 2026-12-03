@@ -10,7 +10,8 @@ use mc_protocol::packets::play::serverbound::{
 };
 use mc_protocol::types::{GameType, ItemStackWire};
 use mc_world::inventory::{
-    ChestWindow, DispenserWindow, FurnaceWindow, HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
+    ChestInv, ChestInvMut, ChestWindow, DispenserWindow, EnderInventory, FurnaceWindow,
+    HOTBAR_SIZE, PLAYER_WINDOW_SLOTS, WorkbenchWindow,
 };
 use mc_world::{CraftingContext, CraftingManager, ItemRegistry, ItemStack};
 use tracing::warn;
@@ -29,6 +30,8 @@ pub enum OpenKind {
     Furnace(FurnaceWindow),
     /// `ContainerDispenser` (9 dispenser or dropper slots).
     Dispenser(DispenserWindow),
+    /// `ContainerChest` over the player's `InventoryEnderChest` (27 slots).
+    EnderChest(ChestWindow),
 }
 
 /// An open non-0 container window (`EntityPlayerMP.openContainer`).
@@ -89,6 +92,7 @@ impl Player {
                 OpenKind::Chest(ch) => ch.can_craft,
                 OpenKind::Furnace(fu) => fu.can_craft,
                 OpenKind::Dispenser(d) => d.can_craft,
+                OpenKind::EnderChest(ch) => ch.can_craft,
             },
             None => self.window.can_craft,
         }
@@ -101,6 +105,7 @@ impl Player {
                 OpenKind::Chest(ch) => ch.can_craft = can_craft,
                 OpenKind::Furnace(fu) => fu.can_craft = can_craft,
                 OpenKind::Dispenser(d) => d.can_craft = can_craft,
+                OpenKind::EnderChest(ch) => ch.can_craft = can_craft,
             },
             None => self.window.can_craft = can_craft,
         }
@@ -198,6 +203,80 @@ impl Player {
         });
         self.sync_inventory_window(world, items);
         dropped
+    }
+
+    /// `BlockEnderChest.onBlockActivated` on the server:
+    /// `InventoryEnderChest.setChestTileEntity(tile)`, then
+    /// `EntityPlayerMP.displayGUIChest(InventoryEnderChest)`: an open
+    /// container closes first (with the new tile already associated), then
+    /// `S2D` (type 0, `"container.enderchest"`, 27 slots, not custom) and
+    /// `ContainerChest`, whose `openChest` counts the player in.
+    pub fn display_gui_ender_chest(
+        &mut self,
+        world: &mut World,
+        pos: (i32, i32, i32),
+        serial: u64,
+        items: &ItemRegistry,
+    ) -> Vec<ItemStack> {
+        self.ender_inventory.associated = Some((pos, serial));
+        let mut dropped = Vec::new();
+        if self.open_container.is_some() {
+            dropped = self.close_screen(world);
+        }
+        let window_id = self.next_window_id();
+        self.connection.send(clientbound::OpenWindow {
+            window_id,
+            inventory_type: 0,
+            window_title: EnderInventory::NAME.to_owned(),
+            slot_count: 27,
+            use_provided_title: false,
+            entity_id: None,
+        });
+        // new ContainerChest(inventory, enderInventory): openChest.
+        if let Some((p, s)) = self.ender_inventory.associated {
+            world.open_ender_chest_tile(p, s);
+        }
+        let chest_win = ChestWindow::new(pos, None);
+        let stacks = chest_win
+            .contents(&self.inventory, ChestInv::Single(&self.ender_inventory.slots))
+            .into_iter()
+            .map(|s| wire_stack(s.as_ref(), items))
+            .collect();
+        self.open_container = Some(OpenContainer {
+            window_id,
+            kind: OpenKind::EnderChest(chest_win),
+        });
+        self.connection.send(clientbound::WindowItems { window_id, stacks });
+        self.connection.send(clientbound::SetSlot {
+            window_id: -1,
+            slot: -1,
+            stack: wire_stack(self.inventory.cursor.as_ref(), items),
+        });
+        self.sync_inventory_window(world, items);
+        dropped
+    }
+
+    /// `InventoryEnderChest.closeChest()`: the associated tile counts the
+    /// player out, and the association ends.
+    fn close_ender_inventory(&mut self, world: &mut World) {
+        if let Some((pos, serial)) = self.ender_inventory.associated.take() {
+            world.close_ender_chest_tile(pos, serial);
+        }
+    }
+
+    /// `ContainerChest.canInteractWith` for the ender chest window
+    /// (`InventoryEnderChest.isUseableByPlayer`): with an associated tile,
+    /// it must still be in the world and within 8 blocks.
+    #[must_use]
+    pub fn can_use_ender_inventory(&self, world: &World) -> bool {
+        match self.ender_inventory.associated {
+            Some((pos, serial)) => mc_world::tile::EnderChestTile::usable_by(
+                world.ender_chest_serial(pos) == Some(serial),
+                pos,
+                self.pos,
+            ),
+            None => true,
+        }
     }
 
     /// `EntityPlayerMP.func_146101_a(TileEntityFurnace)`: sends `S2D` (type 2,
@@ -321,6 +400,11 @@ impl Player {
                 }
                 OpenKind::Furnace(fu) => fu.on_container_closed(&mut self.inventory),
                 OpenKind::Dispenser(d) => d.on_container_closed(&mut self.inventory),
+                OpenKind::EnderChest(ch) => {
+                    let dropped = ch.on_container_closed(&mut self.inventory);
+                    self.close_ender_inventory(world);
+                    dropped
+                }
             },
             None => self.window.on_container_closed(&mut self.inventory),
         }
@@ -344,6 +428,10 @@ impl Player {
                 }
                 OpenKind::Dispenser(d) => {
                     dropped.extend(d.on_container_closed(&mut self.inventory));
+                }
+                OpenKind::EnderChest(ch) => {
+                    dropped.extend(ch.on_container_closed(&mut self.inventory));
+                    self.close_ender_inventory(world);
                 }
             }
         }
@@ -402,6 +490,10 @@ impl Player {
                     Some(tile) => d.detect_changes(&self.inventory, tile),
                     None => Vec::new(),
                 },
+                OpenKind::EnderChest(ch) => ch.detect_changes(
+                    &self.inventory,
+                    ChestInv::Single(&self.ender_inventory.slots),
+                ),
             },
             None => self.window.detect_changes(&self.inventory),
         };
@@ -483,6 +575,15 @@ impl Player {
                     }
                     res
                 }
+                OpenKind::EnderChest(ch) => ch.slot_click(
+                    &mut self.inventory,
+                    ChestInvMut::Single(&mut self.ender_inventory.slots),
+                    i32::from(packet.slot),
+                    i32::from(packet.button),
+                    i32::from(packet.mode),
+                    creative,
+                    items,
+                ),
                 OpenKind::Furnace(fu) => {
                     let pos = fu.pos;
                     let Some(mut tile) = world.furnace_tile(pos).cloned() else {
@@ -569,6 +670,10 @@ impl Player {
                             d.sync_sent(&self.inventory, tile);
                         }
                     }
+                    OpenKind::EnderChest(ch) => ch.sync_sent(
+                        &self.inventory,
+                        ChestInv::Single(&self.ender_inventory.slots),
+                    ),
                 },
                 None => self.window.sync_sent(&self.inventory),
             }
@@ -599,6 +704,13 @@ impl Player {
                                     .collect()
                             })
                             .unwrap_or_default()
+                    }
+                    OpenKind::EnderChest(ch) => {
+                        ch.can_craft = false;
+                        ch.contents(&self.inventory, ChestInv::Single(&self.ender_inventory.slots))
+                            .iter()
+                            .map(|s| wire_stack(s.as_ref(), items))
+                            .collect()
                     }
                     OpenKind::Furnace(fu) => {
                         fu.can_craft = false;

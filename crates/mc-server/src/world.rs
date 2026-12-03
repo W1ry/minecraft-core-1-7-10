@@ -216,6 +216,9 @@ pub struct World {
     open_chest: Option<mc_world::tile::ChestCoords>,
     /// Furnace GUI requested by `BlockFurnace.onBlockActivated`.
     open_furnace: Option<(i32, i32, i32)>,
+    /// Ender chest GUI requested by `BlockEnderChest.onBlockActivated`:
+    /// the tile entity's position and identity.
+    open_ender_chest: Option<((i32, i32, i32), u64)>,
     /// Dispenser / dropper GUI requested by `BlockDispenser.onBlockActivated`.
     open_dispenser: Option<(i32, i32, i32)>,
     /// World spawn point (`SpawnX/Y/Z`).
@@ -268,6 +271,7 @@ struct Recorded {
     open_workbench: Option<(i32, i32, i32)>,
     open_chest: Option<mc_world::tile::ChestCoords>,
     open_furnace: Option<(i32, i32, i32)>,
+    open_ender_chest: Option<((i32, i32, i32), u64)>,
     open_dispenser: Option<(i32, i32, i32)>,
 }
 
@@ -286,6 +290,7 @@ impl Recorded {
             open_workbench: view.open_workbench.take(),
             open_chest: view.open_chest.take(),
             open_furnace: view.open_furnace.take(),
+            open_ender_chest: view.open_ender_chest.take(),
             open_dispenser: view.open_dispenser.take(),
         }
     }
@@ -343,6 +348,7 @@ impl World {
             open_workbench: None,
             open_chest: None,
             open_furnace: None,
+            open_ender_chest: None,
             open_dispenser: None,
             spawn: (0, 4, 0),
         }
@@ -371,6 +377,37 @@ impl World {
     /// Consumes a furnace open request recorded by `BlockFurnace.onBlockActivated`.
     pub fn take_open_furnace(&mut self) -> Option<(i32, i32, i32)> {
         self.open_furnace.take()
+    }
+
+    /// Consumes an ender chest open request recorded by
+    /// `BlockEnderChest.onBlockActivated`.
+    pub fn take_open_ender_chest(&mut self) -> Option<((i32, i32, i32), u64)> {
+        self.open_ender_chest.take()
+    }
+
+    /// The identity of the ender chest tile entity at `(x, y, z)`, if any.
+    #[must_use]
+    pub fn ender_chest_serial(&self, (x, y, z): (i32, i32, i32)) -> Option<u64> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let key = mc_world::tile::local_key(x, y, z);
+        self.columns
+            .get(&(x >> 4, z >> 4))?
+            .chunk
+            .ender_chests
+            .get(&key)
+            .map(|t| t.serial)
+    }
+
+    /// `TileEntityEnderChest.func_145969_a` (`InventoryEnderChest.openChest`).
+    pub fn open_ender_chest_tile(&mut self, pos: (i32, i32, i32), serial: u64) {
+        self.edit(|view| view.open_ender_chest_tile(pos, serial));
+    }
+
+    /// `TileEntityEnderChest.func_145970_b` (`InventoryEnderChest.closeChest`).
+    pub fn close_ender_chest_tile(&mut self, pos: (i32, i32, i32), serial: u64) {
+        self.edit(|view| view.close_ender_chest_tile(pos, serial));
     }
 
     /// Consumes a dispenser / dropper open request recorded by
@@ -905,8 +942,12 @@ impl World {
             open_workbench,
             open_chest,
             open_furnace,
+            open_ender_chest,
             open_dispenser,
         } = recorded;
+        if open_ender_chest.is_some() {
+            self.open_ender_chest = open_ender_chest;
+        }
         if open_workbench.is_some() {
             self.open_workbench = open_workbench;
         }
@@ -1392,6 +1433,21 @@ impl World {
                     .collect();
                 dl_keys.sort_unstable();
                 for (k, serial) in dl_keys {
+                    let (x, y, z) = (
+                        cx * 16 + i32::from(k & 15),
+                        i32::from(k >> 8),
+                        cz * 16 + i32::from((k >> 4) & 15),
+                    );
+                    self.tile_list.push(((x, y, z), serial));
+                }
+                let mut ender_keys: Vec<_> = column
+                    .chunk
+                    .ender_chests
+                    .iter()
+                    .map(|(k, t)| (*k, t.serial))
+                    .collect();
+                ender_keys.sort_unstable();
+                for (k, serial) in ender_keys {
                     let (x, y, z) = (
                         cx * 16 + i32::from(k & 15),
                         i32::from(k >> 8),
