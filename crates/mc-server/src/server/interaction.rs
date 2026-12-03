@@ -26,7 +26,7 @@ use mc_core::math::{self, AxisAlignedBB};
 use mc_protocol::packets::play::clientbound::{
     self, BlockChange, CollectItem, Effect, SoundEffect,
 };
-use mc_protocol::packets::play::serverbound::{PlayerBlockPlacement, PlayerDigging};
+use mc_protocol::packets::play::serverbound::{PlayerBlockPlacement, PlayerDigging, UpdateSign};
 use mc_protocol::types::GameType;
 use mc_world::ItemStack;
 use mc_world::block::behavior::{ActingPlayer, Placer};
@@ -34,7 +34,7 @@ use mc_world::edit::{BucketUse, PlaceOutcome, User, WorldSound, places_blocks};
 use mc_world::entity::WorldEntity;
 use mc_world::entity::item as entity_item;
 use mc_world::inventory::{HOTBAR_SIZE, MAIN_SIZE, PLAYER_WINDOW_SLOTS};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::Server;
 use crate::inventory::wire_stack;
@@ -986,10 +986,33 @@ impl Server {
             },
             bounding_box: player_box(player.pos),
         };
+        // EntityPlayer.canPlayerEdit: an adventure player cannot place a
+        // sign (ItemSign.canItemEditBlocks is false).
+        let sign = item.class == "ItemSign";
+        if sign && player.game_type == GameType::Adventure {
+            return;
+        }
+        let entity_id = player.entity_id;
         let (outcome, wear) = self.world.edit(|w| {
             let o = w.use_item(item, &mut stack, (x, y, z), side, hit, user, &entities);
+            // displayGUIEditSign: the sign remembers who may edit it.
+            if sign
+                && let PlaceOutcome::Used(Some(p)) = o
+                && let Some(tile) = w.sign_tile_at_mut(p.pos.0, p.pos.1, p.pos.2)
+            {
+                tile.player = Some(entity_id);
+            }
             (o, std::mem::take(&mut w.tool_damage))
         });
+        if sign && let PlaceOutcome::Used(Some(p)) = outcome {
+            self.players[index]
+                .connection
+                .send(clientbound::SignEditorOpen {
+                    x: p.pos.0,
+                    y: p.pos.1,
+                    z: p.pos.2,
+                });
+        }
         if creative {
             // Creative placement keeps the stack as it was.
             stack.set_damage(damage);
@@ -1004,6 +1027,47 @@ impl Server {
         }
         if !creative && let Ok(slot) = usize::try_from(self.players[index].inventory.current_item) {
             self.players[index].inventory.set(slot, Some(stack));
+        }
+    }
+
+    /// `processUpdateSign` (`C12`): in a loaded chunk, a sign the editor
+    /// was opened for this player takes the four lines (each over 15
+    /// characters or with a character `ChatAllowedCharacters` refuses
+    /// becomes `"!?"`) and goes to the players again (`S33`). The sign
+    /// stays editable by that player (vanilla never clears it on the
+    /// server).
+    pub(super) fn handle_update_sign(&mut self, index: usize, p: &UpdateSign) {
+        let (x, y, z) = (p.x, i32::from(p.y), p.z);
+        let entity_id = self.players[index].entity_id;
+        let lines = p.lines.clone().map(|l| mc_world::tile::filter_sign_line(&l));
+        let refused = self.world.edit(|w| {
+            // World.blockExists.
+            if !w.check_chunks_exist(x, y, z, x, y, z) {
+                return false;
+            }
+            // getTileEntity creates the missing tile entity of a sign block.
+            let id = w.block_id(x, y, z);
+            if w.sign_tile_at(x, y, z).is_none()
+                && w.blocks.def(id).is_some_and(|d| d.info.class == "BlockSign")
+            {
+                w.store_sign_tile(x, y, z, mc_world::tile::SignTile::new());
+            }
+            let Some(tile) = w.sign_tile_at_mut(x, y, z) else {
+                // Not a sign: the lines are checked, and nothing changes.
+                return false;
+            };
+            if !tile.editable || tile.player != Some(entity_id) {
+                return true;
+            }
+            tile.text = lines;
+            mc_world::block::behavior::BlockWorld::mark_block_for_update(w, x, y, z);
+            false
+        });
+        if refused {
+            warn!(
+                "Player {} just tried to change non-editable sign",
+                self.players[index].name()
+            );
         }
     }
 

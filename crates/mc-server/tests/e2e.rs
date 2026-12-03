@@ -2199,6 +2199,111 @@ async fn a_record_plays_in_a_jukebox_and_pops_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The lines of the next `S33` of a sign at a position with a non-empty
+/// first line.
+async fn sign_update_at(c: &mut Client, at: (i32, i32, i32)) -> [String; 4] {
+    next_matching(c, |p| match p {
+        PlayClientbound::UpdateSign(s)
+            if (s.x, i32::from(s.y), s.z) == at && !s.lines[0].is_empty() =>
+        {
+            Some(s.lines.clone())
+        }
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_is_placed_written_seen_and_kept_across_restart() {
+    use mc_protocol::types::ItemStackWire;
+
+    let dir = std::env::temp_dir().join(format!(
+        "mc-e2e-sign-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let server = start_server_in(dir.clone()).await;
+    let mut steve = Client::login(addr_of(&server), "Steve").await;
+    let mut alex = Client::login(addr_of(&server), "Alex").await;
+    let spawn = spawn_of(&mut steve).await;
+    let feet = walk_east(&mut steve, &spawn, 0).await;
+    let ground = (feet.0.floor() as i32 + 2, 3, feet.2.floor() as i32);
+    let sign = (ground.0, 4, ground.2);
+    let stack = ItemStackWire {
+        item_id: 323,
+        count: 1,
+        damage: 0,
+        tag: None,
+    };
+    steve
+        .play(serverbound::CreativeInventoryAction {
+            slot: 36,
+            stack: Some(stack.clone()),
+        })
+        .await;
+    steve
+        .play(serverbound::PlayerBlockPlacement {
+            x: ground.0,
+            y: ground.1 as u8,
+            z: ground.2,
+            direction: 1,
+            stack: Some(stack),
+            facing_x: 0.5,
+            facing_y: 1.0,
+            facing_z: 0.5,
+        })
+        .await;
+    // The placing player gets the sign editor (S36).
+    let opened = next_matching(&mut steve, |p| match p {
+        PlayClientbound::SignEditorOpen(o) => Some((o.x, o.y, o.z)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(opened, sign);
+    // Its text goes to everyone as S33; a line with a section sign is
+    // refused ("!?").
+    let lines = ["Hello", "\u{a7}cRed", "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}", ""];
+    steve
+        .play(serverbound::UpdateSign {
+            x: sign.0,
+            y: sign.1 as i16,
+            z: sign.2,
+            lines: lines.map(str::to_owned),
+        })
+        .await;
+    let want = ["Hello", "!?", "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}", ""].map(str::to_owned);
+    assert_eq!(sign_update_at(&mut alex, sign).await, want);
+    // Another player cannot change it (the server only logs a warning);
+    // the next text seen is the placer's again.
+    alex.play(serverbound::UpdateSign {
+        x: sign.0,
+        y: sign.1 as i16,
+        z: sign.2,
+        lines: ["Griefed", "", "", ""].map(str::to_owned),
+    })
+    .await;
+    steve
+        .play(serverbound::UpdateSign {
+            x: sign.0,
+            y: sign.1 as i16,
+            z: sign.2,
+            lines: ["Again", "", "", ""].map(str::to_owned),
+        })
+        .await;
+    assert_eq!(sign_update_at(&mut alex, sign).await[0], "Again");
+    drop(steve);
+    drop(alex);
+    server.stop().await;
+
+    // After a restart the text stays, and a player gets it with the chunk.
+    let server = start_server_in(dir.clone()).await;
+    let mut bob = Client::login(addr_of(&server), "Bob").await;
+    assert_eq!(sign_update_at(&mut bob, sign).await[0], "Again");
+    drop(bob);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lever_is_placed_and_flipped() {
     use mc_protocol::types::ItemStackWire;

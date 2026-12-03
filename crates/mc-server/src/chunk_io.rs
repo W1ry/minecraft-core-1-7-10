@@ -115,6 +115,17 @@ pub fn chunk_to_blob(chunk: &Chunk, total_time: i64) -> ChunkBlob {
                 );
                 list.push(t.to_nbt(x, y, z));
             }
+            let mut sign_keys: Vec<_> = chunk.signs.keys().copied().collect();
+            sign_keys.sort_unstable();
+            for k in sign_keys {
+                let t = &chunk.signs[&k];
+                let (x, y, z) = (
+                    chunk.x * 16 + i32::from(k & 15),
+                    i32::from(k >> 8),
+                    chunk.z * 16 + i32::from((k >> 4) & 15),
+                );
+                list.push(t.to_nbt(x, y, z));
+            }
             let mut note_keys: Vec<_> = chunk.notes.keys().copied().collect();
             note_keys.sort_unstable();
             for k in note_keys {
@@ -188,6 +199,10 @@ pub fn blob_to_chunk(blob: ChunkBlob, blocks: &BlockRegistry, items: &ItemRegist
             chunk
                 .flower_pots
                 .insert(mc_world::tile::local_key(x, y, z), pot);
+        } else if let Some(((x, y, z), sign)) = mc_world::tile::SignTile::from_nbt(&t) {
+            chunk
+                .signs
+                .insert(mc_world::tile::local_key(x, y, z), sign);
         } else {
             raw.push(t);
         }

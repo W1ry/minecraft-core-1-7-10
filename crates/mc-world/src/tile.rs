@@ -667,6 +667,103 @@ impl FlowerPotTile {
     }
 }
 
+/// `TileEntitySign`: four lines of text, whether a player may still
+/// send them (`isEditable`), and that player (`func_145911_b`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignTile {
+    /// Identity in the chunk.
+    pub serial: u64,
+    /// `signText`.
+    pub text: [String; 4],
+    /// `isEditable`: `true` for a new sign, `false` once read from NBT
+    /// (nothing on the server ever sets it back).
+    pub editable: bool,
+    /// `func_145911_b()`: the entity id of the player the sign editor was
+    /// opened for (`func_145912_a`), if any.
+    pub player: Option<i32>,
+}
+
+impl Default for SignTile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `s.substring(0, n)` of a Java `String` (UTF-16 units). A surrogate pair
+/// cut in half leaves its high surrogate, which a Rust string holds as
+/// U+FFFD, as the NBT reader decodes a lone surrogate.
+#[must_use]
+pub fn java_substring(s: &str, n: usize) -> String {
+    let units: Vec<u16> = s.encode_utf16().take(n).collect();
+    String::from_utf16_lossy(&units)
+}
+
+impl SignTile {
+    /// `new TileEntitySign()`: four empty lines, editable, no player.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            text: Default::default(),
+            editable: true,
+            player: None,
+        }
+    }
+
+    /// `writeToNBT`: `id = "Sign"`, `x`, `y`, `z`, `Text1`..`Text4`.
+    #[must_use]
+    pub fn to_nbt(&self, x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut c = NbtCompound::default();
+        c.set_string("id", "Sign");
+        c.set_int("x", x);
+        c.set_int("y", y);
+        c.set_int("z", z);
+        for (i, line) in self.text.iter().enumerate() {
+            c.set_string(format!("Text{}", i + 1), line.clone());
+        }
+        c
+    }
+
+    /// `readFromNBT` of a `Sign` tile entity: not editable, each line cut
+    /// to 15 characters (UTF-16 units).
+    #[must_use]
+    pub fn from_nbt(c: &NbtCompound) -> Option<((i32, i32, i32), Self)> {
+        if c.get_string("id") != "Sign" {
+            return None;
+        }
+        let mut t = Self::new();
+        t.editable = false;
+        for (i, line) in t.text.iter_mut().enumerate() {
+            let s = c.get_string(&format!("Text{}", i + 1));
+            *line = if s.encode_utf16().count() > 15 {
+                java_substring(&s, 15)
+            } else {
+                s
+            };
+        }
+        Some(((c.get_int("x"), c.get_int("y"), c.get_int("z")), t))
+    }
+}
+
+/// `NetHandlerPlayServer.processUpdateSign`'s check of a line: at most 15
+/// characters (UTF-16 units), each `ChatAllowedCharacters.isAllowedCharacter`
+/// (not `§`, not below a space, not DEL); any other line becomes `"!?"`.
+#[must_use]
+pub fn filter_sign_line(line: &str) -> String {
+    let allowed = |c: u16| c != 167 && c >= 32 && c != 127;
+    let mut len = 0;
+    let mut ok = true;
+    for c in line.encode_utf16() {
+        len += 1;
+        ok &= allowed(c);
+    }
+    if len > 15 || !ok {
+        "!?".to_owned()
+    } else {
+        line.to_owned()
+    }
+}
+
 /// The key of a block inside its chunk.
 #[must_use]
 pub fn local_key(x: i32, y: i32, z: i32) -> u16 {
@@ -1403,6 +1500,51 @@ impl<M: ChunkMap + ?Sized> Lighting<'_, M> {
             .chunk(x >> 4, z >> 4)?
             .flower_pots
             .get(&local_key(x, y, z))
+    }
+
+    /// The sign tile entity at a position.
+    #[must_use]
+    pub fn sign_tile_at(&self, x: i32, y: i32, z: i32) -> Option<&SignTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        self.chunks
+            .chunk(x >> 4, z >> 4)?
+            .signs
+            .get(&local_key(x, y, z))
+    }
+
+    /// Mutable access to the sign tile entity at a position; the chunk is
+    /// marked modified (`markDirty`).
+    pub fn sign_tile_at_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut SignTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        let t = c.signs.get_mut(&local_key(x, y, z))?;
+        c.modified = true;
+        Some(t)
+    }
+
+    /// `setTileEntity` of a sign tile entity in a loaded chunk (also
+    /// replaces the one there).
+    pub fn store_sign_tile(&mut self, x: i32, y: i32, z: i32, t: SignTile) {
+        if !(0..256).contains(&y) {
+            return;
+        }
+        if let Some(c) = self.chunks.chunk_mut(x >> 4, z >> 4) {
+            c.signs.insert(local_key(x, y, z), t);
+            c.modified = true;
+        }
+    }
+
+    pub(crate) fn remove_sign_tile(&mut self, x: i32, y: i32, z: i32) -> Option<SignTile> {
+        if !(0..256).contains(&y) {
+            return None;
+        }
+        let c = self.chunks.chunk_mut(x >> 4, z >> 4)?;
+        c.modified = true;
+        c.signs.remove(&local_key(x, y, z))
     }
 
     /// The jukebox tile entity at a position.

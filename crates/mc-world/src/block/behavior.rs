@@ -208,6 +208,15 @@ pub trait BlockWorld {
         let _ = (x, y, z);
         None
     }
+    /// `setTileEntity` of a sign tile entity (also replaces the one there).
+    fn set_sign_tile(&mut self, x: i32, y: i32, z: i32, tile: crate::tile::SignTile) {
+        let _ = (x, y, z, tile);
+    }
+    /// `removeTileEntity` of a sign tile entity.
+    fn remove_sign_tile(&mut self, x: i32, y: i32, z: i32) -> Option<crate::tile::SignTile> {
+        let _ = (x, y, z);
+        None
+    }
     /// The `TileEntityJukebox` at a position.
     fn jukebox_tile(&self, x: i32, y: i32, z: i32) -> Option<crate::tile::JukeboxTile> {
         let _ = (x, y, z);
@@ -6405,6 +6414,90 @@ impl BlockBehavior for FlowerPot {
     }
 }
 
+/// `BlockSign` (`standing_sign`, `wall_sign`) + `TileEntitySign`: a
+/// standing sign needs a solid material below, a wall sign the block
+/// behind it (by its facing metadata `2..=5`); both drop a sign item.
+/// Bounds and (missing) collision are in `raytrace.rs` / `collision.rs`.
+#[derive(Debug)]
+struct Sign {
+    id: u16,
+    standing: bool,
+}
+
+impl Sign {
+    /// Whether the sign at a position still has its support.
+    fn supported(&self, w: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+        let solid = |w: &dyn BlockWorld, x: i32, y: i32, z: i32| {
+            w.blocks().def(w.block(x, y, z)).is_some_and(|d| d.material.solid)
+        };
+        if self.standing {
+            return solid(w, x, y - 1, z);
+        }
+        match w.metadata(x, y, z) {
+            2 => solid(w, x, y, z + 1),
+            3 => solid(w, x, y, z - 1),
+            4 => solid(w, x + 1, y, z),
+            5 => solid(w, x - 1, y, z),
+            _ => false,
+        }
+    }
+}
+
+impl BlockBehavior for Sign {
+    fn ports(&self, hook: &str) -> bool {
+        matches!(
+            hook,
+            "onNeighborBlockChange"
+                | "onBlockAdded"
+                | "breakBlock"
+                | "getItemDropped"
+                | "getCollisionBoundingBoxFromPool"
+                | "setBlockBoundsBasedOnState"
+                | "onBlockEventReceived"
+                | "getItem"
+                | "createNewTileEntity"
+        )
+    }
+
+    fn reach(&self) -> i32 {
+        1
+    }
+
+    fn on_block_added(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32) {
+        // Chunk.func_150807_a: the tile entity from createNewTileEntity.
+        w.set_sign_tile(x, y, z, crate::tile::SignTile::new());
+    }
+
+    fn break_block(&self, w: &mut dyn BlockWorld, x: i32, y: i32, z: i32, _metadata: u8) {
+        w.remove_sign_tile(x, y, z);
+    }
+
+    fn on_neighbor_block_change(
+        &self,
+        w: &mut dyn BlockWorld,
+        x: i32,
+        y: i32,
+        z: i32,
+        _neighbor: u16,
+    ) {
+        if !self.supported(w, x, y, z) {
+            let meta = w.metadata(x, y, z);
+            drop_block_as_item(w, self.id, x, y, z, meta, 0);
+            set_block_to_air(w, x, y, z);
+        }
+    }
+
+    fn item_dropped(
+        &self,
+        _own: u16,
+        w: &mut dyn BlockWorld,
+        _metadata: u8,
+        _fortune: i32,
+    ) -> Option<u16> {
+        w.items().and_then(|items| items.id_of("minecraft:sign"))
+    }
+}
+
 /// `BlockDoublePlant`: a two-block plant (metadata `& 7` the type in the
 /// lower half, `8` the upper half) on grass, dirt or farmland. Types 2
 /// (tall grass) and 3 (large fern) drop only to shears, as two of their
@@ -8843,6 +8936,11 @@ pub(crate) fn vanilla_behavior(
         "BlockBed" => Arc::new(Bed { id }),
         "BlockDoublePlant" => Arc::new(DoublePlant { id }),
         "BlockFlowerPot" => Arc::new(FlowerPot { id }),
+        "BlockSign" => Arc::new(Sign {
+            id,
+            // Blocks.standing_sign is built with field_149967_b = true.
+            standing: blocks.def(id)?.info.name == "minecraft:standing_sign",
+        }),
         "BlockCake" => Arc::new(Cake),
         "BlockJukebox" => Arc::new(Jukebox { id }),
         "BlockStone" => Arc::new(Drops {

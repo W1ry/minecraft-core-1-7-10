@@ -71,6 +71,8 @@ pub struct Chunk {
     pub notes: rustc_hash::FxHashMap<u16, crate::tile::NoteTile>,
     /// `TileEntityFlowerPot`s, by [`crate::tile::local_key`].
     pub flower_pots: rustc_hash::FxHashMap<u16, crate::tile::FlowerPotTile>,
+    /// `TileEntitySign`s, by [`crate::tile::local_key`].
+    pub signs: rustc_hash::FxHashMap<u16, crate::tile::SignTile>,
     /// `TileEntityJukebox`es, by [`crate::tile::local_key`].
     pub jukeboxes: rustc_hash::FxHashMap<u16, crate::tile::JukeboxTile>,
 }
@@ -107,6 +109,7 @@ impl Chunk {
             daylight_detectors: rustc_hash::FxHashMap::default(),
             notes: rustc_hash::FxHashMap::default(),
             flower_pots: rustc_hash::FxHashMap::default(),
+            signs: rustc_hash::FxHashMap::default(),
             jukeboxes: rustc_hash::FxHashMap::default(),
         }
     }
